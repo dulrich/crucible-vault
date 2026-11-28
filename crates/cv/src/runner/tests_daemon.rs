@@ -507,11 +507,25 @@ fn example_config_files_load_cleanly() {
     super::load_config_dir(&dir, &mut set);
     drop(tmp);
     assert!(set.errors().is_empty(), "{:?}", set.errors());
+    // Required registrations, not a global count (plan intake-stage-jobs WP-4): the built-in
+    // media cleanup, the filing action and every stage action, each armed with its stage marker
+    // and at most one service key (the load-time check would have disarmed it otherwise).
+    assert!(set.armed(cv_actions::MEDIA_CLEANUP_ACTION).is_some());
     assert_eq!(
-        set.armed_actions().count(),
-        48,
-        "47 + the built-in media cleanup (intake-enrich-recover removed in WP-2, intake-abstract-strip added in WP-6 of plan abstract-removal-confidence-deletion)"
+        set.armed("file-as-kind").and_then(|a| a.stage.as_deref()),
+        Some("auto_file")
     );
+    for stage in cv_ingest::stage::Stage::ALL {
+        let a = set
+            .armed(stage.action_id())
+            .unwrap_or_else(|| panic!("{} armed", stage.action_id()));
+        assert_eq!(a.stage.as_deref(), Some(stage.as_str()));
+        assert!(crate::steps::action_service_key(a, &set).is_ok());
+        assert_eq!(
+            a.steps.last().map(cv_actions::Step::kind),
+            Some(cv_actions::StepKind::IntakeAdmit)
+        );
+    }
     assert_eq!(set.pipelines().x.inbox.as_deref(), Some("Clippings"));
     // Plan sources-publication-model WP-1: the example is publication-shape.
     assert_eq!(set.sources().publications().len(), 2);

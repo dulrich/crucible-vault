@@ -37,9 +37,14 @@ impl ChildSpawner for Spawner<'_> {
 }
 
 impl StageAdmitter for Spawner<'_> {
-    fn admit_stage(&self, action_id: &str, note_path: &str) -> Result<Admission, String> {
+    fn admit_stage(
+        &self,
+        action_id: &str,
+        note_path: &str,
+        params: Map<String, Value>,
+    ) -> Result<Admission, String> {
         self.inner
-            .admit_stage(self.config, action_id, note_path)
+            .admit_stage(self.config, action_id, note_path, params)
             .map_err(|e| e.to_string())
     }
 }
@@ -101,12 +106,13 @@ pub(super) fn execute_steps(
     inner: &Inner,
     job_id: &str,
     lane: Lane,
-    retry: bool,
+    attempts: i64,
     action: &Action,
     jp: &JobParams,
     config: &ConfigSet,
 ) -> (JobResult, RunSummary) {
     let mut summary = RunSummary::default();
+    let retry = attempts > 1;
     let mut vars = Map::new();
     let checkpoints = match lock(&inner.state).checkpoints(job_id) {
         Ok(c) => c,
@@ -214,6 +220,7 @@ pub(super) fn execute_steps(
                 writer: inner.writer.writer(),
                 children: &spawner,
                 admitter: &spawner,
+                attempts,
                 written: Vec::new(),
                 guard: Some(&guard),
             };
@@ -311,6 +318,7 @@ pub(super) fn execute_steps(
             }
         }
     }
+    summary.completed = true;
     (JobResult::Done, summary)
 }
 

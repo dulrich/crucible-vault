@@ -80,6 +80,24 @@ impl ChildSpawner for Rec {
     }
 }
 
+/// Filing goes through the stage seam (plan intake-stage-jobs WP-4): an admission is recorded with
+/// the children, as `(action, params)`.
+impl crate::steps::StageAdmitter for Rec {
+    fn admit_stage(
+        &self,
+        id: &str,
+        _: &str,
+        params: Map<String, Value>,
+    ) -> Result<crate::steps::Admission, String> {
+        let mut v = self.0.lock().unwrap();
+        v.push((id.to_owned(), params));
+        Ok(crate::steps::Admission::Inserted(format!(
+            "job-{}",
+            v.len()
+        )))
+    }
+}
+
 impl Rec {
     /// The `spawn_child_at` calls, as `action@path`.
     fn enriched(&self) -> Vec<String> {
@@ -130,6 +148,7 @@ fn run(e: &StepEnv, clip: &str, rec: &Rec) -> StepOutcome {
     let context = active(clip);
     ctx.context = &context;
     ctx.children = rec;
+    ctx.admitter = rec;
     execute(&step, &mut ctx).unwrap()
 }
 
@@ -445,11 +464,11 @@ fn filing_first_clip_images_only_files_and_enrichment_is_one_serialized_job() {
     assert_eq!(kinds, [StepKind::RunAction]);
     let only = images.steps[0].run_action().unwrap();
     assert_eq!(only.action_id, "clip-auto-file");
-    // (2) a filed clip is enriched by file-as-kind's last step, after the move.
+    // (2) a filed clip's next stages are admitted by file-as-kind's last step, after the move
+    // (plan intake-stage-jobs WP-4 replaced the `clip-enrich` hand-off).
     let file = c.armed("file-as-kind").expect("armed");
     assert_eq!(file.steps[0].kind, StepKind::Move);
-    let last = file.steps.last().unwrap().run_action().unwrap();
-    assert_eq!(last.action_id, "clip-enrich");
+    assert_eq!(file.steps.last().unwrap().kind, StepKind::IntakeAdmit);
     // (3) one job localizes then describes, under the shared key.
     let enrich = c.armed("clip-enrich").expect("armed");
     let kinds: Vec<StepKind> = enrich.steps.iter().map(|s| s.kind).collect();
@@ -1053,4 +1072,79 @@ fn filing_eligibility_covers_day_folder_clips() {
         Some(clip.as_str()),
         "nothing written"
     );
+}
+
+/// Plan intake-stage-jobs WP-4: a filed clip whose filing job failed after the move (here: tags
+/// in place, lint failed) reads AutoFile failed; the retry admits `file-as-kind` again instead
+/// of reporting "already filed", its move is a no-op, the rest of its steps run, and the
+/// settle-site Ok clears the failure. A user-started `file-as-kind` on the filed note still runs.
+#[test]
+fn a_failed_filing_after_the_move_is_retried_to_the_end() {
+    use crate::steps::stage_record::{Env, Happened, record};
+    use cv_ingest::stage::{Stage, State};
+    use serde_json::json;
+    let p = day_clip_path("Ch7.md");
+    let clip = doc(
+        "source: https://posts.example/p/7\ntags:\n  - clippings\n  - post\n",
+        &words("r", 0, 30),
+    );
+    let e = world(&[(p.as_str(), clip)]);
+    let id = i64::try_from(e.state.lock().unwrap().note_id_bind(&p).unwrap().0).unwrap();
+    let env = Env {
+        state: &e.state,
+        vault: &e.fx.vault,
+        index_db: &e.fx.index_db,
+        search_db: None,
+        config: &e.config,
+    };
+    let failed = Happened::Failed("step 4 (lint): boom".into());
+    record(&env, &active(&p), Stage::AutoFile, &failed).unwrap();
+    let auto_file = |e: &StepEnv| {
+        let reader = cv_index::Reader::open_current(&e.fx.index_db).unwrap();
+        let db = e.state.lock().unwrap();
+        let fe = crate::note_facts::FactEnv {
+            vault: &e.fx.vault,
+            config: &e.config,
+            reader: &reader,
+            state: Some(&*db),
+            indexed: None,
+        };
+        let v = crate::note_facts::note_view(&fe, &p).unwrap().unwrap();
+        v.states(crate::note_facts::ATTEMPT_CAP)
+            .into_iter()
+            .find(|(s, _)| *s == Stage::AutoFile)
+            .unwrap()
+            .1
+    };
+    assert_eq!(auto_file(&e), State::Failed(1));
+    let rec = Rec::default();
+    let o = run(&e, &p, &rec);
+    assert_eq!(rec.kinds(), ["file-as-kind:post"], "retried, not already");
+    assert!(var(&o, "filed").is_none());
+    let (_, vars) = e
+        .run_action("file-as-kind", json!({"kind": "post"}), active(&p))
+        .expect("the retry runs to the end");
+    assert_eq!(vars["moved_path"], json!(p), "the move is a no-op");
+    record(
+        &env,
+        &active(&p),
+        Stage::AutoFile,
+        &Happened::Ok { skip: None },
+    )
+    .unwrap();
+    assert!(
+        e.state
+            .lock()
+            .unwrap()
+            .stage_outcomes(id)
+            .unwrap()
+            .is_empty()
+    );
+    let rec = Rec::default();
+    let o = run(&e, &p, &rec);
+    assert!(rec.kinds().is_empty());
+    assert_eq!(var(&o, "filed"), Some("already"));
+    // User-started on the filed note: runs to the end.
+    e.run_action("file-as-kind", json!({"kind": "post"}), active(&p))
+        .expect("a user-started file-as-kind runs");
 }

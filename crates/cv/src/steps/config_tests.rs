@@ -12,12 +12,14 @@ use super::testkit::example_config;
 fn example_config_arms_every_action() {
     let c = example_config();
     assert!(c.errors().is_empty(), "{:?}", c.errors());
-    assert_eq!(
-        c.armed_actions().count(),
-        48,
-        "47 + the built-in media cleanup (intake-enrich-recover removed in WP-2, intake-abstract-strip added in WP-6 of plan abstract-removal-confidence-deletion)"
-    );
+    // Required registrations, not a global count (plan intake-stage-jobs WP-4).
+    assert!(c.armed(cv_actions::MEDIA_CLEANUP_ACTION).is_some());
     for id in [
+        "clip-images",
+        "clip-auto-file",
+        "clip-enrich",
+        "intake-enrich",
+        "intake-enrich-backfill",
         "period.open",
         "note.create",
         "period.fill-created",
@@ -81,4 +83,39 @@ fn validation_rejects_bad_params() {
     // Bare steps the runner tests use stay valid.
     assert!(v("type = \"guard\"").is_ok());
     assert!(v("type = \"set_props\"").is_ok());
+}
+
+/// Plan intake-stage-jobs WP-4: the example config arms the nine stage actions, each marked with
+/// its own stage, resolving to at most one service key and ending in `intake_admit`; each holds
+/// only its stage's body steps.
+#[test]
+fn example_config_arms_the_nine_stage_actions() {
+    use cv_ingest::stage::Stage;
+    let c = example_config();
+    assert!(c.errors().is_empty(), "{:?}", c.errors());
+    for stage in Stage::ALL {
+        let a = c
+            .armed(stage.action_id())
+            .unwrap_or_else(|| panic!("{} armed", stage.action_id()));
+        assert_eq!(a.stage.as_deref(), Some(stage.as_str()));
+        assert!(super::action_service_key(a, &c).is_ok(), "{}", a.id);
+        let (last, body) = a.steps.split_last().unwrap();
+        assert_eq!(last.kind(), cv_actions::StepKind::IntakeAdmit);
+        assert!(!body.is_empty());
+        for s in body {
+            assert_eq!(
+                super::stage_record::kind_stage(s.kind()),
+                Some(stage),
+                "{} holds one stage",
+                a.id
+            );
+        }
+    }
+    let file = c.armed("file-as-kind").unwrap();
+    assert_eq!(file.stage.as_deref(), Some("auto_file"));
+    assert_eq!(file.steps[0].kind(), cv_actions::StepKind::Move);
+    assert_eq!(
+        file.steps.last().unwrap().kind(),
+        cv_actions::StepKind::IntakeAdmit
+    );
 }

@@ -45,12 +45,22 @@ impl Env {
     }
 
     fn run(&self, step: &Step, note: &str) -> Result<StepOutcome, StepError> {
+        self.run_attempt(step, note, 1)
+    }
+    /// [`Self::run`] as claim number `attempts` of its job.
+    fn run_attempt(
+        &self,
+        step: &Step,
+        note: &str,
+        attempts: i64,
+    ) -> Result<StepOutcome, StepError> {
         let context = ActionContext {
             active_path: Some(note.to_owned()),
             ..ActionContext::default()
         };
         let mut ctx = self.ctx();
         ctx.context = &context;
+        ctx.attempts = attempts;
         crate::steps::execute(step, &mut ctx)
     }
 }
@@ -864,4 +874,86 @@ fn a_real_download_sets_attempted() {
         env.run(&step, "n.md").unwrap()
     });
     assert!(out.attempted);
+}
+
+/// A YouTube intake clip under `Clips/` with the given image refs (a stage-model intake note).
+fn intake_note(refs: &[String]) -> String {
+    let imgs: String = refs.iter().map(|u| format!("![]({u})\n\n")).collect();
+    let words = "word ".repeat(400);
+    format!(
+        "---\nsource: https://www.youtube.com/watch?v=dQw4w9WgXcQ\n---\n{imgs}## Transcript\n\n{words}\n"
+    )
+}
+
+/// Runs the `localize` stage body on `note` as claim `attempts`; returns the result and the
+/// note's `localize` outcome row (`outcome`, `attempts`).
+fn stage_run(
+    routes: HashMap<String, (String, Vec<u8>)>,
+    refs: impl FnOnce(u16) -> Vec<String> + Send + 'static,
+    attempts: i64,
+) -> (Result<StepOutcome, StepError>, Option<(String, u32)>) {
+    with_server(routes, None, move |port, _| {
+        let text = intake_note(&refs(port));
+        let mut env = env(&[("Clips/v.md", text.as_bytes())]);
+        let id = env
+            .state
+            .lock()
+            .unwrap()
+            .note_id_bind("Clips/v.md")
+            .unwrap();
+        env.0.action.stage = Some("localize".into());
+        let step = env.step("timeout_secs = 5");
+        let r = env.run_attempt(&step, "Clips/v.md", attempts);
+        let id = i64::try_from(id.0).unwrap();
+        let row = env
+            .state
+            .lock()
+            .unwrap()
+            .stage_outcomes(id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.stage == "localize")
+            .map(|r| (r.outcome, r.attempts));
+        (r, row)
+    })
+}
+
+/// Plan intake-stage-jobs WP-4 (dead-host rule): some downloads answered, one host refused →
+/// Ok with the dead ref left, recorded `unfinished` (it counts toward the cap).
+#[test]
+fn stage_body_with_a_partial_outage_is_unfinished() {
+    let dead = DeadPort::new();
+    let dport = dead.port();
+    let routes = HashMap::from([route("/a.png", "image/png", png(5))]);
+    let (r, row) = stage_run(
+        routes,
+        move |port| {
+            vec![
+                format!("http://127.0.0.1:{port}/a.png"),
+                format!("http://127.0.0.1:{dport}/b.png"),
+            ]
+        },
+        1,
+    );
+    let out = r.expect("a partial outage does not defer");
+    assert!(out.attempted);
+    assert_eq!(row, Some(("unfinished".to_owned(), 1)));
+}
+
+/// Plan intake-stage-jobs WP-4: an all-unreachable stage job past the transient-attempt limit
+/// stops deferring and is recorded `unfinished`, so a dead host ends exhausted.
+#[test]
+fn stage_body_past_the_attempt_limit_stops_deferring() {
+    let dead = DeadPort::new();
+    let dport = dead.port();
+    let refs = move |_| vec![format!("http://127.0.0.1:{dport}/b.png")];
+    let (under, under_row) = stage_run(HashMap::new(), refs, 1);
+    assert!(
+        matches!(under, Err(StepError::Deferred { .. })),
+        "{under:?}"
+    );
+    assert_eq!(under_row, None);
+    let (past, row) = stage_run(HashMap::new(), refs, super::TRANSIENT_MAX_ATTEMPTS);
+    past.expect("past the limit the step returns Ok");
+    assert_eq!(row, Some(("unfinished".to_owned(), 1)));
 }

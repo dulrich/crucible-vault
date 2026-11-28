@@ -128,11 +128,17 @@ pub(crate) fn run(p: &Params, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, Step
     if let Some(e) = &vars.throttle {
         return Err(StepError::from_fetch(e));
     }
-    // Plan intake-stage-jobs WP-3: as the `localize` stage body, a connection or timeout failure
-    // is an outage, not unfinished work: what landed stays, and the step defers under the
-    // download key (no outcome row, never counted toward the cap). Every other caller keeps the
-    // fold-and-return behaviour below.
-    if vars.transient > 0 && super::stage_record::runs_as(ctx, cv_ingest::stage::Stage::Localize) {
+    // Plan intake-stage-jobs WP-4 (the dead-host rule, replacing WP-3's): as the `localize` stage
+    // body, the step defers under the download key only when every remote download of the run
+    // failed to connect (an outage: no outcome row, never counted toward the cap) and the job is
+    // still under the transient-attempt limit. A run where some downloads got a response, or a job
+    // past the limit (a host that stays dead), returns Ok with the refs left, which the recorder
+    // counts as unfinished, so the stage ends exhausted instead of cycling the breaker. Every other
+    // caller keeps the fold-and-return behaviour below.
+    if vars.all_unreachable
+        && ctx.attempts < super::TRANSIENT_MAX_ATTEMPTS
+        && super::stage_record::runs_as(ctx, cv_ingest::stage::Stage::Localize)
+    {
         return Err(StepError::Deferred {
             retry_after_ms: super::TRANSIENT_BASE_MS,
             service: Some(SERVICE.to_owned()),

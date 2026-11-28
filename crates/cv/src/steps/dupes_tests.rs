@@ -331,6 +331,7 @@ fn scratch_dry_run() {
         writer: Some(writer),
         children: &super::testkit::NoChildren,
         admitter: &super::NoAdmitter,
+        attempts: 0,
         written: Vec::new(),
         guard: None,
     };

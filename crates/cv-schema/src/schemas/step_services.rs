@@ -510,6 +510,14 @@ pub static MEDIA_CLEANUP: Record = Record {
     summary: None,
 };
 
+/// `intake_admit` — `crates/cv/src/steps/intake_admit.rs` (no step params; admits the stage job of every admissible stage of the run's note, plan `intake-stage-jobs` WP-4).
+pub static INTAKE_ADMIT: Record = Record {
+    name: "intake_admit",
+    fields: &[],
+    rules: &[],
+    summary: None,
+};
+
 /// `removals_review` — `crates/cv/src/steps/removals_review.rs` (`parse`; plan `round-23-daemon-memory-mail-enrich-fanfic` WP-6).
 pub static REMOVALS_REVIEW: Record = Record {
     name: "removals_review",

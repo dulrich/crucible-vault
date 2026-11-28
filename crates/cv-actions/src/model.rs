@@ -246,6 +246,9 @@ step_kinds! {
     /// path that is not a managed media name (`…_MD5.<media ext>`) or lies under `.trash/` is
     /// skipped, so only old, unlinked managed media can ever be trashed.
     MediaCleanup = "media_cleanup", true, false;
+    /// Admits the stage job of every stage the stage model reads admissible for the run's note
+    /// (plan `intake-stage-jobs` WP-4); enqueues only, never writes a note.
+    IntakeAdmit = "intake_admit", false, false;
 }
 
 /// The reserved id of the built-in action the daemon enqueues after `resolve_removals` (plan

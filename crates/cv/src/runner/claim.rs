@@ -112,6 +112,47 @@ impl Inner {
         crate::steps::stage_record::record_settle_failure(&env, context, stage, error);
     }
 
+    /// Settle-site success (plan intake-stage-jobs WP-4): a seam job of a stage action that holds
+    /// no body step of its own stage (`file-as-kind`, stage `auto_file`) and ran to its end records
+    /// an Ok against the stage, so a filing retried after a recorded failure clears that row once
+    /// the note reads filed (and counts unfinished otherwise).
+    fn record_seam_success(
+        &self,
+        config: &ConfigSet,
+        action_id: &str,
+        context: &ActionContext,
+        result: &JobResult,
+        summary: &RunSummary,
+    ) {
+        if !matches!(result, JobResult::Done) || !summary.completed {
+            return;
+        }
+        let Some(action) = config.action(action_id) else {
+            return;
+        };
+        let Some(stage) = crate::steps::stage_record::action_stage(action) else {
+            return;
+        };
+        if action
+            .steps
+            .iter()
+            .any(|s| crate::steps::stage_record::body_stage(action, s).is_some())
+        {
+            return;
+        }
+        let env = crate::steps::stage_record::Env {
+            state: &self.state,
+            vault: &self.vault_root,
+            index_db: &self.index_db,
+            search_db: Some(self.search.path()),
+            config,
+        };
+        let ok = crate::steps::stage_record::Happened::Ok { skip: None };
+        if let Err(e) = crate::steps::stage_record::record(&env, context, stage, &ok) {
+            tracing::warn!(error = %e, stage = stage.as_str(), "stage outcome not recorded at settle");
+        }
+    }
+
     /// Settles `job` with `result` and its breaker update in one state.db transaction.
     /// `credit` = a `Done` may count as a breaker success (always for an ordinary job; for a seam
     /// job only when a step made a real attempt in this claim).
@@ -328,11 +369,11 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
                 let inner2 = Arc::clone(&inner);
                 let job_id = id.clone();
                 let lane = job.lane;
-                let retry = job.attempts > 1;
+                let attempts = job.attempts;
                 match tokio::task::spawn_blocking(move || {
                     // Dropped last, also on a step panic (caught below as a failed job).
                     let _running = crate::daemon::running_job();
-                    let r = execute_steps(&inner2, &job_id, lane, retry, &action, &jp, &config);
+                    let r = execute_steps(&inner2, &job_id, lane, attempts, &action, &jp, &config);
                     crate::daemon::release_after_burst(crate::daemon::ReleaseReason::Job);
                     r
                 })
@@ -347,6 +388,7 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
     let (result, failure) = Inner::apply_service_policy(&job, stage, result, summary.defer_cause);
     if let Some((action_id, context)) = &seam {
         inner.record_seam_failure(&seam_config, action_id, context, &result, &summary);
+        inner.record_seam_success(&seam_config, action_id, context, &result, &summary);
     }
     inner.settle(&job, &result, failure.as_ref(), !stage || summary.attempted);
     // Dropping the entry releases its permit.

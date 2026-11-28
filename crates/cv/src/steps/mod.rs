@@ -34,6 +34,7 @@
 //! | `RemovalsReview` | [`removals_review`] | round-23-daemon-memory-mail-enrich-fanfic WP-6 |
 //! | `IntakeFrontmatterBackfill` | [`intake_frontmatter_backfill`] | sources-publication-model WP-4 |
 //! | `MediaCleanup` | [`media_cleanup`] | intake-removals-sources-rescan WP-4 |
+//! | `IntakeAdmit` | [`intake_admit`] | intake-stage-jobs WP-4 |
 //!
 //! A module's `run` runs on a blocking thread inside a claimed job (I3 holds for the job's
 //! resource keys). It reads with [`StepCtx::read`] (content + hash) and mutates **only** through
@@ -71,6 +72,9 @@ pub mod file;
 mod file_tests;
 pub mod ignore;
 pub mod image_describe;
+pub mod intake_admit;
+#[cfg(test)]
+mod intake_admit_tests;
 pub mod intake_enrich;
 #[cfg(test)]
 mod intake_enrich_tests;
@@ -401,7 +405,14 @@ pub enum Admission {
 /// binding).
 pub trait StageAdmitter {
     /// Admits `action_id` for the note at `note_path`.
-    fn admit_stage(&self, action_id: &str, note_path: &str) -> Result<Admission, String>;
+    /// `params` are the run params (defaults applied, required ones checked, as a child run's);
+    /// they never enter the dedupe key, so a second admission with other params is a duplicate.
+    fn admit_stage(
+        &self,
+        action_id: &str,
+        note_path: &str,
+        params: Map<String, Value>,
+    ) -> Result<Admission, String>;
 }
 
 /// Outside a runner: no admission.
@@ -410,7 +421,7 @@ pub(crate) struct NoAdmitter;
 
 #[cfg(test)]
 impl StageAdmitter for NoAdmitter {
-    fn admit_stage(&self, _: &str, _: &str) -> Result<Admission, String> {
+    fn admit_stage(&self, _: &str, _: &str, _: Map<String, Value>) -> Result<Admission, String> {
         Err("stage admission is not available here".into())
     }
 }
@@ -498,6 +509,8 @@ pub struct StepCtx<'a> {
     pub(crate) children: &'a dyn ChildSpawner,
     /// The runner's stage admission seam ([`NoAdmitter`] outside a runner).
     pub(crate) admitter: &'a dyn StageAdmitter,
+    /// The running job's claim count (1 on its first claim; 0 outside a runner).
+    pub(crate) attempts: i64,
     pub(crate) written: Vec<String>,
     /// Arms the runner's cycle guard for a path before the write that mutates it is issued
     /// (plan note-path-continuity D5); `None` outside a runner.
@@ -665,6 +678,7 @@ impl<'a> StepCtx<'a> {
             writer: self.writer.clone(),
             children: self.children,
             admitter: self.admitter,
+            attempts: self.attempts,
             written: Vec::new(),
             guard: self.guard,
         }
@@ -795,6 +809,7 @@ step_modules! {
     RemovalsReview => removals_review::RemovalsReview,
     IntakeFrontmatterBackfill => intake_frontmatter_backfill::IntakeFrontmatterBackfill,
     MediaCleanup => media_cleanup::MediaCleanup,
+    IntakeAdmit => intake_admit::IntakeAdmit,
     RunAction => RunActionStep,
 }
 

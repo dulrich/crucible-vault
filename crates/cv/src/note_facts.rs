@@ -292,3 +292,52 @@ fn facts(
     }
     Ok(f)
 }
+
+/// The stages whose stage action resolves to a breaker key whose breaker is not closed: the
+/// stages that wait behind an open breaker (Index's "held" fact).
+pub(crate) fn held_stages(
+    states: &[(Stage, State)],
+    config: &ConfigSet,
+    db: &cv_state::StateDb,
+) -> Result<Vec<Stage>> {
+    let mut held = Vec::new();
+    for (s, _) in states {
+        let key = config
+            .armed(s.action_id())
+            .and_then(|a| crate::steps::action_service_key(a, config).ok().flatten());
+        if let Some(key) = key
+            && db.service_health(&key)?.state != cv_protocol::BreakerState::Closed
+        {
+            held.push(*s);
+        }
+    }
+    Ok(held)
+}
+
+/// The one admission decision (plan `intake-stage-jobs` WP-4), shared by the runner's stage guard
+/// and the `intake_admit` step: every stage of `states` that [`cv_ingest::stage::admissible`]
+/// admits now, with `held` read from breaker state ([`held_stages`]) and `active` the stages
+/// whose job is queued or running (a held stage is never counted active). The guard passes no
+/// active stages (per-note serialization: no other seam job of the note runs while it is
+/// claimed).
+pub(crate) fn admissible_now(
+    states: &[(Stage, State)],
+    config: &ConfigSet,
+    db: &cv_state::StateDb,
+    active: &[Stage],
+) -> Result<Vec<Stage>> {
+    let held = held_stages(states, config, db)?;
+    let progress = cv_ingest::stage::Progress {
+        active: active
+            .iter()
+            .copied()
+            .filter(|s| !held.contains(s))
+            .collect(),
+        held,
+    };
+    Ok(states
+        .iter()
+        .map(|(s, _)| *s)
+        .filter(|s| cv_ingest::stage::admissible(states, *s, &progress))
+        .collect())
+}

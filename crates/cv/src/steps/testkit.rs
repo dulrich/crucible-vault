@@ -206,6 +206,7 @@ impl StepEnv {
             writer: Some(self.fx.writer.clone()),
             children: &NoChildren,
             admitter: &super::NoAdmitter,
+            attempts: 0,
             written: Vec::new(),
             guard: None,
         }

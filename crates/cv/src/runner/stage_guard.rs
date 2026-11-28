@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cv_actions::ConfigSet;
-use cv_ingest::stage::{Progress, Stage, admissible};
-use cv_protocol::{ActionContext, BreakerState, NoteLocation};
+use cv_ingest::stage::Stage;
+use cv_protocol::{ActionContext, NoteLocation};
 use cv_search::IndexedHashes;
 use cv_state::StateDb;
 
 use super::StageGuard;
-use crate::note_facts::{ATTEMPT_CAP, FactEnv, note_view};
+use crate::note_facts::{ATTEMPT_CAP, FactEnv, admissible_now, note_view};
 use crate::sync::lock;
 
 /// The stage model's guard over the daemon's `StateDb`, vault, index and search database.
@@ -82,20 +82,7 @@ impl ModelGuard {
             return Ok(false);
         };
         let states = view.states(ATTEMPT_CAP);
-        let mut progress = Progress::default();
-        if stage == Stage::Index {
-            for (s, _) in &states {
-                let key = config
-                    .armed(s.action_id())
-                    .and_then(|a| crate::steps::action_service_key(a, config).ok().flatten());
-                if let Some(key) = key
-                    && db.service_health(&key)?.state != BreakerState::Closed
-                {
-                    progress.held.push(*s);
-                }
-            }
-        }
-        Ok(admissible(&states, stage, &progress))
+        Ok(admissible_now(&states, config, &db, &[])?.contains(&stage))
     }
 }
 

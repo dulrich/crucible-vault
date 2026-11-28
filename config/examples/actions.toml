@@ -194,6 +194,7 @@ capture = "monthly-observation"
 # WP-3; matches the live action). The resource key is the active note, which is the note moved.
 [[action]]
 id = "file-as-kind"
+stage = "auto_file"   # admitted by `auto_file` through the stage seam (plan intake-stage-jobs WP-4)
 hold = true
 fast = true
 label = "File as kind"
@@ -222,10 +223,10 @@ kind = "{param.kind}"
 type = "lint"
 path = "{vars.moved_path}"
 kind = "{param.kind}"
-# Enrich the filed note at its moved path (the child follows the move; plan round-16 WP-5).
+# Admit the filed note's next stages at its moved path (plan intake-stage-jobs WP-4; replaces the
+# `clip-enrich` hand-off).
 [[action.steps]]
-type = "run_action"
-action = "clip-enrich"
+type = "intake_admit"
 
 # Refine a transcript with an agent (WP-12 runs the `agent` step; agents.toml/providers.toml are
 # WP-12's). Crucible's four per-provider chains become one action with a `provider` param whose
@@ -467,6 +468,132 @@ type = "transcript_refine"   # YouTube `## Transcript` section -> refined text +
 type = "intake_enrich"       # one LLM structure + cleanup pass; skips an already-enriched note (forced after a refine)
 [[action.steps]]
 type = "search_upsert"       # last: indexes the refined + enriched text
+
+# ---- Intake stage jobs (plan intake-stage-jobs WP-4, the stage-to-job table) ------------------
+# One action per stage of the stage model (`cv_ingest::stage`): each holds one note (`resources.note`,
+# plus the `note-id::` key the admission seam adds), runs in the background lane, has no starter
+# (only the admission seam, `intake_admit`, enqueues them) and ends in `intake_admit`, which admits
+# the note's next admissible stages. No stage action holds two stages or two service keys. The body
+# steps take the params `clip-enrich` passes them.
+[[action]]
+id = "stage-file"
+stage = "auto_file"
+label = "Intake stage: file"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "auto_file"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-localize"
+stage = "localize"
+label = "Intake stage: localize images"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "localize"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-describe"
+stage = "image_describe"
+label = "Intake stage: describe images"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "image_describe"
+scope = "note"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-yt-metadata"
+stage = "yt_metadata"
+label = "Intake stage: YouTube metadata"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "yt_metadata"
+[[action.steps]]
+type = "yt_channel_enrich"   # same key; no-op unless pipelines.toml [youtube] channel_enrich = true
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-yt-tidy"
+stage = "yt_clip_tidy"
+label = "Intake stage: YouTube clip tidy"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "yt_clip_tidy"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-refine"
+stage = "transcript_refine"
+label = "Intake stage: refine transcript"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "transcript_refine"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-enrich"
+stage = "enrich"
+label = "Intake stage: enrich"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "intake_enrich"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-finalize"
+stage = "finalize"
+label = "Intake stage: finalize"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "intake_finalize"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-index"
+stage = "index"
+label = "Intake stage: index"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "search_upsert"
+[[action.steps]]
+type = "intake_admit"
 
 # Intake enrich (plan intake-auto-enrich WP-3, D29): one LLM pass over one note — chapter headings
 # in heading-less bodies and one folded `[!removed]-` callout holding what the cleanup marked

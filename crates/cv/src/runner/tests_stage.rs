@@ -60,6 +60,18 @@ stage = "yt_clip_tidy"
 type = "set_props"
 
 [[action]]
+id = "stage-kind"
+stage = "auto_file"
+[[action.params]]
+name = "kind"
+label = "Kind"
+kind = "enum"
+choices = ["post", "blog"]
+required = true
+[[action.steps]]
+type = "set_props"
+
+[[action]]
 id = "plain"
 [[action.steps]]
 type = "set_props"
@@ -133,7 +145,7 @@ impl Fx {
     }
 
     fn admit(&self, action: &str, path: &str) -> Admission {
-        self.runner.admit_stage(action, path).unwrap()
+        self.runner.admit_stage(action, path, Map::new()).unwrap()
     }
 
     fn job(&self, id: &str) -> cv_state::Job {
@@ -174,6 +186,47 @@ fn id_of(a: &Admission) -> String {
     }
 }
 
+/// Plan intake-stage-jobs WP-4 (cycle-2 E2): an admission carries the action's typed params into
+/// the job (filing receives its `kind`); a second admission of the note with other params is the
+/// same job (filing once; the dedupe key is still `{action}::{note id}`), and a missing required
+/// param is refused.
+#[test]
+fn admission_carries_typed_params_and_files_once() {
+    let f = fx(counting(&Arc::new(AtomicUsize::new(0)), true), "localize");
+    let note = f.bind("inbox/a.md");
+    let kind = |k: &str| {
+        let mut m = Map::new();
+        m.insert("kind".into(), serde_json::Value::String(k.into()));
+        m
+    };
+    let first = f
+        .runner
+        .admit_stage("stage-kind", "inbox/a.md", kind("post"))
+        .unwrap();
+    let Admission::Inserted(id) = &first else {
+        panic!("{first:?}");
+    };
+    let again = f
+        .runner
+        .admit_stage("stage-kind", "inbox/a.md", kind("blog"))
+        .unwrap();
+    assert_eq!(again, Admission::Duplicate(id.clone()));
+    let job = f.job(id);
+    assert!(
+        job.dedupe_key
+            .as_deref()
+            .is_some_and(|k| k.ends_with(&format!("stage-kind::{}", note.0)))
+    );
+    let jp: JobParams = serde_json::from_value(job.params).unwrap();
+    assert_eq!(jp.params["kind"], serde_json::json!("post"));
+    f.bind("inbox/b.md");
+    let e = f
+        .runner
+        .admit_stage("stage-kind", "inbox/b.md", Map::new())
+        .unwrap_err();
+    assert!(e.to_string().contains("needs param \"kind\""), "{e}");
+}
+
 /// Two admissions of one stage action and note insert one job: chain-free, tagged at enqueue,
 /// keyed by the note id; an unmarked action and an unbound note are refused.
 #[test]
@@ -195,9 +248,15 @@ fn two_admissions_insert_one_job_and_refusals_are_named() {
     let jp: JobParams = serde_json::from_value(job.params).unwrap();
     assert!(jp.is_stage() && jp.chain.is_empty());
     assert_eq!(jp.context.active_id, Some(note));
-    let e = f.runner.admit_stage("plain", "inbox/a.md").unwrap_err();
+    let e = f
+        .runner
+        .admit_stage("plain", "inbox/a.md", Map::new())
+        .unwrap_err();
     assert!(e.to_string().contains("no stage marker"), "{e}");
-    let e = f.runner.admit_stage("stage-x", "inbox/b.md").unwrap_err();
+    let e = f
+        .runner
+        .admit_stage("stage-x", "inbox/b.md", Map::new())
+        .unwrap_err();
     assert!(e.to_string().contains("no bound id"), "{e}");
 }
 

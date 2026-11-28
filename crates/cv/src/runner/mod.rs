@@ -317,6 +317,8 @@ pub struct RunSummary {
     /// The step that failed the run is a stage body of the action's stage, so it recorded the
     /// failure itself (plan intake-stage-jobs WP-3; the settle site does not record it again).
     pub stage_recorded: bool,
+    /// The step loop ran to its end (a `stop` included); a guard settle never sets it.
+    pub completed: bool,
 }
 
 /// Runner construction parameters.
@@ -443,9 +445,14 @@ impl Runner {
     }
 
     /// Admits the stage action `action_id` for the note at `path` through the stage seam.
-    pub fn admit_stage(&self, action_id: &str, path: &str) -> Result<Admission, EnqueueError> {
+    pub fn admit_stage(
+        &self,
+        action_id: &str,
+        path: &str,
+        params: Map<String, Value>,
+    ) -> Result<Admission, EnqueueError> {
         let config = self.config();
-        self.inner.admit_stage(&config, action_id, path)
+        self.inner.admit_stage(&config, action_id, path, params)
     }
 
     /// Re-reads `CV_CONFIG_DIR` (hot reload, pin 2); returns the current errors.
@@ -645,6 +652,7 @@ impl Inner {
         config: &ConfigSet,
         action_id: &str,
         path: &str,
+        params: Map<String, Value>,
     ) -> Result<Admission, EnqueueError> {
         let refuse = |m: String| Err(EnqueueError::Admission(m));
         let Some(action) = config.armed(action_id) else {
@@ -667,12 +675,24 @@ impl Inner {
             active_id: Some(id),
             ..ActionContext::default()
         };
-        let req = RunRequest::background(
+        let mut req = RunRequest::background(
             action,
             Trigger::Stage { note: id },
             context,
             &id.0.to_string(),
         );
+        // The run params: the caller's over the defaults (as a child run's), required ones present.
+        req.params.extend(params);
+        for spec in &action.params {
+            let missing = match req.params.get(&spec.name) {
+                None | Some(Value::Null) => true,
+                Some(Value::String(s)) => s.is_empty(),
+                Some(_) => false,
+            };
+            if spec.required && missing {
+                return refuse(format!("action {action_id:?} needs param {:?}", spec.name));
+            }
+        }
         let mut job = self.new_job(action, req)?;
         job.resource_keys.push(note_resource_key(id));
         job.resource_keys.sort();

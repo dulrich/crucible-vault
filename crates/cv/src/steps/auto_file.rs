@@ -26,7 +26,8 @@
 //!       `MIN_REFINE_WORDS`, else `long_kind` (default `transcript`); not gated by `enabled`;
 //!    3. a `kinds.toml` kind whose `hosts` holds the clip host.
 //!
-//!    A match spawns `file-as-kind { kind }` as a child (move + tags + lint); no match leaves the
+//!    A match admits `file-as-kind { kind }` through the stage seam keyed by the note id (move +
+//!    tags + lint, then `intake_admit`; plan intake-stage-jobs WP-4); no match leaves the
 //!    clip in place.
 //!
 //!    **Link-only transcript** (Decision 6): when the kept target is a complete, free tracker post
@@ -262,6 +263,19 @@ fn set_publication(ctx: &mut StepCtx<'_>, path: &str, p: &str) -> Result<(), Ste
         Ok(Some(d.into_text()))
     })?;
     Ok(())
+}
+
+/// Whether the note at `path` has a recorded failed filing (its `auto_file` stage row is `failed`).
+fn filing_failed(ctx: &StepCtx<'_>, path: &str) -> Result<bool, StepError> {
+    use cv_state::IntakeRead;
+    let db = ctx.state();
+    let Some(id) = db.live_note_id(path)? else {
+        return Ok(false);
+    };
+    Ok(db.stage_outcomes(id)?.iter().any(|r| {
+        r.stage == cv_ingest::stage::Stage::AutoFile.as_str()
+            && r.outcome == cv_ingest::stage::OutcomeKind::Failed.as_str()
+    }))
 }
 
 /// Whether the clip already sits in `kind`'s folder (expanded as `file-as-kind`'s `move` does)
@@ -684,13 +698,23 @@ pub(in crate::steps) fn spawn_file_as_kind(
     if let Some(p) = publication {
         set_publication(ctx, clip_path, p)?;
     }
-    if already_filed(ctx, clip_path, kind)? {
+    // A recorded failed filing (plan intake-stage-jobs WP-4) outranks "already filed": the retry
+    // re-runs `file-as-kind`, whose move is a no-op on an already-moved note, so its tags and lint
+    // finish.
+    if !filing_failed(ctx, clip_path)? && already_filed(ctx, clip_path, kind)? {
         return Ok(Filing::Already);
     }
     let mut params = serde_json::Map::new();
     params.insert("kind".into(), serde_json::Value::String(kind.to_owned()));
     let spawned = match at {
-        ChildAt::Inherited => ctx.children.spawn_child(FILE_ACTION, params),
+        // Through the stage seam, keyed by the note id (plan intake-stage-jobs WP-4): a second
+        // admission while one is queued or running is the same job.
+        ChildAt::Inherited => ctx
+            .admitter
+            .admit_stage(FILE_ACTION, clip_path, params)
+            .map(|a| match a {
+                super::Admission::Inserted(id) | super::Admission::Duplicate(id) => id,
+            }),
         ChildAt::Clip => ctx.children.spawn_child_at(FILE_ACTION, params, clip_path),
     };
     match spawned {
