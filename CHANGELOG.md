@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- Intake runs as one job per stage: nine `stage-*` actions (file, localize, describe, YouTube metadata, YouTube tidy, refine, enrich, finalize, index), marked by the new action key `stage`, each started by the one admission step `intake_admit` when its prerequisites hold. Stage jobs are keyed per note, serialized per note, tagged with their service, never failed for an outage, and settle without running when their stage is no longer runnable. A service that is down holds only its own stage (D40).
+- `intake-converge`, the convergence sweep: hourly and once at daemon start, it admits the intake notes dated within `[intake_converge] window_days` (default 30, by the note's `created` value, else its day folder; no file-time fallback) that have a stage to run, with at most `model_budget` (default 20) model-stage jobs per sweep. `attempt_cap` (default 3) exhausts a stage after that many real failures or unfinished runs; outages are retried without a cap (D40).
+- `cv intake retry <vault-path>`: clears the note's recorded stage outcomes, exhausted ones included, and admits its stages again; the only retry of an exhausted stage (D40).
+- `tier` on `[[publication]]` (`free` default, `paid`, `founding`): an item whose known access is above the tier is closed as not purchased (row ticked, stages skipped); unknown access is never above a tier, and nothing is fetched. The close runs on the sources-only reconcile after a `sources.toml` change and on every full reconcile; raising a tier later reopens nothing. Settings, Sources has a tier picker (D40).
+- `intake-reconcile-guarded`, scheduled daily at 05:00: the reconcile with the new `guarded` step param, under which a mail note replaces its RSS twin only when both bodies are contained in the surviving body; otherwise the pair is marked `duplicate-of` and both notes stay (D40).
+- Read side: `cv intake list` shows the linked note, the row status and a stage summary; `cv status` has one intake line (pending, waiting by service, failed, exhausted); a `note_stages` request; the editor shows a stage chip on the focused unfinished intake note (running, waiting for a service, failed with Retry, else pending), refreshed every 5 s only while shown (D40).
+- Migration `0045` updates the live `actions.toml` and `schedules.toml`: `file-as-kind`'s `clip-enrich` hand-off becomes `intake_admit` at the same step index (a queued job resumes into admission) and gains `stage = "auto_file"`, `clip-images` and `clip-auto-file` become admission, and the stage actions, `intake-converge` and `intake-reconcile-guarded` are added and scheduled.
+
+### Changed
+
+- **Set `tier` before deploying.** With the `free` default, every open `paid` or `founding` item of a publication without a `tier` closes as not purchased at capture and at the next reconcile, and a later raise reopens nothing: set `tier = "paid"` on subscribed publications before running `./install.sh`. Per-note undo is `cv intake retry` (the skips clear; the tracker rows stay ticked). Legacy `[[blog]]` / `[[newsletter]]` tables behave as `free`.
+- No automatic path starts `clip-enrich` or `intake-enrich` any more; at start, before any claim, the daemon cancels their queued or interrupted automatic jobs (direct commands and the `intake-enrich-backfill` chain are kept). Both actions stay for the manual backfill (D40).
+- The stage model is the authority jobs follow (amends D39): outcome rows gain `unfinished`; `exhausted` is its own state at the attempt cap and `stuck` means blocked by a failed or exhausted hard prerequisite; a failed or unfinished row with a stale fingerprint reads pending; Index's prerequisites are soft; AutoFile's evidence is `auto_file`'s own eligibility and Finalize's is the finalize step's decision being empty. `cv intake pending` reports exhausted and defaults its window to `window_days`. `state.db` `stage_outcomes.outcome` gains the value `unfinished`; no schema version change (D40).
+- Localize as a stage defers as an outage only when every remote download of the run failed to connect (and the job is under five claims); a host that answers for some images, or stays dead, ends the stage unfinished and then exhausted instead of cycling the breaker. A throttled host still defers (D40).
+- Create Source from a note proposes the work (story prefix and story name, no host).
+
 ## 1.6.0 — 2026-11-27
 
 ### Added
