@@ -30,17 +30,8 @@ use serde::Serialize;
 
 use super::{StepCtx, StepError};
 
-/// The entitlement a tier holds, as the access it covers.
-fn held(t: Tier) -> Access {
-    match t {
-        Tier::Free => Access::Free,
-        Tier::Paid => Access::Paid,
-        Tier::Founding => Access::Founding,
-    }
-}
-
 /// The tier of `row`'s publication record (`None`: no known record).
-fn row_tier(sources: &SourcesConfig, row: &TrackerItem) -> Option<Access> {
+fn row_tier(sources: &SourcesConfig, row: &TrackerItem) -> Option<Tier> {
     let p = match row.source_kind.as_str() {
         "blog" => sources.by_feed(&row.source_key),
         "mail" => sources
@@ -49,7 +40,7 @@ fn row_tier(sources: &SourcesConfig, row: &TrackerItem) -> Option<Access> {
             .find(|p| p.name == row.source_key),
         _ => None,
     }?;
-    Some(held(p.tier()))
+    Some(p.tier())
 }
 
 /// Whether `row`'s access is known (`free`, `paid` or `founding`).
@@ -57,7 +48,8 @@ fn known(row: &TrackerItem) -> bool {
     row.access
         .as_deref()
         .and_then(Access::parse)
-        .is_some_and(|a| a != Access::Unknown)
+        .and_then(Access::tier)
+        .is_some()
 }
 
 /// Whether `row` is above its publication's tier.
@@ -100,8 +92,8 @@ fn record_skips(db: &mut StateDb, note_id: i64) -> Result<(), StepError> {
     for stage in Stage::ALL {
         db.upsert_stage_outcome(&StageOutcomeRow {
             note_id,
-            stage: stage.as_str().to_owned(),
-            outcome: OutcomeKind::Skipped.as_str().to_owned(),
+            stage,
+            outcome: OutcomeKind::Skipped,
             reason: NOT_PURCHASED.to_owned(),
             attempts: 0,
             fingerprint: String::new(),

@@ -889,7 +889,8 @@ fn a_post_above_the_tier_is_closed_at_capture_and_admits_nothing() {
     assert!(!rows.is_empty());
     assert!(
         rows.iter()
-            .all(|r| r.outcome == "skipped" && r.reason == cv_ingest::stage::NOT_PURCHASED),
+            .all(|r| r.outcome == cv_ingest::stage::OutcomeKind::Skipped
+                && r.reason == cv_ingest::stage::NOT_PURCHASED),
         "{rows:?}"
     );
 }

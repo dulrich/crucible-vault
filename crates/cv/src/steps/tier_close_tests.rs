@@ -139,14 +139,14 @@ fn closed(env: &StepEnv) -> bool {
     let st = states(env);
     st.iter().all(|(_, s)| s.is_settled())
         && st.iter().any(|(g, s)| {
-            *g == Stage::Enrich && matches!(s, State::Skipped(r) if r == NOT_PURCHASED)
+            *g == Stage::Enrich && matches!(s, State::Skipped { reason: r } if r == NOT_PURCHASED)
         })
 }
 
 fn any_not_purchased(env: &StepEnv) -> bool {
     states(env)
         .iter()
-        .any(|(_, s)| matches!(s, State::Skipped(r) if r == NOT_PURCHASED))
+        .any(|(_, s)| matches!(s, State::Skipped { reason: r } if r == NOT_PURCHASED))
 }
 
 fn admitted(env: &StepEnv) -> Vec<String> {

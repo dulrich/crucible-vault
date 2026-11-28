@@ -1,8 +1,8 @@
 //! Plan intake-stage-jobs WP-7: the intake stage chip of the focused note, over `FakeDaemon`.
 
 use cv_protocol::{
-    IntakeRetryResult, JobState, NoteStage, NoteStageStates, NoteStagesResult, StageActivity,
-    StageNow, StageStateWire,
+    IntakeKind, IntakeRetryResult, JobState, NoteStage, NoteStageStates, NoteStagesResult, Stage,
+    StageActivity, StageNow, State,
 };
 
 use super::support::{notice, setup};
@@ -13,15 +13,15 @@ use crate::message::{ExplorerMsg, IntakeChipMsg, Message};
 const NOTE: &str = "chip/n.md";
 const OTHER: &str = "chip/o.md";
 
-fn result(stages: &[(&str, StageStateWire)], activity: &[(&str, StageNow)]) -> NoteStagesResult {
+fn result(stages: &[(&str, State)], activity: &[(&str, StageNow)]) -> NoteStagesResult {
     NoteStagesResult {
         states: NoteStageStates {
             id: None,
-            kind: "blog".into(),
+            kind: IntakeKind::Blog,
             stages: stages
                 .iter()
                 .map(|(s, st)| NoteStage {
-                    stage: (*s).into(),
+                    stage: Stage::parse(s).expect("a stage"),
                     state: st.clone(),
                 })
                 .collect(),
@@ -29,7 +29,7 @@ fn result(stages: &[(&str, StageStateWire)], activity: &[(&str, StageNow)]) -> N
         activity: activity
             .iter()
             .map(|(s, now)| StageActivity {
-                stage: (*s).into(),
+                stage: Stage::parse(s).expect("a stage"),
                 now: now.clone(),
             })
             .collect(),
@@ -56,17 +56,17 @@ fn create(d: &FakeDaemon, paths: &[&str]) {
     }
 }
 
-fn failed(n: u32) -> StageStateWire {
-    StageStateWire::Failed { attempts: n }
+fn failed(n: u32) -> State {
+    State::Failed { attempts: n }
 }
 
 #[test]
 fn a_running_stage_outranks_waiting_and_failed() {
     let r = result(
         &[
-            ("enrich", StageStateWire::Pending),
-            ("images", failed(1)),
-            ("index", StageStateWire::Pending),
+            ("enrich", State::Pending),
+            ("image_describe", failed(1)),
+            ("index", State::Pending),
         ],
         &[
             (
@@ -79,14 +79,14 @@ fn a_running_stage_outranks_waiting_and_failed() {
         ],
     );
     let s = chip_for(Some(r)).expect("chip");
-    assert_eq!(s, ChipState::Running("index".into()));
+    assert_eq!(s, ChipState::Running(Stage::Index));
     assert_eq!(s.label(), "index: running");
 }
 
 #[test]
 fn waiting_for_a_service_outranks_failed() {
     let r = result(
-        &[("enrich", StageStateWire::Pending), ("images", failed(2))],
+        &[("enrich", State::Pending), ("image_describe", failed(2))],
         &[(
             "enrich",
             StageNow::WaitingService {
@@ -100,14 +100,14 @@ fn waiting_for_a_service_outranks_failed() {
 
 #[test]
 fn failed_and_exhausted_stages_offer_retry() {
-    for st in [failed(1), StageStateWire::Exhausted { attempts: 3 }] {
+    for st in [failed(1), State::Exhausted { attempts: 3 }] {
         let r = result(
-            &[("enrich", StageStateWire::Done), ("images", st)],
+            &[("enrich", State::Done), ("image_describe", st)],
             &[("index", StageNow::Queued)],
         );
         let s = chip_for(Some(r)).expect("chip");
-        assert_eq!(s, ChipState::Failed("images".into()));
-        assert_eq!(s.label(), "failed: images");
+        assert_eq!(s, ChipState::Failed(Stage::ImageDescribe));
+        assert_eq!(s.label(), "failed: image_describe");
     }
 }
 
@@ -115,8 +115,8 @@ fn failed_and_exhausted_stages_offer_retry() {
 fn finished_not_purchased_and_non_intake_notes_show_no_chip() {
     let done = result(
         &[
-            ("enrich", StageStateWire::Done),
-            ("file", StageStateWire::Skipped { reason: "x".into() }),
+            ("enrich", State::Done),
+            ("auto_file", State::Skipped { reason: "x".into() }),
         ],
         &[],
     );
@@ -124,7 +124,7 @@ fn finished_not_purchased_and_non_intake_notes_show_no_chip() {
     let skipped = |s: &'static str| {
         (
             s,
-            StageStateWire::Skipped {
+            State::Skipped {
                 reason: "not purchased".into(),
             },
         )
@@ -137,35 +137,32 @@ fn finished_not_purchased_and_non_intake_notes_show_no_chip() {
 #[test]
 fn an_idle_pending_stage_shows_the_pending_form() {
     let r = result(
-        &[
-            ("enrich", StageStateWire::Done),
-            ("file", StageStateWire::Pending),
-        ],
-        &[("file", StageNow::Idle)],
+        &[("enrich", State::Done), ("auto_file", State::Pending)],
+        &[("auto_file", StageNow::Idle)],
     );
     let s = chip_for(Some(r)).expect("chip");
-    assert_eq!(s, ChipState::Pending("file".into()));
-    assert_eq!(s.label(), "pending: file");
+    assert_eq!(s, ChipState::Pending(Stage::AutoFile));
+    assert_eq!(s.label(), "pending: auto_file");
 }
 
 #[test]
 fn retry_calls_intake_retry_then_reads_the_stages_again() {
     let (_tmp, d, mut app) = setup(&[]);
     create(&d, &[NOTE, OTHER]);
-    d.set_stages_reply(NOTE, Some(result(&[("images", failed(1))], &[])))
+    d.set_stages_reply(NOTE, Some(result(&[("image_describe", failed(1))], &[])))
         .expect("script");
     let _ = app.send(Message::Explorer(ExplorerMsg::Open(OTHER.into())));
     let _ = app.send(Message::Explorer(ExplorerMsg::Open(NOTE.into())));
     assert_eq!(
         app.intake_chip.state(),
-        Some(ChipState::Failed("images".into()))
+        Some(ChipState::Failed(Stage::ImageDescribe))
     );
     // The daemon's answer after the retry: the stage is running again.
     d.set_stages_reply(
         NOTE,
         Some(result(
-            &[("images", StageStateWire::Pending)],
-            &[("images", StageNow::Running)],
+            &[("image_describe", State::Pending)],
+            &[("image_describe", StageNow::Running)],
         )),
     )
     .expect("script");
@@ -177,7 +174,7 @@ fn retry_calls_intake_retry_then_reads_the_stages_again() {
     assert_eq!(d.stages_calls().expect("calls"), [OTHER, NOTE, NOTE]);
     assert_eq!(
         app.intake_chip.state(),
-        Some(ChipState::Running("images".into()))
+        Some(ChipState::Running(Stage::ImageDescribe))
     );
     // The refresh tick reads again only while the chip shows.
     let _ = app.send(Message::IntakeChip(IntakeChipMsg::Tick));
@@ -196,7 +193,7 @@ fn retry_calls_intake_retry_then_reads_the_stages_again() {
 fn a_failed_retry_surfaces_its_message() {
     let (_tmp, d, mut app) = setup(&[]);
     create(&d, &[NOTE]);
-    d.set_stages_reply(NOTE, Some(result(&[("images", failed(1))], &[])))
+    d.set_stages_reply(NOTE, Some(result(&[("image_describe", failed(1))], &[])))
         .expect("script");
     d.set_retry_reply(Some(IntakeRetryResult {
         cleared: 1,

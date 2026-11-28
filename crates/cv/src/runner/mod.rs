@@ -160,9 +160,14 @@ pub fn note_resource_key(id: cv_protocol::NoteId) -> String {
 /// checkpoint yet). The daemon installs the stage model's [`ModelGuard`] through
 /// [`Runner::set_stage_guard`]; a bare runner (tests) keeps [`AlwaysRun`].
 pub trait StageGuard: Send + Sync {
-    /// `stage` (an [`cv_actions::STAGE_NAMES`] name) for the job's note; `false` settles the
+    /// `stage` for the job's note; `false` settles the
     /// job Done with no attempt.
-    fn runnable(&self, stage: &str, context: &ActionContext, config: &ConfigSet) -> bool;
+    fn runnable(
+        &self,
+        stage: cv_protocol::Stage,
+        context: &ActionContext,
+        config: &ConfigSet,
+    ) -> bool;
 }
 
 /// The stub guard: every stage is runnable.
@@ -170,7 +175,7 @@ pub trait StageGuard: Send + Sync {
 pub struct AlwaysRun;
 
 impl StageGuard for AlwaysRun {
-    fn runnable(&self, _: &str, _: &ActionContext, _: &ConfigSet) -> bool {
+    fn runnable(&self, _: cv_protocol::Stage, _: &ActionContext, _: &ConfigSet) -> bool {
         true
     }
 }

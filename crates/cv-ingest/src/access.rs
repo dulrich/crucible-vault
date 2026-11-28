@@ -4,6 +4,8 @@
 //! full `wordcount`; [`completeness`] decides whether the feed-delivered body is the whole post.
 //! Pure: no I/O, no JSON.
 
+pub use cv_protocol::Tier;
+
 /// A post's access tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -41,6 +43,17 @@ impl Access {
         }
     }
 
+    /// The tier this access is (`None` for [`Access::Unknown`]: never above any tier).
+    #[must_use]
+    pub fn tier(self) -> Option<Tier> {
+        match self {
+            Access::Free => Some(Tier::Free),
+            Access::Paid => Some(Tier::Paid),
+            Access::Founding => Some(Tier::Founding),
+            Access::Unknown => None,
+        }
+    }
+
     /// Maps a Substack `audience` (`everyone`, `only_paid`, `founding`; anything else unknown).
     #[must_use]
     pub fn from_substack_audience(audience: &str) -> Self {
@@ -54,27 +67,16 @@ impl Access {
 }
 
 /// Whether an item of known `access` is above the entitlement `held` (plan intake-stage-jobs
-/// WP-6, the one copy of the rule): free < paid < founding. `None` and [`Access::Unknown`] access
-/// are never above any tier; a `held` of [`Access::Unknown`] is never exceeded.
+/// WP-6, the one copy of the rule): the [`Tier`] order free < paid < founding. `None` and
+/// [`Access::Unknown`] access are never above any tier.
 #[must_use]
-pub fn above_tier(access: Option<Access>, held: Access) -> bool {
-    fn rank(a: Access) -> Option<u8> {
-        match a {
-            Access::Free => Some(0),
-            Access::Paid => Some(1),
-            Access::Founding => Some(2),
-            Access::Unknown => None,
-        }
-    }
-    match (access.and_then(rank), rank(held)) {
-        (Some(a), Some(h)) => a > h,
-        _ => false,
-    }
+pub fn above_tier(access: Option<Access>, held: Tier) -> bool {
+    access.and_then(Access::tier).is_some_and(|a| a > held)
 }
 
 /// [`above_tier`] over a stored access spelling (a tracker row's `access` column).
 #[must_use]
-pub fn stored_above_tier(access: Option<&str>, held: Access) -> bool {
+pub fn stored_above_tier(access: Option<&str>, held: Tier) -> bool {
     above_tier(access.and_then(Access::parse), held)
 }
 
@@ -130,6 +132,10 @@ mod tests {
             Access::Unknown,
         ] {
             assert_eq!(Access::parse(a.as_str()), Some(a));
+            assert_eq!(
+                a.tier().map(Tier::as_str),
+                (a != Access::Unknown).then(|| a.as_str())
+            );
         }
         assert_eq!(Access::from_substack_audience("everyone"), Access::Free);
         assert_eq!(Access::from_substack_audience("only_paid"), Access::Paid);
@@ -140,7 +146,7 @@ mod tests {
     #[test]
     fn above_tier_table() {
         use Access::{Founding, Free, Paid, Unknown};
-        let held = [Free, Paid, Founding];
+        let held = Tier::ALL;
         // (access, expected per held tier free, paid, founding)
         let table: [(Option<Access>, [bool; 3]); 5] = [
             (Some(Free), [false, false, false]),
@@ -158,9 +164,8 @@ mod tests {
                     "stored {access:?} vs {h:?}"
                 );
             }
-            assert!(!above_tier(access, Unknown));
         }
-        assert!(!stored_above_tier(Some("bogus"), Free));
+        assert!(!stored_above_tier(Some("bogus"), Tier::Free));
     }
 
     #[test]

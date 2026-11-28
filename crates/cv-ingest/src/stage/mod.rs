@@ -43,173 +43,7 @@ use crate::transcript::MIN_REFINE_WORDS;
 #[cfg(test)]
 mod tests;
 
-/// An intake note's type (the `cv` binary's `intake_kind` classifier: `post-id` → blog,
-/// `message-id` → mail, a YouTube `source` → youtube, anything else → clip).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum IntakeKind {
-    Blog,
-    Mail,
-    Youtube,
-    Clip,
-}
-
-impl IntakeKind {
-    /// Every kind, in report order.
-    pub const ALL: [IntakeKind; 4] = [Self::Blog, Self::Mail, Self::Youtube, Self::Clip];
-
-    /// The kind's name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Blog => "blog",
-            Self::Mail => "mail",
-            Self::Youtube => "youtube",
-            Self::Clip => "clip",
-        }
-    }
-
-    /// The stages this kind requires, in [`Stage::ALL`] order.
-    #[must_use]
-    pub fn required(self) -> &'static [Stage] {
-        use Stage::{
-            AutoFile, Enrich, Finalize, ImageDescribe, Index, Localize, TranscriptRefine,
-            YtClipTidy, YtMetadata,
-        };
-        match self {
-            Self::Blog | Self::Mail => &[Localize, ImageDescribe, Enrich, Finalize, Index],
-            Self::Youtube => &[
-                AutoFile,
-                Localize,
-                ImageDescribe,
-                YtMetadata,
-                YtClipTidy,
-                TranscriptRefine,
-                Enrich,
-                Finalize,
-                Index,
-            ],
-            // A plain web clip is not an enrich candidate; a link-only transcript clip
-            // (`transcript-of`) is refined like a video, otherwise refine reads skipped.
-            Self::Clip => &[
-                AutoFile,
-                Localize,
-                ImageDescribe,
-                TranscriptRefine,
-                Finalize,
-                Index,
-            ],
-        }
-    }
-}
-
-/// One intake stage (the existing intake steps), in evaluation order: every prerequisite comes
-/// before the stages that need it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Stage {
-    /// `auto_file`: dedup and file a fresh clip by kind.
-    AutoFile,
-    /// `localize`: download remote attachments to `_MD5` files.
-    Localize,
-    /// `image_describe`: describe localized images.
-    ImageDescribe,
-    /// `yt_metadata`: the linked `_yt_metadata` note (and the channel step).
-    YtMetadata,
-    /// `yt_clip_tidy`: strip the clipped thumbnail and description.
-    YtClipTidy,
-    /// `transcript_refine`: refine the `## Transcript` section.
-    TranscriptRefine,
-    /// `intake_enrich`: the structure + cleanup pass.
-    Enrich,
-    /// `intake_finalize`: link and tick the tracker rows.
-    Finalize,
-    /// `search_upsert`: the note's search source is current.
-    Index,
-}
-
-impl Stage {
-    /// Every stage, in evaluation (and report) order.
-    pub const ALL: [Stage; 9] = [
-        Self::AutoFile,
-        Self::Localize,
-        Self::ImageDescribe,
-        Self::YtMetadata,
-        Self::YtClipTidy,
-        Self::TranscriptRefine,
-        Self::Enrich,
-        Self::Finalize,
-        Self::Index,
-    ];
-
-    /// The stage's stored / wire name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AutoFile => "auto_file",
-            Self::Localize => "localize",
-            Self::ImageDescribe => "image_describe",
-            Self::YtMetadata => "yt_metadata",
-            Self::YtClipTidy => "yt_clip_tidy",
-            Self::TranscriptRefine => "transcript_refine",
-            Self::Enrich => "enrich",
-            Self::Finalize => "finalize",
-            Self::Index => "index",
-        }
-    }
-
-    /// The stage named `s` ([`Self::as_str`]).
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|st| st.as_str() == s)
-    }
-
-    /// The id of the action that runs this stage as one job (plan `intake-stage-jobs`, the
-    /// stage-to-job table).
-    #[must_use]
-    pub fn action_id(self) -> &'static str {
-        match self {
-            Self::AutoFile => "stage-file",
-            Self::Localize => "stage-localize",
-            Self::ImageDescribe => "stage-describe",
-            Self::YtMetadata => "stage-yt-metadata",
-            Self::YtClipTidy => "stage-yt-tidy",
-            Self::TranscriptRefine => "stage-refine",
-            Self::Enrich => "stage-enrich",
-            Self::Finalize => "stage-finalize",
-            Self::Index => "stage-index",
-        }
-    }
-
-    /// The stage whose action is `id` ([`Self::action_id`]).
-    #[must_use]
-    pub fn for_action(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|st| st.action_id() == id)
-    }
-
-    /// The **hard** prerequisites: stages that must be done or skipped before this one runs, and
-    /// whose failure or exhaustion makes this one stuck (only those in the note kind's required
-    /// set apply).
-    #[must_use]
-    pub fn prerequisites(self) -> &'static [Stage] {
-        match self {
-            Self::AutoFile | Self::YtMetadata | Self::Finalize | Self::Index => &[],
-            // Enrichment of a clip runs on its final path (auto_file module doc, step 3).
-            Self::Localize | Self::YtClipTidy => &[Self::AutoFile],
-            Self::ImageDescribe => &[Self::Localize],
-            Self::TranscriptRefine => &[Self::YtClipTidy],
-            Self::Enrich => &[Self::TranscriptRefine],
-        }
-    }
-
-    /// The **soft** prerequisites: they only order (see [`admissible`]); a failed one never makes
-    /// this stage stuck. The search hash folds image descriptions and the enriched body.
-    #[must_use]
-    pub fn soft_prerequisites(self) -> &'static [Stage] {
-        match self {
-            Self::Index => &[Self::ImageDescribe, Self::Enrich],
-            _ => &[],
-        }
-    }
-}
+pub use cv_protocol::{IntakeKind, OutcomeKind, Stage, State};
 
 /// One eligible image's description record, as `state.db` holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,40 +129,6 @@ impl NoteFacts {
     }
 }
 
-/// What a stage outcome row records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutcomeKind {
-    /// The stage judged itself not applicable to the facts fingerprinted with it.
-    Skipped,
-    /// The stage failed (`attempts` times).
-    Failed,
-    /// A run returned Ok but left work behind (`attempts` such runs).
-    Unfinished,
-}
-
-impl OutcomeKind {
-    /// The stored name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Skipped => "skipped",
-            Self::Failed => "failed",
-            Self::Unfinished => "unfinished",
-        }
-    }
-
-    /// The kind named `s`; an unknown stored kind is `None` (ignored by the model).
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "skipped" => Some(Self::Skipped),
-            "failed" => Some(Self::Failed),
-            "unfinished" => Some(Self::Unfinished),
-            _ => None,
-        }
-    }
-}
-
 /// The skip reason of a publication-tier closure (plan intake-stage-jobs WP-6): the item's
 /// known access is above the tier the user holds. A skipped row with exactly this reason is
 /// honoured whatever its fingerprint ([`Outcome::is_not_purchased`]), so a later content change
@@ -355,54 +155,6 @@ impl Outcome {
     #[must_use]
     pub fn is_not_purchased(&self) -> bool {
         self.kind == OutcomeKind::Skipped && self.reason == NOT_PURCHASED
-    }
-}
-
-/// A stage's state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
-    /// Stage-specific evidence says done.
-    Done,
-    /// Should run; nothing explains why it has not.
-    Pending,
-    /// Not applicable to the current facts.
-    Skipped(String),
-    /// A run left work behind (below the attempt cap).
-    Unfinished,
-    /// Recorded failures (below the attempt cap).
-    Failed(u32),
-    /// A failed or unfinished stage whose attempts reached the cap: only a reset retries it.
-    Exhausted(u32),
-    /// Blocked behind a failed, exhausted or stuck hard prerequisite.
-    Stuck,
-}
-
-impl State {
-    /// The state's name (`done` | `pending` | `skipped` | `unfinished` | `failed` | `exhausted`
-    /// | `stuck`).
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Pending => "pending",
-            Self::Skipped(_) => "skipped",
-            Self::Unfinished => "unfinished",
-            Self::Failed(_) => "failed",
-            Self::Exhausted(_) => "exhausted",
-            Self::Stuck => "stuck",
-        }
-    }
-
-    /// Done or skipped: nothing left to do.
-    #[must_use]
-    pub fn is_settled(&self) -> bool {
-        matches!(self, Self::Done | Self::Skipped(_))
-    }
-
-    /// Work a stage job may still do (pending, unfinished or failed below the cap).
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        matches!(self, Self::Pending | Self::Unfinished | Self::Failed(_))
     }
 }
 
@@ -525,9 +277,9 @@ fn evidence(stage: Stage, f: &NoteFacts) -> Evidence {
 fn counted(kind: OutcomeKind, attempts: u32, cap: u32) -> State {
     let n = attempts.max(1);
     if n >= cap.max(1) {
-        State::Exhausted(n)
+        State::Exhausted { attempts: n }
     } else if kind == OutcomeKind::Failed {
-        State::Failed(n)
+        State::Failed { attempts: n }
     } else {
         State::Unfinished
     }
@@ -554,16 +306,23 @@ pub fn stage_states(facts: &NoteFacts, outcomes: &[Outcome], cap: u32) -> Vec<(S
                 counted(o.kind, o.attempts, cap)
             }
             (Evidence::Done, _) => State::Done,
-            (Evidence::Skip(r), _) => State::Skipped(r.to_owned()),
+            (Evidence::Skip(r), _) => State::Skipped {
+                reason: r.to_owned(),
+            },
             (ev, _) => {
                 let blocked = stage.prerequisites().iter().any(|p| {
                     out.iter().any(|(s, st)| {
                         s == p
-                            && matches!(st, State::Failed(_) | State::Exhausted(_) | State::Stuck)
+                            && matches!(
+                                st,
+                                State::Failed { .. } | State::Exhausted { .. } | State::Stuck
+                            )
                     })
                 });
                 match current {
-                    Some(o) if o.kind == OutcomeKind::Skipped => State::Skipped(o.reason.clone()),
+                    Some(o) if o.kind == OutcomeKind::Skipped => State::Skipped {
+                        reason: o.reason.clone(),
+                    },
                     Some(o) => counted(o.kind, o.attempts, cap),
                     None if matches!(ev, Evidence::Unfinished) => State::Unfinished,
                     None if blocked => State::Stuck,

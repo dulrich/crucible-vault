@@ -987,7 +987,8 @@ fn a_mail_matched_to_an_above_tier_blog_row_closes_and_an_unmatched_one_stays_op
         db.stage_outcomes(id)
             .unwrap()
             .iter()
-            .any(|r| r.stage == "enrich" && r.reason == cv_ingest::stage::NOT_PURCHASED)
+            .any(|r| r.stage == cv_ingest::stage::Stage::Enrich
+                && r.reason == cv_ingest::stage::NOT_PURCHASED)
     );
     drop(db);
     let (other, ostatus) = w.row("Paid Blog", "o1@paid.example").unwrap();

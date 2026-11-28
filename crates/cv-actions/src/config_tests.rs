@@ -452,3 +452,54 @@ fn reserved_media_cleanup_id_is_builtin_and_refused_for_users() {
         &crate::model::media_cleanup_action()
     );
 }
+
+/// One stage-marked action (`resources.note`, one guard step).
+fn stage_action(id: &str, stage: Option<&str>) -> String {
+    let marker = stage.map_or(String::new(), |s| format!("stage = \"{s}\"\n"));
+    format!(
+        "[[action]]\nid = \"{id}\"\n{marker}resources = {{ note = true }}\n[[action.steps]]\ntype = \"guard\"\n\n"
+    )
+}
+
+/// Plan tn-review-2026-11-28-remediation WP-R1 (Decision 7): a migration-0045-shaped config —
+/// every `stage-*` action marked with its own stage, and `file-as-kind` also `auto_file` —
+/// loads clean, with the markers parsed to the typed stage.
+#[test]
+fn migration_0045_shaped_stage_markers_load_clean() {
+    let mut text = stage_action("file-as-kind", Some("auto_file"));
+    for s in Stage::ALL {
+        text.push_str(&stage_action(s.action_id(), Some(s.as_str())));
+    }
+    let mut c = ConfigSet::new();
+    c.reload(&files(&text), &ok);
+    assert!(c.errors().is_empty(), "{:?}", c.errors());
+    for s in Stage::ALL {
+        assert_eq!(c.armed(s.action_id()).unwrap().stage, Some(s));
+    }
+    assert_eq!(
+        c.armed("file-as-kind").unwrap().stage,
+        Some(Stage::AutoFile)
+    );
+}
+
+/// WP-R1: a stage's admission target whose marker is absent or names another stage is a load
+/// error; a partial config (no stage actions at all, or only some) requires nothing.
+#[test]
+fn admission_target_needs_its_own_stage_marker() {
+    for marker in [None, Some("localize")] {
+        let mut c = ConfigSet::new();
+        c.reload(&files(&stage_action("stage-enrich", marker)), &ok);
+        assert!(c.armed("stage-enrich").is_none(), "{marker:?}");
+        assert_eq!(c.errors().len(), 1, "{:?}", c.errors());
+        assert!(
+            c.errors()[0].contains("admission target and needs stage = \"enrich\""),
+            "{:?}",
+            c.errors()
+        );
+    }
+    let mut c = ConfigSet::new();
+    let partial = stage_action("stage-localize", Some("localize")) + GOOD;
+    c.reload(&files(&partial), &ok);
+    assert!(c.errors().is_empty(), "{:?}", c.errors());
+    assert!(c.armed("stage-enrich").is_none());
+}

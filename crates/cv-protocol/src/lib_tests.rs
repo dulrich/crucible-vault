@@ -1238,21 +1238,21 @@ fn removal_requests_round_trip() {
 fn note_stage_states_round_trip() {
     let v = NoteStageStates {
         id: Some(NoteId(7)),
-        kind: "mail".into(),
+        kind: IntakeKind::Mail,
         stages: vec![
             NoteStage {
-                stage: "enrich".into(),
-                state: StageStateWire::Unfinished,
+                stage: Stage::Enrich,
+                state: State::Unfinished,
             },
             NoteStage {
-                stage: "finalize".into(),
-                state: StageStateWire::Skipped {
+                stage: Stage::Finalize,
+                state: State::Skipped {
                     reason: "no tracker row".into(),
                 },
             },
             NoteStage {
-                stage: "index".into(),
-                state: StageStateWire::Failed { attempts: 2 },
+                stage: Stage::Index,
+                state: State::Failed { attempts: 2 },
             },
         ],
     };
@@ -1300,8 +1300,8 @@ fn intake_retry_round_trips() {
 fn note_stages_and_additive_status_fields_round_trip() {
     assert_eq!(
         round_trip(&NoteStage {
-            stage: "enrich".into(),
-            state: StageStateWire::Exhausted { attempts: 3 },
+            stage: Stage::Enrich,
+            state: State::Exhausted { attempts: 3 },
         }),
         json!({"stage": "enrich", "state": "exhausted", "attempts": 3})
     );
@@ -1316,37 +1316,37 @@ fn note_stages_and_additive_status_fields_round_trip() {
     let r = NoteStagesResult {
         states: NoteStageStates {
             id: Some(NoteId(9)),
-            kind: "blog".into(),
+            kind: IntakeKind::Blog,
             stages: vec![
                 NoteStage {
-                    stage: "enrich".into(),
-                    state: StageStateWire::Pending,
+                    stage: Stage::Enrich,
+                    state: State::Pending,
                 },
                 NoteStage {
-                    stage: "images".into(),
-                    state: StageStateWire::Failed { attempts: 1 },
+                    stage: Stage::ImageDescribe,
+                    state: State::Failed { attempts: 1 },
                 },
                 NoteStage {
-                    stage: "index".into(),
-                    state: StageStateWire::Pending,
+                    stage: Stage::Index,
+                    state: State::Pending,
                 },
             ],
         },
         activity: vec![
             StageActivity {
-                stage: "enrich".into(),
+                stage: Stage::Enrich,
                 now: StageNow::WaitingService {
                     service: "llm".into(),
                 },
             },
             StageActivity {
-                stage: "images".into(),
+                stage: Stage::ImageDescribe,
                 now: StageNow::WaitingKey {
                     blocker: "action:stage-enrich".into(),
                 },
             },
             StageActivity {
-                stage: "index".into(),
+                stage: Stage::Index,
                 now: StageNow::Idle,
             },
         ],
@@ -1355,9 +1355,13 @@ fn note_stages_and_additive_status_fields_round_trip() {
         round_trip(&r)["activity"],
         json!([
             {"stage": "enrich", "now": "waiting_service", "service": "llm"},
-            {"stage": "images", "now": "waiting_key", "blocker": "action:stage-enrich"},
+            {"stage": "image_describe", "now": "waiting_key", "blocker": "action:stage-enrich"},
             {"stage": "index", "now": "idle"},
         ])
+    );
+    // An unknown stage name is refused on decode (WP-R1: the stage is typed).
+    assert!(
+        serde_json::from_value::<NoteStage>(json!({"stage": "images", "state": "done"})).is_err()
     );
     let old: StatusResult = serde_json::from_value(json!({"generation": 3})).unwrap();
     assert_eq!(old.intake, None);

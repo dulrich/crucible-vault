@@ -102,28 +102,8 @@ pub struct Publication {
     pub tier: Option<Tier>,
 }
 
-/// A publication's tier (`free`, `paid`, `founding`; default `free`): the entitlement the user
-/// holds. The "above the tier" rule is `cv_ingest::access::above_tier`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tier {
-    #[default]
-    Free,
-    Paid,
-    Founding,
-}
-
-impl Tier {
-    /// The stored spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Free => "free",
-            Self::Paid => "paid",
-            Self::Founding => "founding",
-        }
-    }
-}
+/// A publication's tier (`free`, `paid`, `founding`; default `free`), owned by `cv-protocol`.
+pub use cv_protocol::Tier;
 
 /// How a note or clip matched a publication record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -130,8 +130,8 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         let id = i64::try_from(s.note_id_bind("Mail/m.md").unwrap().0).unwrap();
         s.upsert_stage_outcome(&StageOutcomeRow {
             note_id: id,
-            stage: "index".into(),
-            outcome: "failed".into(),
+            stage: Stage::Index,
+            outcome: cv_ingest::stage::OutcomeKind::Failed,
             reason: "embedder down".into(),
             attempts: 2,
             fingerprint: "v1:stale".into(),
@@ -172,8 +172,8 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         let id = i64::try_from(s.note_id_bind("Mail/m.md").unwrap().0).unwrap();
         s.upsert_stage_outcome(&StageOutcomeRow {
             note_id: id,
-            stage: "index".into(),
-            outcome: "failed".into(),
+            stage: Stage::Index,
+            outcome: cv_ingest::stage::OutcomeKind::Failed,
             reason: "embedder down".into(),
             attempts,
             fingerprint: current.clone(),

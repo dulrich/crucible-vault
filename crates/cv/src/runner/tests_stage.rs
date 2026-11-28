@@ -571,7 +571,7 @@ async fn seam_job_past_the_transient_limit_stays_deferred_and_probes() {
 async fn guard_skips_only_a_fresh_seam_job() {
     struct Never;
     impl StageGuard for Never {
-        fn runnable(&self, _: &str, _: &ActionContext, _: &ConfigSet) -> bool {
+        fn runnable(&self, _: cv_protocol::Stage, _: &ActionContext, _: &ConfigSet) -> bool {
             false
         }
     }

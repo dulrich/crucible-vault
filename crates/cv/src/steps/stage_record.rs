@@ -58,12 +58,6 @@ pub(crate) fn kind_stage(kind: StepKind) -> Option<Stage> {
     })
 }
 
-/// The stage `action` marks, when it is one.
-#[must_use]
-pub(crate) fn action_stage(action: &Action) -> Option<Stage> {
-    action.stage.as_deref().and_then(Stage::parse)
-}
-
 /// A note-scope step (no `folder`, `scope` absent or `note`).
 fn note_scoped(step: &Step) -> bool {
     !step.params.contains_key("folder")
@@ -79,14 +73,14 @@ fn note_scoped(step: &Step) -> bool {
 /// records nothing).
 #[must_use]
 pub(crate) fn body_stage(action: &Action, step: &Step) -> Option<Stage> {
-    let stage = action_stage(action)?;
+    let stage = action.stage?;
     (kind_stage(step.kind) == Some(stage) && note_scoped(step)).then_some(stage)
 }
 
 /// Whether the step context runs as the body of `stage` (the action marks `stage`).
 #[must_use]
 pub(crate) fn runs_as(ctx: &StepCtx<'_>, stage: Stage) -> bool {
-    action_stage(ctx.action) == Some(stage)
+    ctx.action.stage == Some(stage)
 }
 
 /// What a stage body's run left.
@@ -244,10 +238,10 @@ pub(crate) fn record(
         .map(|(_, st)| st);
     let Some(judged) = judged else {
         // Not a stage this note's kind requires: no row.
-        db.clear_stage_outcomes(note_id, Some(stage.as_str()))?;
+        db.clear_stage_outcomes(note_id, Some(stage))?;
         return Ok(());
     };
-    let settled = matches!(judged, State::Done | State::Skipped(_));
+    let settled = matches!(judged, State::Done | State::Skipped { .. });
     let fp = fingerprint(stage, &view.facts);
     let prev = view.outcomes.iter().find(|o| o.stage == stage);
     let next_attempt = prev
@@ -256,12 +250,12 @@ pub(crate) fn record(
     let (kind, reason, attempts) = match what {
         // A recorded failed filing outranks the "already moved" evidence (model precedence).
         Happened::Failed(_) if settled && stage != Stage::AutoFile => {
-            db.clear_stage_outcomes(note_id, Some(stage.as_str()))?;
+            db.clear_stage_outcomes(note_id, Some(stage))?;
             return Ok(());
         }
         Happened::Failed(msg) => (OutcomeKind::Failed, msg.clone(), next_attempt),
         Happened::Ok { .. } if settled => {
-            db.clear_stage_outcomes(note_id, Some(stage.as_str()))?;
+            db.clear_stage_outcomes(note_id, Some(stage))?;
             return Ok(());
         }
         Happened::Ok { skip: Some(r) } => (OutcomeKind::Skipped, r.clone(), 0),
@@ -270,8 +264,8 @@ pub(crate) fn record(
     let now = now_ms();
     db.upsert_stage_outcome(&StageOutcomeRow {
         note_id,
-        stage: stage.as_str().to_owned(),
-        outcome: kind.as_str().to_owned(),
+        stage,
+        outcome: kind,
         reason,
         attempts,
         fingerprint: fp,

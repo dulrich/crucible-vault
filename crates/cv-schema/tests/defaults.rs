@@ -46,3 +46,26 @@ fn schema_folder_defaults_equal_their_cv_actions_owners() {
         _ => panic!("link_scan.exclude defaults to a list"),
     }
 }
+
+fn enum_of(r: &Record, key: &str) -> &'static [&'static str] {
+    match r.fields.iter().find(|f| f.key == key).map(|f| &f.node) {
+        Some(cv_schema::Node::Enum(names)) => names,
+        _ => panic!("{}.{key} is an enum", r.name),
+    }
+}
+
+/// Plan tn-review-2026-11-28-remediation WP-R1 (B1, B7): the schema's stage and tier choices are
+/// the `cv-protocol` enums' stored names, in order.
+#[test]
+fn schema_stage_and_tier_choices_equal_the_protocol_enums() {
+    let stages: Vec<&str> = cv_actions::Stage::ALL.iter().map(|s| s.as_str()).collect();
+    assert_eq!(enum_of(&cv_schema::schemas::ACTION, "stage"), stages);
+    let tiers: Vec<&str> = cv_actions::sources::Tier::ALL
+        .iter()
+        .map(|t| t.as_str())
+        .collect();
+    assert_eq!(
+        enum_of(&cv_schema::schemas::SOURCE_PUBLICATION, "tier"),
+        tiers
+    );
+}

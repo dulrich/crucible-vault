@@ -3,8 +3,9 @@
 //! `stage_outcomes`: one row per (note id, stage) for what the note itself does not show — a
 //! skip (with the fingerprint of the facts it was judged on), a failure (with its attempt count),
 //! or an unfinished run (an Ok that left work, with its attempt count; plan `intake-stage-jobs`
-//! WP-2, D40). The stage and outcome names are `cv_ingest::stage`'s strings, stored as written; this
-//! crate does not depend on `cv-ingest`. Rows go when the note id is retired
+//! WP-2, D40). The stage and outcome are the `cv-protocol` enums, stored as their
+//! `as_str` names; a row whose stored name this build does not know (written by a newer one) is
+//! skipped on read. Rows go when the note id is retired
 //! (`note_ids::retire_row`, same transaction); a reset is [`StateDb::clear_stage_outcomes`]. The
 //! `outcome` column is text, so `unfinished` needed no schema change. The stage steps write them
 //! (the `cv` binary's `steps::stage_record`, plan `intake-stage-jobs` WP-3).
@@ -18,6 +19,7 @@
 
 use crate::error::Result;
 use crate::store::{StateDb, StateReader};
+use cv_protocol::{OutcomeKind, Stage};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -26,10 +28,10 @@ use serde::Serialize;
 pub struct StageOutcomeRow {
     /// Durable note id (`note_ids.id`).
     pub note_id: i64,
-    /// `cv_ingest::stage::Stage::as_str`.
-    pub stage: String,
-    /// `cv_ingest::stage::OutcomeKind::as_str` (`skipped` | `failed` | `unfinished`).
-    pub outcome: String,
+    /// The stage (stored as [`Stage::as_str`]).
+    pub stage: Stage,
+    /// Skipped, failed or unfinished (stored as [`OutcomeKind::as_str`]).
+    pub outcome: OutcomeKind,
     /// Why (blank when none).
     pub reason: String,
     /// Attempts so far.
@@ -57,17 +59,24 @@ pub struct LearnedHost {
 
 const COLS: &str = "note_id, stage, outcome, reason, attempts, fingerprint, first_ms, updated_ms";
 
-fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StageOutcomeRow> {
-    Ok(StageOutcomeRow {
+/// A stored row; `None` when its stage or outcome name is unknown to this build.
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StageOutcomeRow>> {
+    let (Some(stage), Some(outcome)) = (
+        Stage::parse(&r.get::<_, String>(1)?),
+        OutcomeKind::parse(&r.get::<_, String>(2)?),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(StageOutcomeRow {
         note_id: r.get(0)?,
-        stage: r.get(1)?,
-        outcome: r.get(2)?,
+        stage,
+        outcome,
         reason: r.get(3)?,
         attempts: u32::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
         fingerprint: r.get(5)?,
         first_ms: r.get(6)?,
         updated_ms: r.get(7)?,
-    })
+    }))
 }
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
@@ -88,7 +97,7 @@ fn outcomes_for(conn: &Connection, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> 
     let mut out = Vec::new();
     for id in ids {
         for r in stmt.query_map([id], row)? {
-            out.push(r?);
+            out.extend(r?);
         }
     }
     Ok(out)
@@ -131,8 +140,8 @@ impl StateDb {
             ),
             params![
                 r.note_id,
-                r.stage,
-                r.outcome,
+                r.stage.as_str(),
+                r.outcome.as_str(),
                 r.reason,
                 i64::from(r.attempts),
                 r.fingerprint,
@@ -145,10 +154,10 @@ impl StateDb {
 
     /// Deletes `note_id`'s row for `stage`, or every row of the note when `stage` is `None`;
     /// returns how many went.
-    pub fn clear_stage_outcomes(&mut self, note_id: i64, stage: Option<&str>) -> Result<usize> {
+    pub fn clear_stage_outcomes(&mut self, note_id: i64, stage: Option<Stage>) -> Result<usize> {
         Ok(self.conn().execute(
             "DELETE FROM stage_outcomes WHERE note_id = ?1 AND (?2 IS NULL OR stage = ?2)",
-            params![note_id, stage],
+            params![note_id, stage.map(Stage::as_str)],
         )?)
     }
 
@@ -228,8 +237,8 @@ mod tests {
     fn row(note_id: i64, stage: &str, outcome: &str, at: i64) -> StageOutcomeRow {
         StageOutcomeRow {
             note_id,
-            stage: stage.into(),
-            outcome: outcome.into(),
+            stage: Stage::parse(stage).unwrap(),
+            outcome: OutcomeKind::parse(outcome).unwrap(),
             reason: "r".into(),
             attempts: 1,
             fingerprint: "v1:0".into(),
@@ -266,7 +275,7 @@ mod tests {
             "first_ms survives an upsert"
         );
         assert_eq!(s.stage_outcomes_for(&[b, a]).unwrap().len(), 3);
-        assert_eq!(s.clear_stage_outcomes(a, Some("localize")).unwrap(), 1);
+        assert_eq!(s.clear_stage_outcomes(a, Some(Stage::Localize)).unwrap(), 1);
         assert_eq!(s.stage_outcomes(a).unwrap().len(), 1);
         // Retirement (delete, and replace) drops the note's rows in the same transaction.
         s.note_id_retire("a.md", None, 10).unwrap();
@@ -299,7 +308,7 @@ mod tests {
             .unwrap()
             .stage_outcomes_for(&[a])
             .unwrap();
-        let un = got.iter().find(|g| g.stage == "enrich").unwrap();
+        let un = got.iter().find(|g| g.stage == Stage::Enrich).unwrap();
         assert_eq!((un.outcome.as_str(), un.attempts), ("unfinished", 2));
         assert_eq!(s.clear_stage_outcomes(a, None).unwrap(), 2);
         assert!(s.stage_outcomes(a).unwrap().is_empty());

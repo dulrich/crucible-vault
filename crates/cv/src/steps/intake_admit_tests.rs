@@ -38,7 +38,7 @@ impl Admitted {
             .lock()
             .unwrap()
             .iter()
-            .map(|a| Stage::for_action(a).unwrap())
+            .map(|a| Stage::ALL.into_iter().find(|s| s.action_id() == a).unwrap())
             .collect()
     }
 }
@@ -286,8 +286,8 @@ fn a_retry_clear_refuses_non_intake_notes_and_clears_nothing_unrecorded() {
         let id = i64::try_from(db.note_id_bind(note).unwrap().0).unwrap();
         db.upsert_stage_outcome(&cv_state::StageOutcomeRow {
             note_id: id,
-            stage: "enrich".into(),
-            outcome: "failed".into(),
+            stage: Stage::Enrich,
+            outcome: cv_ingest::stage::OutcomeKind::Failed,
             reason: "x".into(),
             attempts: 9,
             fingerprint: "v1:x".into(),

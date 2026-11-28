@@ -1,6 +1,6 @@
 //! The action model: [`Action`], the closed [`Step`] enum, [`Starter`]s and [`ResourceSpec`].
 
-use cv_protocol::ParamSpec;
+use cv_protocol::{ParamSpec, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -48,10 +48,10 @@ pub struct Action {
     /// stay short and never call a model: config load rejects `fast = true` with a step for which
     /// [`StepKind::calls_model`] holds.
     pub fast: bool,
-    /// The intake stage this action is the job of (plan intake-stage-jobs WP-1): one of
-    /// [`STAGE_NAMES`]. Only a stage-marked action may be admitted through the runner's stage
+    /// The intake stage this action is the job of (plan intake-stage-jobs WP-1), parsed at load;
+    /// a stage's admission target ([`Stage::action_id`]) always carries its own stage. Only a stage-marked action may be admitted through the runner's stage
     /// seam; a user-started run of it is an ordinary job.
-    pub stage: Option<String>,
+    pub stage: Option<Stage>,
     /// Steps, executed sequentially.
     pub steps: Vec<Step>,
     /// How runs start.
@@ -59,21 +59,6 @@ pub struct Action {
     /// I3 resource-key derivation.
     pub resources: ResourceSpec,
 }
-
-/// The intake stage names an action's `stage` may carry: the stage model's own spelling
-/// (`cv_ingest::stage::Stage::as_str`, kept equal by a test in `cv`), owned here so `cv-actions`
-/// takes no crate edge.
-pub const STAGE_NAMES: [&str; 9] = [
-    "auto_file",
-    "localize",
-    "image_describe",
-    "yt_metadata",
-    "yt_clip_tidy",
-    "transcript_refine",
-    "enrich",
-    "finalize",
-    "index",
-];
 
 impl Action {
     /// Whether any step mutates a note (such a run must derive at least one resource key).

@@ -709,6 +709,7 @@ pub static SOURCE_PUBLICATION: Record = Record {
             "tier",
             "Tier",
             "The entitlement you hold; an item whose known access is above it is closed as not purchased",
+            // Asserted against `cv_protocol::Tier` in `tests/defaults.rs` (WP-R1).
             Node::Enum(&["free", "paid", "founding"]),
         )
         .dflt(D::Str("free")),

@@ -931,6 +931,7 @@ name = "cv-ingest"
 version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
+ "cv-protocol",
  "cv-text",
  "htmd",
  "mail-parser",

@@ -1131,7 +1131,7 @@ fn a_failed_filing_after_the_move_is_retried_to_the_end() {
             .unwrap()
             .1
     };
-    assert_eq!(auto_file(&e), State::Failed(1));
+    assert_eq!(auto_file(&e), State::Failed { attempts: 1 });
     let rec = Rec::default();
     let o = run(&e, &p, &rec);
     assert_eq!(rec.kinds(), ["file-as-kind:post"], "retried, not already");

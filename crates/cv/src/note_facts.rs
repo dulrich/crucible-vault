@@ -27,8 +27,7 @@ use anyhow::Result;
 use cv_actions::ConfigSet;
 use cv_index::{LinkKind, Reader};
 use cv_ingest::stage::{
-    ImageRecord, IntakeKind, NoteFacts, Outcome, OutcomeKind, Stage, State, TrackerLink,
-    stage_states,
+    ImageRecord, IntakeKind, NoteFacts, Outcome, Stage, State, TrackerLink, stage_states,
 };
 use cv_note::FrontmatterDoc;
 use cv_search::IndexedHashes;
@@ -145,18 +144,17 @@ pub fn intake_kind(props: &[cv_index::PropRow]) -> Option<IntakeKind> {
     )))
 }
 
-/// Parses stored rows; an unknown stage or outcome kind is skipped (written by a newer build).
+/// The model's outcomes of stored rows (`cv-state` already skips a row whose stage or outcome
+/// name this build does not know).
 #[must_use]
 pub fn parse_outcomes(rows: &[cv_state::StageOutcomeRow]) -> Vec<Outcome> {
     rows.iter()
-        .filter_map(|r| {
-            Some(Outcome {
-                stage: Stage::parse(&r.stage)?,
-                kind: OutcomeKind::parse(&r.outcome)?,
-                reason: r.reason.clone(),
-                attempts: r.attempts,
-                fingerprint: r.fingerprint.clone(),
-            })
+        .map(|r| Outcome {
+            stage: r.stage,
+            kind: r.outcome,
+            reason: r.reason.clone(),
+            attempts: r.attempts,
+            fingerprint: r.fingerprint.clone(),
         })
         .collect()
 }

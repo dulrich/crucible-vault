@@ -8,7 +8,7 @@
 //! the one request per focus; `NOT_FOUND` / an older daemon's `METHOD_NOT_FOUND` (any failed
 //! read) means "no chip", never a user-facing error.
 
-use cv_protocol::{NoteStagesResult, StageNow, StageStateWire};
+use cv_protocol::{NoteStagesResult, Stage, StageNow, State};
 use iced::Task;
 use iced::widget::{button, container, row, text};
 use iced::{Element, Length};
@@ -24,13 +24,13 @@ pub const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChipState {
     /// A stage's job is running.
-    Running(String),
+    Running(Stage),
     /// A stage waits for `service`.
-    Waiting { stage: String, service: String },
+    Waiting { stage: Stage, service: String },
     /// A stage failed (or exhausted its attempts): offers retry.
-    Failed(String),
+    Failed(Stage),
     /// Some stage is still pending / queued (the quiet form).
-    Pending(String),
+    Pending(Stage),
 }
 
 impl ChipState {
@@ -51,29 +51,28 @@ impl ChipState {
 /// includes a not-purchased note).
 #[must_use]
 pub fn chip_state(r: &NoteStagesResult) -> Option<ChipState> {
-    let unsettled =
-        |s: &StageStateWire| !matches!(s, StageStateWire::Done | StageStateWire::Skipped { .. });
+    let unsettled = |s: &State| !s.is_settled();
     let first_unsettled = r.states.stages.iter().find(|s| unsettled(&s.state))?;
     if let Some(a) = r.activity.iter().find(|a| a.now == StageNow::Running) {
-        return Some(ChipState::Running(a.stage.clone()));
+        return Some(ChipState::Running(a.stage));
     }
     if let Some((stage, service)) = r.activity.iter().find_map(|a| match &a.now {
-        StageNow::WaitingService { service } => Some((a.stage.clone(), service.clone())),
+        StageNow::WaitingService { service } => Some((a.stage, service.clone())),
         _ => None,
     }) {
         return Some(ChipState::Waiting { stage, service });
     }
-    if let Some(s) = r.states.stages.iter().find(|s| {
-        matches!(
-            s.state,
-            StageStateWire::Failed { .. } | StageStateWire::Exhausted { .. }
-        )
-    }) {
-        return Some(ChipState::Failed(s.stage.clone()));
+    if let Some(s) = r
+        .states
+        .stages
+        .iter()
+        .find(|s| matches!(s.state, State::Failed { .. } | State::Exhausted { .. }))
+    {
+        return Some(ChipState::Failed(s.stage));
     }
     // Pending, unfinished, stuck, queued, waiting on a key or merely idle (the AutoFile stage
     // reads idle while its `file-as-kind` job runs): the quiet pending form, never a failure.
-    Some(ChipState::Pending(first_unsettled.stage.clone()))
+    Some(ChipState::Pending(first_unsettled.stage))
 }
 
 /// The chip's state: the focused note it follows and the last answer for it.

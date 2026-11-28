@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use cv_protocol::{ContextNeed, ParamKind, ParamSpec};
+use cv_protocol::{ContextNeed, ParamKind, ParamSpec, Stage};
 use serde::Deserialize;
 
 use crate::model::{
@@ -551,15 +551,30 @@ fn parse_action(entry: toml::Value) -> Result<Action, String> {
             steps[n].kind().as_str()
         ));
     }
-    if let Some(st) = &def.stage
-        && !crate::model::STAGE_NAMES.contains(&st.as_str())
+    let stage = match def.stage.as_deref() {
+        None => None,
+        Some(st) => Some(Stage::parse(st).ok_or_else(|| {
+            let names: Vec<&str> = Stage::ALL.iter().map(|s| s.as_str()).collect();
+            format!(
+                "unknown stage {st:?} (expected one of {})",
+                names.join(", ")
+            )
+        })?),
+    };
+    // Plan tn-review-2026-11-28-remediation Decision 7: markers are not unique (`file-as-kind`
+    // also carries `auto_file`), but a stage's admission target (`Stage::action_id`) must carry
+    // its own stage, so the seam always reads the marker.
+    if let Some(target) = Stage::ALL.into_iter().find(|s| s.action_id() == def.id)
+        && stage != Some(target)
     {
         return Err(format!(
-            "unknown stage {st:?} (expected one of {})",
-            crate::model::STAGE_NAMES.join(", ")
+            "action {:?} is the {} stage's admission target and needs stage = {:?}",
+            def.id,
+            target.as_str(),
+            target.as_str()
         ));
     }
-    if def.stage.is_some() && !def.resources.note {
+    if stage.is_some() && !def.resources.note {
         return Err("stage needs resources.note (a stage job acts on one note)".into());
     }
     if def.hold && !def.resources.note {
@@ -604,7 +619,7 @@ fn parse_action(entry: toml::Value) -> Result<Action, String> {
         durable: def.durable,
         hold: def.hold,
         fast: def.fast,
-        stage: def.stage,
+        stage,
         steps,
         starters,
         resources: def.resources,

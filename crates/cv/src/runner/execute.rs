@@ -144,13 +144,13 @@ pub(super) fn execute_steps(
     // user-started run of a stage action is never a seam job.
     if done.is_empty()
         && jp.is_stage()
-        && let Some(stage) = &action.stage
+        && let Some(stage) = action.stage
     {
         let guard = Arc::clone(&read(&inner.stage_guard));
         if !guard.runnable(stage, &jp.context, config) {
             tracing::info!(
                 job = job_id,
-                stage,
+                stage = stage.as_str(),
                 "stage no longer runnable; settled without running"
             );
             return (JobResult::Done, summary);

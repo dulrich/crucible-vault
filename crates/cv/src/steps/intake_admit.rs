@@ -200,7 +200,7 @@ impl Facts {
                 let Some(action) = j.job_type.strip_prefix("action:") else {
                     continue;
                 };
-                if Stage::for_action(action).is_none()
+                if !Stage::ALL.iter().any(|s| s.action_id() == action)
                     || (status == JobStatus::Running && action == ctx.action.id)
                 {
                     continue;

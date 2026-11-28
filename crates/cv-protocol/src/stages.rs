@@ -1,42 +1,310 @@
-//! Intake stage states (plan `intake-foundations` WP-1): the wire form of one note's
-//! `cv_ingest::stage::stage_states`. The type only — no request carries it yet (the consumer is
-//! plan `intake-stage-jobs`). Stage and kind names are the stage model's `as_str` strings, so this
-//! crate does not depend on `cv-ingest`.
+//! The intake stage vocabulary (plan `tn-review-2026-11-28-remediation` WP-R1, B1/B7): the stage,
+//! intake kind, outcome kind, stage state and publication tier types, owned here because every
+//! consumer (`cv-ingest`, `cv-actions`, `cv-state`, `cv`, the editor) already depends on this
+//! leaf. `cv_ingest::stage` re-exports them and keeps the model's logic (evidence, precedence,
+//! admission). Every name serialises as the stored string (`as_str`), so `actions.toml`,
+//! `sources.toml` and `state.db` rows read unchanged. Also the `note_stages`, `intake_retry`
+//! and `intake_list` wire types.
 
 use serde::{Deserialize, Serialize};
 
-use crate::NoteId;
+use crate::{JobState, NoteId, TrackerOutcome};
+
+/// An intake note's type (the `cv` binary's `intake_kind` classifier: `post-id` → blog,
+/// `message-id` → mail, a YouTube `source` → youtube, anything else → clip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntakeKind {
+    Blog,
+    Mail,
+    Youtube,
+    Clip,
+}
+
+impl IntakeKind {
+    /// Every kind, in report order.
+    pub const ALL: [IntakeKind; 4] = [Self::Blog, Self::Mail, Self::Youtube, Self::Clip];
+
+    /// The kind's name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blog => "blog",
+            Self::Mail => "mail",
+            Self::Youtube => "youtube",
+            Self::Clip => "clip",
+        }
+    }
+
+    /// The stages this kind requires, in [`Stage::ALL`] order.
+    #[must_use]
+    pub fn required(self) -> &'static [Stage] {
+        use Stage::{
+            AutoFile, Enrich, Finalize, ImageDescribe, Index, Localize, TranscriptRefine,
+            YtClipTidy, YtMetadata,
+        };
+        match self {
+            Self::Blog | Self::Mail => &[Localize, ImageDescribe, Enrich, Finalize, Index],
+            Self::Youtube => &[
+                AutoFile,
+                Localize,
+                ImageDescribe,
+                YtMetadata,
+                YtClipTidy,
+                TranscriptRefine,
+                Enrich,
+                Finalize,
+                Index,
+            ],
+            // A plain web clip is not an enrich candidate; a link-only transcript clip
+            // (`transcript-of`) is refined like a video, otherwise refine reads skipped.
+            Self::Clip => &[
+                AutoFile,
+                Localize,
+                ImageDescribe,
+                TranscriptRefine,
+                Finalize,
+                Index,
+            ],
+        }
+    }
+}
+
+/// One intake stage (the existing intake steps), in evaluation order: every prerequisite comes
+/// before the stages that need it. Serialised as [`Stage::as_str`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// `auto_file`: dedup and file a fresh clip by kind.
+    AutoFile,
+    /// `localize`: download remote attachments to `_MD5` files.
+    Localize,
+    /// `image_describe`: describe localized images.
+    ImageDescribe,
+    /// `yt_metadata`: the linked `_yt_metadata` note (and the channel step).
+    YtMetadata,
+    /// `yt_clip_tidy`: strip the clipped thumbnail and description.
+    YtClipTidy,
+    /// `transcript_refine`: refine the `## Transcript` section.
+    TranscriptRefine,
+    /// `intake_enrich`: the structure + cleanup pass.
+    Enrich,
+    /// `intake_finalize`: link and tick the tracker rows.
+    Finalize,
+    /// `search_upsert`: the note's search source is current.
+    Index,
+}
+
+impl Stage {
+    /// Every stage, in evaluation (and report) order.
+    pub const ALL: [Stage; 9] = [
+        Self::AutoFile,
+        Self::Localize,
+        Self::ImageDescribe,
+        Self::YtMetadata,
+        Self::YtClipTidy,
+        Self::TranscriptRefine,
+        Self::Enrich,
+        Self::Finalize,
+        Self::Index,
+    ];
+
+    /// The stage's stored / wire name (its serde name).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoFile => "auto_file",
+            Self::Localize => "localize",
+            Self::ImageDescribe => "image_describe",
+            Self::YtMetadata => "yt_metadata",
+            Self::YtClipTidy => "yt_clip_tidy",
+            Self::TranscriptRefine => "transcript_refine",
+            Self::Enrich => "enrich",
+            Self::Finalize => "finalize",
+            Self::Index => "index",
+        }
+    }
+
+    /// The stage named `s` ([`Self::as_str`]).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|st| st.as_str() == s)
+    }
+
+    /// The id of the action that runs this stage as one job (plan `intake-stage-jobs`, the
+    /// stage-to-job table): the stage's canonical admission target. Its action must carry this
+    /// stage's marker (checked at config load); other actions may carry the marker too.
+    #[must_use]
+    pub fn action_id(self) -> &'static str {
+        match self {
+            Self::AutoFile => "stage-file",
+            Self::Localize => "stage-localize",
+            Self::ImageDescribe => "stage-describe",
+            Self::YtMetadata => "stage-yt-metadata",
+            Self::YtClipTidy => "stage-yt-tidy",
+            Self::TranscriptRefine => "stage-refine",
+            Self::Enrich => "stage-enrich",
+            Self::Finalize => "stage-finalize",
+            Self::Index => "stage-index",
+        }
+    }
+
+    /// The **hard** prerequisites: stages that must be done or skipped before this one runs, and
+    /// whose failure or exhaustion makes this one stuck (only those in the note kind's required
+    /// set apply).
+    #[must_use]
+    pub fn prerequisites(self) -> &'static [Stage] {
+        match self {
+            Self::AutoFile | Self::YtMetadata | Self::Finalize | Self::Index => &[],
+            // Enrichment of a clip runs on its final path (auto_file module doc, step 3).
+            Self::Localize | Self::YtClipTidy => &[Self::AutoFile],
+            Self::ImageDescribe => &[Self::Localize],
+            Self::TranscriptRefine => &[Self::YtClipTidy],
+            Self::Enrich => &[Self::TranscriptRefine],
+        }
+    }
+
+    /// The **soft** prerequisites: they only order (see `cv_ingest::stage::admissible`); a
+    /// failed one never makes this stage stuck. The search hash folds image descriptions and the
+    /// enriched body.
+    #[must_use]
+    pub fn soft_prerequisites(self) -> &'static [Stage] {
+        match self {
+            Self::Index => &[Self::ImageDescribe, Self::Enrich],
+            _ => &[],
+        }
+    }
+}
+
+impl std::fmt::Display for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a stage outcome row records (serialised as [`OutcomeKind::as_str`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutcomeKind {
+    /// The stage judged itself not applicable to the facts fingerprinted with it.
+    Skipped,
+    /// The stage failed (`attempts` times).
+    Failed,
+    /// A run returned Ok but left work behind (`attempts` such runs).
+    Unfinished,
+}
+
+impl OutcomeKind {
+    /// The stored name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+            Self::Unfinished => "unfinished",
+        }
+    }
+
+    /// The kind named `s`; an unknown stored kind is `None` (ignored by the model).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "skipped" => Some(Self::Skipped),
+            "failed" => Some(Self::Failed),
+            "unfinished" => Some(Self::Unfinished),
+            _ => None,
+        }
+    }
+}
 
 /// One stage's state (`{"state": "done" | "pending" | "skipped" | "unfinished" | "failed" |
-/// "stuck", …}`).
+/// "exhausted" | "stuck", …}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum StageStateWire {
-    /// Stage-specific evidence says the stage is done.
+pub enum State {
+    /// Stage-specific evidence says done.
     Done,
-    /// Not done and nothing explains why: the stage should run.
+    /// Should run; nothing explains why it has not.
     Pending,
-    /// The stage does not apply to the note's current facts.
+    /// Not applicable to the current facts.
     Skipped { reason: String },
-    /// A run happened and left work behind (an enrich miss, images left undescribed).
+    /// A run left work behind (below the attempt cap).
     Unfinished,
-    /// Recorded failures.
+    /// Recorded failures (below the attempt cap).
     Failed { attempts: u32 },
-    /// A failed or unfinished stage whose attempts reached the cap: only a retry resets it
-    /// (plan `intake-stage-jobs` WP-7).
+    /// A failed or unfinished stage whose attempts reached the cap: only a reset (`cv intake
+    /// retry`) retries it.
     Exhausted { attempts: u32 },
-    /// Blocked behind a failed or stuck prerequisite.
+    /// Blocked behind a failed, exhausted or stuck hard prerequisite.
     Stuck,
+}
+
+impl State {
+    /// The state's name (`done` | `pending` | `skipped` | `unfinished` | `failed` | `exhausted`
+    /// | `stuck`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Pending => "pending",
+            Self::Skipped { .. } => "skipped",
+            Self::Unfinished => "unfinished",
+            Self::Failed { .. } => "failed",
+            Self::Exhausted { .. } => "exhausted",
+            Self::Stuck => "stuck",
+        }
+    }
+
+    /// Done or skipped: nothing left to do.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Self::Done | Self::Skipped { .. })
+    }
+
+    /// Work a stage job may still do (pending, unfinished or failed below the cap).
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Pending | Self::Unfinished | Self::Failed { .. })
+    }
+}
+
+/// A publication's tier (`free`, `paid`, `founding`; default `free`): the entitlement the user
+/// holds, ordered `Free < Paid < Founding`. The "above the tier" rule is
+/// `cv_ingest::access::above_tier`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Tier {
+    #[default]
+    Free,
+    Paid,
+    Founding,
+}
+
+impl Tier {
+    /// Every tier, in order.
+    pub const ALL: [Tier; 3] = [Self::Free, Self::Paid, Self::Founding];
+
+    /// The stored spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Paid => "paid",
+            Self::Founding => "founding",
+        }
+    }
 }
 
 /// One stage of a note.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteStage {
-    /// The stage name (`cv_ingest::stage::Stage::as_str`).
-    pub stage: String,
+    /// The stage.
+    pub stage: Stage,
     /// Its state.
     #[serde(flatten)]
-    pub state: StageStateWire,
+    pub state: State,
 }
 
 /// A note's stage states, in stage order.
@@ -46,8 +314,8 @@ pub struct NoteStageStates {
     /// The note's durable id, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<NoteId>,
-    /// Intake kind (`blog` | `mail` | `youtube` | `clip`).
-    pub kind: String,
+    /// Intake kind.
+    pub kind: IntakeKind,
     /// Every stage the kind requires.
     pub stages: Vec<NoteStage>,
 }
@@ -73,8 +341,8 @@ pub enum StageNow {
 /// One unsettled stage's activity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageActivity {
-    /// The stage name.
-    pub stage: String,
+    /// The stage.
+    pub stage: Stage,
     /// What it is doing.
     #[serde(flatten)]
     pub now: StageNow,
@@ -118,4 +386,78 @@ pub struct IntakeStatus {
     /// How old the counts are, in seconds (they are cached briefly).
     #[serde(default)]
     pub age_secs: u64,
+}
+
+/// `intake_retry` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeRetryParams {
+    /// The intake note's vault path.
+    pub path: String,
+}
+
+/// `intake_retry` result (aggregates only, never note text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeRetryResult {
+    /// How many stage outcome rows were cleared.
+    pub cleared: u64,
+    /// The admitting job (`clip-auto-file` on the note).
+    pub job_id: String,
+    /// Its terminal (or, after the bounded wait, last) state.
+    pub status: JobState,
+    /// The failure text of a failed job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Stage jobs the admitting job inserted (0 unless it completed).
+    #[serde(default)]
+    pub admitted: u64,
+}
+
+/// `intake_list` params; `day` is `YYYY-MM-DD`, `outcome` `line|note|ignored|skipped`.
+/// `limit` defaults to 50 (max 500).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+/// One `tracker_items` row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IntakeItem {
+    pub source_kind: String,
+    pub source_key: String,
+    pub item_id: String,
+    pub title: String,
+    pub url: String,
+    pub first_seen_ms: i64,
+    pub day: String,
+    pub outcome: TrackerOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_body: Option<bool>,
+    /// The captured note's vault path (additive, plan intake-stage-jobs WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_path: Option<String>,
+    /// The row's task status (`x` done, `-` cancelled; absent = open; additive, WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// A linked note's stage summary: settled stages over required ones and the first open
+    /// stage with its state, e.g. `4/7 enrich=failed` (additive, WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IntakeListResult {
+    pub items: Vec<IntakeItem>,
 }

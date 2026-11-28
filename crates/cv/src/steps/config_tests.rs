@@ -99,7 +99,7 @@ fn example_config_arms_the_nine_stage_actions() {
         let a = c
             .armed(stage.action_id())
             .unwrap_or_else(|| panic!("{} armed", stage.action_id()));
-        assert_eq!(a.stage.as_deref(), Some(stage.as_str()));
+        assert_eq!(a.stage, Some(stage));
         assert!(super::action_service_key(a, &c).is_ok(), "{}", a.id);
         let (last, body) = a.steps.split_last().unwrap();
         assert_eq!(last.kind(), cv_actions::StepKind::IntakeAdmit);
@@ -118,7 +118,7 @@ fn example_config_arms_the_nine_stage_actions() {
     assert_eq!(sweep.steps.len(), 1);
     assert_eq!(sweep.steps[0].kind(), cv_actions::StepKind::IntakeConverge);
     let file = c.armed("file-as-kind").unwrap();
-    assert_eq!(file.stage.as_deref(), Some("auto_file"));
+    assert_eq!(file.stage, Some(cv_ingest::stage::Stage::AutoFile));
     assert_eq!(file.steps[0].kind(), cv_actions::StepKind::Move);
     assert_eq!(
         file.steps.last().unwrap().kind(),

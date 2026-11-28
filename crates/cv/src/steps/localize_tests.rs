@@ -845,7 +845,7 @@ fn stage_body_defers_on_a_connection_failure_and_other_runs_fold() {
             .unwrap();
         let step = env.step("timeout_secs = 5");
         let plain = env.run(&step, "Clips/n.md");
-        env.0.action.stage = Some("localize".into());
+        env.0.action.stage = Some(cv_ingest::stage::Stage::Localize);
         let staged = env.run(&step, "Clips/n.md");
         let id = i64::try_from(id.0).unwrap();
         let rows = env.state.lock().unwrap().stage_outcomes(id).unwrap();
@@ -901,7 +901,7 @@ fn stage_run(
             .unwrap()
             .note_id_bind("Clips/v.md")
             .unwrap();
-        env.0.action.stage = Some("localize".into());
+        env.0.action.stage = Some(cv_ingest::stage::Stage::Localize);
         let step = env.step("timeout_secs = 5");
         let r = env.run_attempt(&step, "Clips/v.md", attempts);
         let id = i64::try_from(id.0).unwrap();
@@ -912,8 +912,8 @@ fn stage_run(
             .stage_outcomes(id)
             .unwrap()
             .into_iter()
-            .find(|r| r.stage == "localize")
-            .map(|r| (r.outcome, r.attempts));
+            .find(|r| r.stage == cv_ingest::stage::Stage::Localize)
+            .map(|r| (r.outcome.as_str().to_owned(), r.attempts));
         (r, row)
     })
 }

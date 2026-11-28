@@ -27,8 +27,9 @@ pub use removals::{
     RemovalVerdict, RemovalsApplied, ResolveRemovalsParams, ResolveRemovalsResult,
 };
 pub use stages::{
-    IntakeStatus, NoteStage, NoteStageStates, NoteStagesParams, NoteStagesResult, StageActivity,
-    StageNow, StageStateWire,
+    IntakeItem, IntakeKind, IntakeListParams, IntakeListResult, IntakeRetryParams,
+    IntakeRetryResult, IntakeStatus, NoteStage, NoteStageStates, NoteStagesParams,
+    NoteStagesResult, OutcomeKind, Stage, StageActivity, StageNow, State, Tier,
 };
 
 /// Protocol version exchanged in `hello`; a mismatch is refused, never degraded.
@@ -342,30 +343,6 @@ pub struct ReconcileIntakeResult {
     pub counts: serde_json::Map<String, Value>,
 }
 
-/// `intake_retry` params.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IntakeRetryParams {
-    /// The intake note's vault path.
-    pub path: String,
-}
-
-/// `intake_retry` result (aggregates only, never note text).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IntakeRetryResult {
-    /// How many stage outcome rows were cleared.
-    pub cleared: u64,
-    /// The admitting job (`clip-auto-file` on the note).
-    pub job_id: String,
-    /// Its terminal (or, after the bounded wait, last) state.
-    pub status: JobState,
-    /// The failure text of a failed job.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// Stage jobs the admitting job inserted (0 unless it completed).
-    #[serde(default)]
-    pub admitted: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloParams {
     pub protocol_version: u32,
@@ -618,56 +595,6 @@ pub struct RunActionResult {
     pub job_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_path: Option<String>,
-}
-
-/// `intake_list` params; `day` is `YYYY-MM-DD`, `outcome` `line|note|ignored|skipped`.
-/// `limit` defaults to 50 (max 500).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IntakeListParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub day: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
-}
-
-/// One `tracker_items` row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IntakeItem {
-    pub source_kind: String,
-    pub source_key: String,
-    pub item_id: String,
-    pub title: String,
-    pub url: String,
-    pub first_seen_ms: i64,
-    pub day: String,
-    pub outcome: TrackerOutcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub score: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_body: Option<bool>,
-    /// The captured note's vault path (additive, plan intake-stage-jobs WP-7).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_path: Option<String>,
-    /// The row's task status (`x` done, `-` cancelled; absent = open; additive, WP-7).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    /// A linked note's stage summary: settled stages over required ones and the first open
-    /// stage with its state, e.g. `4/7 enrich=failed` (additive, WP-7).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stages: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IntakeListResult {
-    pub items: Vec<IntakeItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

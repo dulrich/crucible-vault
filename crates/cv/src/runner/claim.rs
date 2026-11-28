@@ -95,11 +95,8 @@ impl Inner {
         {
             return;
         }
-        let stage = config
-            .action(action_id)
-            .and_then(crate::steps::stage_record::action_stage)
-            .or_else(|| cv_ingest::stage::Stage::for_action(action_id));
-        let Some(stage) = stage else {
+        // A stage's admission target always carries its own marker (checked at config load).
+        let Some(stage) = config.action(action_id).and_then(|a| a.stage) else {
             return;
         };
         let env = crate::steps::stage_record::Env {
@@ -130,7 +127,7 @@ impl Inner {
         let Some(action) = config.action(action_id) else {
             return;
         };
-        let Some(stage) = crate::steps::stage_record::action_stage(action) else {
+        let Some(stage) = action.stage else {
             return;
         };
         if action

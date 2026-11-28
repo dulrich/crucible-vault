@@ -553,7 +553,7 @@ fn stage_channel_step_converges_on_a_pre_existing_metadata_note() {
     assert!(!o.attempted);
     assert_eq!(w.http.hits(), 0);
     // The stage body resolves the channel from the linked metadata note.
-    w.env.action.stage = Some("yt_metadata".into());
+    w.env.action.stage = Some(cv_ingest::stage::Stage::YtMetadata);
     let o = run(&w, &s, Some("Clips/v.md"), &Map::new()).unwrap();
     assert_eq!(o.vars["enriched"], json!(true));
     assert!(o.attempted, "a real API answer is an attempt");

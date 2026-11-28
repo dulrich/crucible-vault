@@ -270,8 +270,8 @@ fn filing_failed(ctx: &StepCtx<'_>, path: &str) -> Result<bool, StepError> {
         return Ok(false);
     };
     Ok(db.stage_outcomes(id)?.iter().any(|r| {
-        r.stage == cv_ingest::stage::Stage::AutoFile.as_str()
-            && r.outcome == cv_ingest::stage::OutcomeKind::Failed.as_str()
+        r.stage == cv_ingest::stage::Stage::AutoFile
+            && r.outcome == cv_ingest::stage::OutcomeKind::Failed
     }))
 }
 

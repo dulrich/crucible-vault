@@ -78,8 +78,8 @@ impl Fx {
     fn row(&self, stage: Stage) -> Option<(String, String, u32)> {
         self.rows()
             .into_iter()
-            .find(|r| r.stage == stage.as_str())
-            .map(|r| (r.outcome, r.reason, r.attempts))
+            .find(|r| r.stage == stage)
+            .map(|r| (r.outcome.as_str().to_owned(), r.reason, r.attempts))
     }
 
     fn rec(&self, stage: Stage, what: Happened) {
@@ -147,15 +147,24 @@ fn per_stage_skip_unfinished_failed_then_success_clears() {
     for stage in [Stage::Localize, Stage::TranscriptRefine, Stage::Enrich] {
         f.rec(stage, ok(Some("disabled")));
         assert_eq!(f.row(stage), row("skipped", "disabled", 0), "{stage:?}");
-        assert_eq!(f.state(stage), State::Skipped("disabled".into()));
+        assert_eq!(
+            f.state(stage),
+            State::Skipped {
+                reason: "disabled".into()
+            }
+        );
         f.rec(stage, ok(None));
         assert_eq!(f.row(stage), row("unfinished", "", 1), "{stage:?}");
         assert_eq!(f.state(stage), State::Unfinished);
         f.rec(stage, Happened::Failed("boom".into()));
         assert_eq!(f.row(stage), row("failed", "boom", 2), "{stage:?}");
-        assert_eq!(f.state(stage), State::Failed(2));
+        assert_eq!(f.state(stage), State::Failed { attempts: 2 });
         f.rec(stage, Happened::Failed("boom".into()));
-        assert_eq!(f.state(stage), State::Exhausted(3), "{stage:?}");
+        assert_eq!(
+            f.state(stage),
+            State::Exhausted { attempts: 3 },
+            "{stage:?}"
+        );
     }
     f.rewrite(&note(None, true));
     for stage in [Stage::Localize, Stage::TranscriptRefine, Stage::Enrich] {
@@ -274,7 +283,7 @@ fn what_records_and_what_does_not() {
     let af = step("auto_file");
     assert_eq!(af.kind, StepKind::AutoFile);
     let mut file_action = loc.clone();
-    file_action.stage = Some("auto_file".into());
+    file_action.stage = Some(Stage::AutoFile);
     file_action.steps = vec![af.clone()];
     let mut handed = StepOutcome::default();
     handed.vars.insert("child_job_id".into(), json!("job-1"));

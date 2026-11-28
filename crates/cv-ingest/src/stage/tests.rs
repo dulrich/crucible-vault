@@ -62,8 +62,30 @@ fn required_sets_follow_stage_order_and_prerequisites_come_first() {
     }
     for s in Stage::ALL {
         assert_eq!(Stage::parse(s.as_str()), Some(s));
+        // The serde name is the stored name (actions.toml, state.db, the wire).
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            format!("\"{}\"", s.as_str())
+        );
     }
     assert_eq!(Stage::parse("nope"), None);
+    for k in IntakeKind::ALL {
+        assert_eq!(
+            serde_json::to_string(&k).unwrap(),
+            format!("\"{}\"", k.as_str())
+        );
+    }
+    for o in [
+        OutcomeKind::Skipped,
+        OutcomeKind::Failed,
+        OutcomeKind::Unfinished,
+    ] {
+        assert_eq!(
+            serde_json::to_string(&o).unwrap(),
+            format!("\"{}\"", o.as_str())
+        );
+        assert_eq!(OutcomeKind::parse(o.as_str()), Some(o));
+    }
 }
 
 #[test]
@@ -98,7 +120,9 @@ fn table_of_states() {
             IntakeKind::Blog,
             |f| f.images.clear(),
             Stage::ImageDescribe,
-            State::Skipped("no images".into()),
+            State::Skipped {
+                reason: "no images".into(),
+            },
         ),
         (
             "failed record counts as attempted",
@@ -137,14 +161,18 @@ fn table_of_states() {
                 f.transcript_of = false;
             },
             Stage::TranscriptRefine,
-            State::Skipped("not youtube".into()),
+            State::Skipped {
+                reason: "not youtube".into(),
+            },
         ),
         (
             "no transcript",
             IntakeKind::Youtube,
             |f| f.refined = false,
             Stage::TranscriptRefine,
-            State::Skipped("no transcript".into()),
+            State::Skipped {
+                reason: "no transcript".into(),
+            },
         ),
         (
             "short transcript",
@@ -154,14 +182,18 @@ fn table_of_states() {
                 f.transcript_words = Some(MIN_REFINE_WORDS - 1);
             },
             Stage::TranscriptRefine,
-            State::Skipped("short transcript".into()),
+            State::Skipped {
+                reason: "short transcript".into(),
+            },
         ),
         (
             "no tracker row",
             IntakeKind::Mail,
             |f| f.tracker = TrackerLink::NoRow,
             Stage::Finalize,
-            State::Skipped("no tracker row".into()),
+            State::Skipped {
+                reason: "no tracker row".into(),
+            },
         ),
         (
             "index stale",
@@ -216,7 +248,7 @@ fn recorded_outcomes_failed_stuck_and_skipped() {
     // Localize failed → describe (its hard dependant, without evidence) is stuck; index (soft)
     // is not.
     let s = states(&f, &[failed(Stage::Localize, &f, 2)]);
-    assert_eq!(st(&s, Stage::Localize), State::Failed(2));
+    assert_eq!(st(&s, Stage::Localize), State::Failed { attempts: 2 });
     assert_eq!(st(&s, Stage::ImageDescribe), State::Stuck);
     assert_eq!(st(&s, Stage::Index), State::Pending);
     // Enrich (no stuck prerequisite: refine is done) stays pending.
@@ -229,7 +261,12 @@ fn recorded_outcomes_failed_stuck_and_skipped() {
     assert_eq!(st(&s, Stage::Enrich), State::Done);
     // A recorded skip on the current facts holds.
     let s = states(&f, &[skipped(Stage::Enrich, &f, "too long")]);
-    assert_eq!(st(&s, Stage::Enrich), State::Skipped("too long".into()));
+    assert_eq!(
+        st(&s, Stage::Enrich),
+        State::Skipped {
+            reason: "too long".into()
+        }
+    );
     // Rows for stages outside the kind's set and unknown kinds are ignored.
     let blog = all_done(IntakeKind::Blog);
     let s = states(&blog, &[failed(Stage::YtMetadata, &blog, 1)]);
@@ -248,11 +285,15 @@ fn a_skip_whose_facts_changed_reads_pending() {
     let s = states(&f, &[refine.clone(), describe.clone()]);
     assert_eq!(
         st(&s, Stage::TranscriptRefine),
-        State::Skipped("model refused".into())
+        State::Skipped {
+            reason: "model refused".into()
+        }
     );
     assert_eq!(
         st(&s, Stage::ImageDescribe),
-        State::Skipped("provider off".into())
+        State::Skipped {
+            reason: "provider off".into()
+        }
     );
     // Same note, the transcript grew and a second image arrived: both skips are stale.
     f.transcript_words = Some(MIN_REFINE_WORDS + 500);
@@ -322,11 +363,9 @@ fn stage_to_job_table() {
     ];
     for (stage, action, hard, soft) in table {
         assert_eq!(stage.action_id(), action);
-        assert_eq!(Stage::for_action(action), Some(stage));
         assert_eq!(stage.prerequisites(), hard, "{stage:?}");
         assert_eq!(stage.soft_prerequisites(), soft, "{stage:?}");
     }
-    assert_eq!(Stage::for_action("clip-enrich"), None);
 
     let mut f = all_done(IntakeKind::Youtube);
     f.remote_refs = vec!["https://x.example/a.png".into()];
@@ -339,7 +378,7 @@ fn stage_to_job_table() {
     assert!(admissible(&s, Stage::Localize, &p));
     assert!(!admissible(&s, Stage::ImageDescribe, &p));
     let s = states(&f, &[failed(Stage::Localize, &f, CAP)]);
-    assert_eq!(st(&s, Stage::Localize), State::Exhausted(CAP));
+    assert_eq!(st(&s, Stage::Localize), State::Exhausted { attempts: CAP });
     assert_eq!(st(&s, Stage::ImageDescribe), State::Stuck);
     assert!(!admissible(&s, Stage::Localize, &p));
     // An unfinished row at the cap is exhausted too; below it, unfinished and admissible.
@@ -347,7 +386,7 @@ fn stage_to_job_table() {
     assert_eq!(st(&s, Stage::Enrich), State::Unfinished);
     assert!(admissible(&s, Stage::Enrich, &p));
     let s = states(&f, &[row(Stage::Enrich, &f, OutcomeKind::Unfinished, CAP)]);
-    assert_eq!(st(&s, Stage::Enrich), State::Exhausted(CAP));
+    assert_eq!(st(&s, Stage::Enrich), State::Exhausted { attempts: CAP });
     // Soft: a failed enrich never makes index stuck.
     let s = states(&f, &[failed(Stage::Enrich, &f, 1)]);
     assert_eq!(st(&s, Stage::Index), State::Pending);
@@ -366,7 +405,7 @@ fn a_failed_row_with_a_stale_fingerprint_reads_pending() {
     let r = failed(Stage::Enrich, &f, 2);
     assert_eq!(
         st(&states(&f, std::slice::from_ref(&r)), Stage::Enrich),
-        State::Failed(2)
+        State::Failed { attempts: 2 }
     );
     f.transcript_words = Some(900);
     assert_eq!(st(&states(&f, &[r]), Stage::Enrich), State::Pending);
@@ -383,8 +422,8 @@ fn index_hash_and_localize_ref_set_are_fingerprinted() {
     let idx = failed(Stage::Index, &f, CAP);
     let loc = failed(Stage::Localize, &f, 1);
     let s = states(&f, &[idx.clone(), loc.clone()]);
-    assert_eq!(st(&s, Stage::Index), State::Exhausted(CAP));
-    assert_eq!(st(&s, Stage::Localize), State::Failed(1));
+    assert_eq!(st(&s, Stage::Index), State::Exhausted { attempts: CAP });
+    assert_eq!(st(&s, Stage::Localize), State::Failed { attempts: 1 });
     f.prepared_hash = "h2".into();
     f.remote_refs = vec!["https://x.example/b.png".into()];
     let s = states(&f, &[idx, loc]);
@@ -398,7 +437,7 @@ fn index_hash_and_localize_ref_set_are_fingerprinted() {
 fn auto_file_failure_channel_step_and_finalize_decision() {
     let mut f = all_done(IntakeKind::Youtube);
     let s = states(&f, &[failed(Stage::AutoFile, &f, 1)]);
-    assert_eq!(st(&s, Stage::AutoFile), State::Failed(1));
+    assert_eq!(st(&s, Stage::AutoFile), State::Failed { attempts: 1 });
     assert_eq!(
         st(&s, Stage::YtClipTidy),
         State::Done,
@@ -452,7 +491,9 @@ fn not_purchased_skip_survives_a_stale_fingerprint() {
     };
     assert_eq!(
         st(&states(&f, &[stale(NOT_PURCHASED)]), Stage::Enrich),
-        State::Skipped(NOT_PURCHASED.into())
+        State::Skipped {
+            reason: NOT_PURCHASED.into()
+        }
     );
     // Any other skip with a stale fingerprint still reads pending again.
     assert_eq!(

@@ -87,10 +87,7 @@ impl ModelGuard {
 }
 
 impl StageGuard for ModelGuard {
-    fn runnable(&self, stage: &str, context: &ActionContext, config: &ConfigSet) -> bool {
-        let Some(stage) = Stage::parse(stage) else {
-            return true;
-        };
+    fn runnable(&self, stage: Stage, context: &ActionContext, config: &ConfigSet) -> bool {
         let path = match self.note_path(context) {
             Some(Some(p)) => p,
             Some(None) => return false,

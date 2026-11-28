@@ -221,6 +221,7 @@ pub static ACTION: Record = Record {
             "stage",
             "Intake stage",
             "The intake stage this action is the job of (admitted through the stage seam; needs resources.note)",
+            // Asserted against `cv_protocol::Stage` in `tests/defaults.rs` (WP-R1).
             Node::Enum(&[
                 "auto_file",
                 "localize",

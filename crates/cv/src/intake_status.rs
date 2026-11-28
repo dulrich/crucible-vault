@@ -14,37 +14,22 @@ use anyhow::Result;
 use cv_ingest::stage::{Stage, State};
 use cv_protocol::{
     IntakeStatus, NoteId, NoteStage, NoteStageStates, NoteStagesResult, StageActivity, StageNow,
-    StageStateWire,
 };
 use cv_state::{Activity, JobActivity};
 
 use crate::note_facts::{self, FactEnv, NoteView};
-
-/// The model's [`State`] as its wire form (the one conversion).
-#[must_use]
-pub fn stage_wire(s: &State) -> StageStateWire {
-    match s {
-        State::Done => StageStateWire::Done,
-        State::Pending => StageStateWire::Pending,
-        State::Skipped(r) => StageStateWire::Skipped { reason: r.clone() },
-        State::Unfinished => StageStateWire::Unfinished,
-        State::Failed(n) => StageStateWire::Failed { attempts: *n },
-        State::Exhausted(n) => StageStateWire::Exhausted { attempts: *n },
-        State::Stuck => StageStateWire::Stuck,
-    }
-}
 
 /// A note's stage states on the wire.
 #[must_use]
 pub fn states_wire(view: &NoteView, states: &[(Stage, State)]) -> NoteStageStates {
     NoteStageStates {
         id: view.note_id.and_then(|i| u64::try_from(i).ok()).map(NoteId),
-        kind: view.kind().as_str().to_owned(),
+        kind: view.kind(),
         stages: states
             .iter()
             .map(|(stage, s)| NoteStage {
-                stage: stage.as_str().to_owned(),
-                state: stage_wire(s),
+                stage: *stage,
+                state: s.clone(),
             })
             .collect(),
     }
@@ -91,7 +76,7 @@ pub fn activity(
         .iter()
         .filter(|(_, s)| !s.is_settled())
         .map(|(stage, _)| StageActivity {
-            stage: stage.as_str().to_owned(),
+            stage: *stage,
             now: stage_now(*stage, note_id, jobs),
         })
         .collect()
@@ -128,9 +113,9 @@ pub fn summary(states: &[(Stage, State)]) -> String {
 /// A state's short text (the `cv intake pending` naming).
 fn describe(s: &State) -> String {
     match s {
-        State::Skipped(r) => format!("skipped({r})"),
-        State::Failed(n) => format!("failed({n})"),
-        State::Exhausted(n) => format!("exhausted({n})"),
+        State::Skipped { reason: r } => format!("skipped({r})"),
+        State::Failed { attempts: n } => format!("failed({n})"),
+        State::Exhausted { attempts: n } => format!("exhausted({n})"),
         other => other.as_str().to_owned(),
     }
 }
@@ -193,8 +178,8 @@ pub fn aggregate(notes: &[OpenNote], jobs: &[JobActivity], window_days: u32) -> 
                 _ => None,
             };
             match s {
-                State::Exhausted(_) => exhausted = true,
-                State::Failed(_) => failed = true,
+                State::Exhausted { .. } => exhausted = true,
+                State::Failed { .. } => failed = true,
                 _ => {}
             }
             match waiting {
@@ -283,14 +268,14 @@ mod tests {
             note(
                 4,
                 &[
-                    (Stage::Enrich, State::Failed(1)),
+                    (Stage::Enrich, State::Failed { attempts: 1 }),
                     (Stage::Index, State::Pending),
                 ],
             ),
             note(
                 5,
                 &[
-                    (Stage::Enrich, State::Exhausted(3)),
+                    (Stage::Enrich, State::Exhausted { attempts: 3 }),
                     (Stage::Index, State::Stuck),
                 ],
             ),
@@ -328,8 +313,18 @@ mod tests {
     fn not_purchased_note_counts_as_finished() {
         let closed = vec![
             (Stage::Localize, State::Done),
-            (Stage::Enrich, State::Skipped(NOT_PURCHASED.into())),
-            (Stage::Index, State::Skipped(NOT_PURCHASED.into())),
+            (
+                Stage::Enrich,
+                State::Skipped {
+                    reason: NOT_PURCHASED.into(),
+                },
+            ),
+            (
+                Stage::Index,
+                State::Skipped {
+                    reason: NOT_PURCHASED.into(),
+                },
+            ),
         ];
         assert!(is_finished(&closed));
         assert_eq!(summary(&closed), "3/3 done");
@@ -341,7 +336,7 @@ mod tests {
         );
         let open = vec![
             (Stage::Localize, State::Done),
-            (Stage::Enrich, State::Failed(2)),
+            (Stage::Enrich, State::Failed { attempts: 2 }),
             (Stage::Index, State::Pending),
         ];
         assert!(!is_finished(&open));

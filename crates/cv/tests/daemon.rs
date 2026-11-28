@@ -1366,7 +1366,7 @@ async fn note_stages_refuses_non_intake_notes_and_reports_stages() {
     }
     let r: cv_protocol::NoteStagesResult =
         serde_json::from_value(ask(&c, "Blog/p.md").unwrap()).unwrap();
-    assert_eq!(r.states.kind, "blog");
+    assert_eq!(r.states.kind, cv_protocol::IntakeKind::Blog);
     let names: Vec<&str> = r.states.stages.iter().map(|s| s.stage.as_str()).collect();
     assert_eq!(
         names,

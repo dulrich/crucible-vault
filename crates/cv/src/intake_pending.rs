@@ -143,9 +143,9 @@ pub fn report(src: &Sources, now_ms: i64, days: Option<u32>, verbose: bool) -> R
 
 fn describe(s: &State) -> String {
     match s {
-        State::Skipped(r) => format!("skipped({r})"),
-        State::Failed(n) => format!("failed({n})"),
-        State::Exhausted(n) => format!("exhausted({n})"),
+        State::Skipped { reason: r } => format!("skipped({r})"),
+        State::Failed { attempts: n } => format!("failed({n})"),
+        State::Exhausted { attempts: n } => format!("exhausted({n})"),
         other => other.as_str().to_owned(),
     }
 }

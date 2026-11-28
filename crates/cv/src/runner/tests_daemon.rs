@@ -517,14 +517,14 @@ fn example_config_files_load_cleanly() {
         Some(cv_actions::StepKind::IntakeConverge)
     );
     assert_eq!(
-        set.armed("file-as-kind").and_then(|a| a.stage.as_deref()),
-        Some("auto_file")
+        set.armed("file-as-kind").and_then(|a| a.stage),
+        Some(cv_ingest::stage::Stage::AutoFile)
     );
     for stage in cv_ingest::stage::Stage::ALL {
         let a = set
             .armed(stage.action_id())
             .unwrap_or_else(|| panic!("{} armed", stage.action_id()));
-        assert_eq!(a.stage.as_deref(), Some(stage.as_str()));
+        assert_eq!(a.stage, Some(stage));
         assert!(crate::steps::action_service_key(a, &set).is_ok());
         assert_eq!(
             a.steps.last().map(cv_actions::Step::kind),
