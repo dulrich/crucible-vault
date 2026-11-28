@@ -175,6 +175,13 @@ impl StageGuard for AlwaysRun {
     }
 }
 
+/// The legacy enrich actions whose automatic jobs are retired at start (plan intake-stage-jobs
+/// WP-4); their definitions stay for the manual backfill.
+pub(crate) const RETIRED_ACTIONS: [&str; 2] = ["clip-enrich", "intake-enrich"];
+
+/// The manual backfill whose children are kept by the retirement.
+pub(crate) const BACKFILL_ACTION: &str = "intake-enrich-backfill";
+
 /// Job params of `action:<id>` jobs: `{action_id, params, context, trigger, chain}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobParams {
@@ -771,10 +778,59 @@ impl Inner {
     }
 
     fn recover(&self) {
+        // Plan intake-stage-jobs WP-4: the automatic legacy jobs are read before the requeue (an
+        // interrupted one is still `running` then) and cancelled after it, before any claim.
+        let retire = self.legacy_automatic_jobs();
         // At startup every other token is dead (single writer); this handle holds no lease yet,
         // so foreign recovery covers every running row. The periodic pass handles stale leases.
         let foreign = lock(&self.state).recover_foreign_leases();
         tracing::info!(?foreign, "runner recovered leases");
+        self.retire_legacy(&retire);
+    }
+
+    /// The queued or interrupted (left `running` by the previous process) jobs of
+    /// [`RETIRED_ACTIONS`] whose provenance is automatic. Manual, and kept: a direct command, or
+    /// a chain through [`BACKFILL_ACTION`] (the backfill starts its notes as children).
+    pub(crate) fn legacy_automatic_jobs(&self) -> Vec<String> {
+        let db = lock(&self.state);
+        let mut ids = Vec::new();
+        for action in RETIRED_ACTIONS {
+            for status in [cv_state::JobStatus::Queued, cv_state::JobStatus::Running] {
+                let jobs = match db.list(&cv_state::ListQuery {
+                    status: Some(status),
+                    job_type: Some(format!("action:{action}")),
+                    ..cv_state::ListQuery::default()
+                }) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "legacy job retirement: list failed");
+                        continue;
+                    }
+                };
+                for job in jobs {
+                    let Ok(jp) = serde_json::from_value::<JobParams>(job.params.clone()) else {
+                        continue;
+                    };
+                    let manual = jp.trigger == Trigger::Command
+                        || jp.chain.iter().any(|a| a == BACKFILL_ACTION);
+                    if !manual {
+                        ids.push(job.id);
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// Cancels `ids` (queued by now: called after the requeue and before the first claim);
+    /// idempotent, a job no longer queued or running is skipped. Logs the count only.
+    pub(crate) fn retire_legacy(&self, ids: &[String]) {
+        let now = self.clock.now_ms();
+        let mut db = lock(&self.state);
+        let cancelled = ids.iter().filter(|id| db.cancel(id, now).is_ok()).count();
+        if cancelled > 0 {
+            tracing::info!(cancelled, "retired automatic legacy enrich jobs");
+        }
     }
 
     /// Periodic queue maintenance from the claim loop: stale-lease recovery every

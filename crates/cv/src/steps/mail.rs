@@ -517,6 +517,8 @@ fn handle(
             ) {
                 tracing::warn!(path = %p, error = %e, "track_mail: inline localize failed");
             }
+            // The survivor took the body: admit its stages whatever its date (row recorded above).
+            super::intake_admit::admit_or_log(ctx, p);
             return Ok(Handled::Replaced);
         }
         return Ok(Handled::Kept);
@@ -526,6 +528,7 @@ fn handle(
     let extra = nl.map(|n| n.tags.clone()).unwrap_or_default();
     let (folder, tags, kind_defined) = note_target(ctx, kind, &extra)?;
     let (path, exists) = note_path(ctx, &folder, &title, &post.message_id)?;
+    let mut captured = false;
     if !exists {
         let created = now().format("%Y-%m-%d").to_string();
         let refs = NoteRefs {
@@ -554,9 +557,7 @@ fn handle(
                 &lint::Params::note(path.clone(), kind_defined.then(|| kind.to_owned())),
                 ctx,
             )?;
-            // Final form: one enrich pass (plan intake-auto-enrich WP-3; child job, not a starter,
-            // so it never races the inline localize/lint above).
-            super::intake_enrich::enqueue_for(ctx, &path);
+            captured = true;
         }
     }
     if let Some(u) = &canon {
@@ -564,7 +565,19 @@ fn handle(
     }
     cand.access = None;
     cand.complete = complete;
-    let inserted = record_with(ctx, &cand, TrackerOutcome::Note, None, None, Some(path))?;
+    let inserted = record_with(
+        ctx,
+        &cand,
+        TrackerOutcome::Note,
+        None,
+        None,
+        Some(path.clone()),
+    )?;
+    // Final form, row recorded: admit the note's stages (plan intake-stage-jobs WP-4; the inline
+    // localize and lint above are the fast path, read as evidence).
+    if captured {
+        super::intake_admit::admit_or_log(ctx, &path);
+    }
     // Auto-done when complete; an unknown sender is left open for a human to look at.
     if inserted && nl.is_some() && complete == Some(true) {
         ctx.state()

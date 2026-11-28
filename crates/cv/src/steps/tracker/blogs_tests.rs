@@ -666,28 +666,129 @@ fn blog_note_publication_prefers_the_rows_short() {
     assert!(t.contains("publication: \"FB\"\n"), "{t}");
 }
 
-/// Plan intake-auto-enrich WP-3: a new full-body note enqueues exactly one `intake-enrich` child
-/// on its final path (after the inline localize/lint); a re-run, which finds the note, adds none.
+/// Plan intake-stage-jobs WP-4: a new full-body note starts no `intake-enrich`; its stages are
+/// admitted on its final path after its row is recorded (the inline localize/lint stay the fast
+/// path); a re-run, which finds the note, admits nothing more.
 #[test]
-fn new_blog_note_enqueues_one_enrich_job_and_a_rerun_adds_none() {
+fn new_blog_note_is_admitted_after_its_row_and_starts_no_enrich() {
     let w = world(
         &[],
         ON,
         &[("Full", "/a", "body = \"full\"\ntags = [\"research\"]")],
     );
     set(&w, "/a", 200, rss(&[("x", true)]));
-    let rec = crate::steps::testkit::AtRecorder::default();
+    // The fixture writer's ids are in memory; bind the capture path in `state.db` up front, as
+    // the daemon's writer does on the admission's bind.
+    let p = format!("daily/{}/Post x.md", today());
+    w.state.lock().unwrap().note_id_bind(&p).unwrap();
+    let rec = RowFirst::new(&w, "x");
     let _rt = w.rt.enter();
     let mut ctx = w.ctx();
     ctx.children = &rec;
+    ctx.admitter = &rec;
     let o = execute(&step(""), &mut ctx).unwrap();
-    assert_eq!(o.output_paths.len(), 1, "{o:?}");
-    assert_eq!(
-        rec.calls(),
-        [format!("intake-enrich@{}", o.output_paths[0])]
+    assert_eq!(o.output_paths, std::slice::from_ref(&p), "{o:?}");
+    let calls = rec.calls();
+    assert!(!calls.is_empty(), "the new note is admitted");
+    assert!(
+        calls.iter().all(|c| c == &format!("admit+row:{p}")),
+        "{calls:?}"
     );
+    let n = calls.len();
     execute(&step(""), &mut ctx).unwrap();
-    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(rec.calls().len(), n);
+}
+
+/// Plan intake-stage-jobs WP-4: an RSS in-place replacement (a fuller body for an existing
+/// incomplete note, not dated today) admits the survivor after the row is recorded.
+#[test]
+fn rss_in_place_replacement_admits_the_survivor() {
+    let files = [(
+        "notes/old.md",
+        "---\nsource: BASE/p/x\naccess: free\ncomplete: false\n---\n\nBody of\n",
+    )];
+    let w = world(&files, ON, &[("Full", "/a", FULL)]);
+    set(&w, "/a", 200, rss(&[("x", true)]));
+    w.state
+        .lock()
+        .unwrap()
+        .note_id_bind("notes/old.md")
+        .unwrap();
+    let rec = RowFirst::new(&w, "x");
+    let _rt = w.rt.enter();
+    let mut ctx = w.ctx();
+    ctx.children = &rec;
+    ctx.admitter = &rec;
+    let o = execute(&step(""), &mut ctx).unwrap();
+    assert_eq!(o.output_paths, ["notes/old.md"], "{o:?}");
+    assert!(w.read("notes/old.md").unwrap().contains("Body of x here"));
+    let calls = rec.calls();
+    assert!(!calls.is_empty(), "the survivor is admitted");
+    assert!(
+        calls.iter().all(|c| c == "admit+row:notes/old.md"),
+        "{calls:?}"
+    );
+}
+
+/// Records `admit+row:path` (the post's blog row recorded at admission) or `admit-norow:path`;
+/// any child spawn is recorded as `child:action`.
+struct RowFirst<'a> {
+    state: &'a std::sync::Mutex<cv_state::StateDb>,
+    key: String,
+    item: String,
+    calls: Mutex<Vec<String>>,
+}
+
+impl<'a> RowFirst<'a> {
+    fn new(w: &'a World, slug: &str) -> Self {
+        Self {
+            state: &w.state,
+            key: format!("{}/a", w.base),
+            item: post_url(slug),
+            calls: Mutex::default(),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl crate::steps::ChildSpawner for RowFirst<'_> {
+    fn spawn_child(&self, id: &str, _: serde_json::Map<String, Value>) -> Result<String, String> {
+        self.calls.lock().unwrap().push(format!("child:{id}"));
+        Ok("job".into())
+    }
+
+    fn spawn_child_at(
+        &self,
+        id: &str,
+        _: serde_json::Map<String, Value>,
+        _: &str,
+    ) -> Result<String, String> {
+        self.calls.lock().unwrap().push(format!("child:{id}"));
+        Ok("job".into())
+    }
+}
+
+impl crate::steps::StageAdmitter for RowFirst<'_> {
+    fn admit_stage(
+        &self,
+        _: &str,
+        path: &str,
+        _: serde_json::Map<String, Value>,
+    ) -> Result<crate::steps::Admission, String> {
+        let row = self
+            .state
+            .lock()
+            .unwrap()
+            .tracker_item(KIND, &self.key, &self.item)
+            .unwrap()
+            .is_some();
+        let tag = if row { "admit+row" } else { "admit-norow" };
+        self.calls.lock().unwrap().push(format!("{tag}:{path}"));
+        Ok(crate::steps::Admission::Inserted("stage".into()))
+    }
 }
 
 // ---- publication-scoped identity (plan sources-publication-model WP-3) ----------------------

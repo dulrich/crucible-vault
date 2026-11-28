@@ -37,13 +37,14 @@
 //!    long kind, and the post then gets `transcript: "[[clip]]"` at the clip's filed path (and the
 //!    clip's `publication` when its own is blank); `action = "transcript"`. The two edits are
 //!    [`super::transcript_link::link_pair`]'s.
-//! 3. **Enrichment** (plan round-16 WP-5, filing first): `localize` + describe run afterwards, as
-//!    the `clip-enrich` child, on the note's final path: the supersede target (`Replaced`), or the
-//!    clip left in place (no kind match, `filed = "already"`, `duplicate`). A filed clip is
-//!    enriched by `file-as-kind`'s last step on the moved path; a trashed clip never is.
+//! 3. **Later stages** (plan intake-stage-jobs WP-4): the survivor's admissible stages are admitted
+//!    through the stage seam ([`super::intake_admit::admit_for`]) on the note's final path: the
+//!    supersede target (`Replaced`), or the clip left in place (no kind match, `filed = "already"`,
+//!    `duplicate`). A filed clip is admitted by `file-as-kind`'s last step on the moved path; a
+//!    trashed clip never is. `clip-enrich` is no longer started here (manual backfill only).
 //!
 //! The step never moves the clip itself. Outcome vars: `action` (`replaced|merged|duplicate|transcript|new|
-//! missing|skipped`), `target`, `kind`, `child_job_id`, `enrich_job_id`. A clip that already sits in its kind's folder with
+//! missing|skipped`), `target`, `kind`, `child_job_id`, `admitted` (stage jobs newly admitted). A clip that already sits in its kind's folder with
 //! all of the kind's tags spawns no child and reports `kind` with `filed = "already"` (`action`
 //! unchanged). The publication of the record that gave the kind is written to the clip when
 //! absent, before the child is spawned.
@@ -64,10 +65,6 @@ use crate::supersede::{self, Action, Incoming, Origin, SupersedeIndex};
 
 /// The action a kind match spawns.
 const FILE_ACTION: &str = "file-as-kind";
-
-/// The enrichment action (localize + describe under one shared key, plan round-16 WP-5) spawned
-/// on the clip's final path when no `file-as-kind` child moves it.
-const ENRICH_ACTION: &str = "clip-enrich";
 
 /// The `auto_file` step (no params; unknown keys disarm, I5).
 pub(crate) struct AutoFile;
@@ -97,7 +94,7 @@ struct Vars {
     #[serde(skip_serializing_if = "Option::is_none")]
     child_job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    enrich_job_id: Option<String>,
+    admitted: Option<u64>,
 }
 
 /// The clip facts the kind rules read (every field optional).
@@ -465,8 +462,8 @@ fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 out.set_vars(&vars);
                 return Ok(out);
             }
-            // The target took the clip's body: enrich it in place (the trashed clip never is).
-            vars.enrich_job_id = enrich(ctx, &target);
+            // The target took the clip's body: admit its stages (the trashed clip never is).
+            vars.admitted = super::intake_admit::admit_or_log(ctx, &target);
             out.push_output(target);
             vars.action = "replaced";
             out.set_vars(&vars);
@@ -493,7 +490,7 @@ fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 let final_path = final_clip_path(ctx, &clip_path, vars.kind.as_deref());
                 link_post_note(ctx, &pair, &target, &final_path, &clip_path)?;
                 if vars.child_job_id.is_none() {
-                    vars.enrich_job_id = enrich(ctx, &clip_path);
+                    vars.admitted = super::intake_admit::admit_or_log(ctx, &clip_path);
                 }
                 out.set_vars(&vars);
                 return Ok(out);
@@ -527,10 +524,10 @@ fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     if let Some(kind) = kind {
         file_clip(ctx, &clip_path, &kind, publication.as_deref(), &mut vars)?;
     }
-    // No `file-as-kind` child: the clip stays where it is, so it is enriched in place. A filed
-    // clip is enriched by `file-as-kind`'s own last step, on the moved path.
+    // No `file-as-kind` child: the clip stays where it is, so its stages are admitted in place. A
+    // filed clip is admitted by `file-as-kind`'s own last step, on the moved path.
     if vars.child_job_id.is_none() {
-        vars.enrich_job_id = enrich(ctx, &clip_path);
+        vars.admitted = super::intake_admit::admit_or_log(ctx, &clip_path);
     }
     out.set_vars(&vars);
     Ok(out)
@@ -547,21 +544,6 @@ fn youtube_kind(yt: &cv_actions::pipelines::YoutubePipeline, body: &str) -> Stri
     let short = e != Eligibility::NoSection && e.words() < MIN_REFINE_WORDS;
     let kind = if short { &yt.short_kind } else { &yt.long_kind };
     kind.trim().to_owned()
-}
-
-/// Enqueues [`ENRICH_ACTION`] (localize + describe) on `path`; a failure to enqueue is logged,
-/// never fatal (filing already happened; the backfills cover the images later).
-fn enrich(ctx: &StepCtx<'_>, path: &str) -> Option<String> {
-    match ctx
-        .children
-        .spawn_child_at(ENRICH_ACTION, serde_json::Map::new(), path)
-    {
-        Ok(id) => Some(id),
-        Err(e) => {
-            tracing::warn!(error = %e, "auto_file: could not enqueue clip-enrich");
-            None
-        }
-    }
 }
 
 /// Step 2's kind rules: the clip's kind (first match wins, module doc) and the publication filing

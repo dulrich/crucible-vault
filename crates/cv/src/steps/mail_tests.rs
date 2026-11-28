@@ -744,10 +744,41 @@ fn incomplete_multipart_is_left_untouched_while_a_complete_message_is_processed(
     assert!(!w.exists("new/a"));
 }
 
-/// Plan intake-auto-enrich WP-3: a new mail note enqueues exactly one `intake-enrich` child on
-/// its path; a second scan (nothing new) adds none.
+/// Records stage admissions as `action@path`, each with whether the mail row named by `row`
+/// (`source_key`, `message-id`) was already recorded when it was admitted.
+struct RowFirst<'a> {
+    state: &'a std::sync::Mutex<cv_state::StateDb>,
+    row: (&'a str, &'a str),
+    calls: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+impl crate::steps::StageAdmitter for RowFirst<'_> {
+    fn admit_stage(
+        &self,
+        id: &str,
+        path: &str,
+        _: serde_json::Map<String, Value>,
+    ) -> Result<crate::steps::Admission, String> {
+        let recorded = self
+            .state
+            .lock()
+            .unwrap()
+            .tracker_item(KIND, self.row.0, self.row.1)
+            .unwrap()
+            .is_some();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((format!("{id}@{path}"), recorded));
+        Ok(crate::steps::Admission::Inserted("stage".into()))
+    }
+}
+
+/// Plan intake-stage-jobs WP-4: a new mail note starts no `intake-enrich`; its admissible stages
+/// are admitted after its tracker row is recorded (inline localize is the fast path: Localize
+/// reads done); a second scan (nothing new) admits nothing more.
 #[test]
-fn new_mail_note_enqueues_one_enrich_job() {
+fn new_mail_note_is_admitted_after_its_row_and_starts_no_enrich() {
     let w = world(&[]);
     w.put(
         "new/1.eml",
@@ -758,19 +789,71 @@ fn new_mail_note_enqueues_one_enrich_job() {
             "<p>alpha beta gamma</p>",
         ),
     );
+    // The fixture writer's ids are in memory; bind the capture path in `state.db` up front, as
+    // the daemon's writer does on the admission's bind.
+    let p = "Letters/Odd letter.md";
+    w.env.state.lock().unwrap().note_id_bind(p).unwrap();
     let rec = crate::steps::testkit::AtRecorder::default();
+    let adm = RowFirst {
+        state: &w.env.state,
+        row: ("unknown-sender", "e1@x.example"),
+        calls: std::sync::Mutex::default(),
+    };
     let mut ctx = w.env.ctx();
     ctx.children = &rec;
+    ctx.admitter = &adm;
     let t: toml::Table = "type = \"track_mail\"".parse().unwrap();
     let st = Step::from_table(t).unwrap();
     execute(&st, &mut ctx).unwrap();
-    let (r, _) = w.row("unknown-sender", "e1@x.example").unwrap();
+    assert!(rec.calls().is_empty(), "no intake-enrich child");
+    let calls = adm.calls.lock().unwrap().clone();
     assert_eq!(
-        rec.calls(),
-        [format!("intake-enrich@{}", r.note_path.unwrap())]
+        calls,
+        [
+            (format!("stage-enrich@{p}"), true),
+            (format!("stage-finalize@{p}"), true)
+        ]
     );
     execute(&st, &mut ctx).unwrap();
-    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(adm.calls.lock().unwrap().len(), 2);
+}
+
+/// Plan intake-stage-jobs WP-4: an in-place replacement admits the survivor (whatever its date),
+/// after the mail row is recorded, and starts no `intake-enrich`.
+#[test]
+fn mail_in_place_replacement_admits_the_survivor() {
+    let w = stub_world();
+    let p = "Letters/Deep dive.md";
+    w.env.state.lock().unwrap().note_id_bind(p).unwrap();
+    let body = format!(
+        "<p>{}</p><a href=\"{STUB_URL}\">Read online</a>",
+        words("w", 0, 120)
+    );
+    w.put(
+        "new/full",
+        &eml("f1@paid.example", "news@paid.example", "Deep dive", &body),
+    );
+    let rec = crate::steps::testkit::AtRecorder::default();
+    let adm = RowFirst {
+        state: &w.env.state,
+        row: ("Paid Blog", "f1@paid.example"),
+        calls: std::sync::Mutex::default(),
+    };
+    let mut ctx = w.env.ctx();
+    ctx.children = &rec;
+    ctx.admitter = &adm;
+    let t: toml::Table = "type = \"track_mail\"".parse().unwrap();
+    let o = execute(&Step::from_table(t).unwrap(), &mut ctx).unwrap();
+    assert_eq!(n(&o, "replaced"), json!(1));
+    assert!(rec.calls().is_empty(), "no intake-enrich child");
+    let calls = adm.calls.lock().unwrap().clone();
+    assert!(!calls.is_empty(), "the survivor is admitted");
+    assert!(
+        calls
+            .iter()
+            .all(|(c, row)| c.ends_with(&format!("@{p}")) && *row),
+        "{calls:?}"
+    );
 }
 
 #[test]

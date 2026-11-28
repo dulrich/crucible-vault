@@ -157,6 +157,19 @@ impl ChildSpawner for AtRecorder {
     }
 }
 
+/// Stage admissions are recorded as `admit:action@path` (plan intake-stage-jobs WP-4).
+impl super::StageAdmitter for AtRecorder {
+    fn admit_stage(
+        &self,
+        id: &str,
+        path: &str,
+        _: Map<String, Value>,
+    ) -> Result<super::Admission, String> {
+        self.0.lock().unwrap().push(format!("admit:{id}@{path}"));
+        Ok(super::Admission::Inserted("stage".into()))
+    }
+}
+
 /// A fixture vault + writer + state db + config, and the defaults every [`StepCtx`] starts from.
 pub(crate) struct StepEnv {
     pub fx: LiveFixture,

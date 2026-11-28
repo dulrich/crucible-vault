@@ -344,33 +344,31 @@ resources = { note = false, keys = ["x::metadata"] }
 type = "x_backfill"
 limit = 50
 
-# Clip intake, filing first (plan round-16 WP-5): a new clip's only work on detection is dedup +
-# filing (`clip-auto-file`); it never waits on localize or describe. Enrichment (`clip-enrich`)
-# follows on the note's final path.
+# Clip intake as stage jobs (plan intake-stage-jobs WP-4): an event on a new clip runs
+# `intake_admit` on it (the job binds the clip's note id at enqueue), which admits its admissible
+# stages through the stage seam, starting with `stage-file`; every stage job ends in `intake_admit`
+# for the next ones. No automatic path starts `clip-enrich` (manual backfill only).
 [[action]]
 id = "clip-images"
-label = "Clip: file, then localize + describe images"
+label = "Clip: admit intake stages"
 group = "Ingest"
 starters = [
   { type = "event", kinds = ["created"], origin = "any", selector = { folder = "Clippings" } },
   { type = "event", kinds = ["created"], origin = "any", selector = { tag = "clippings" } },
 ]
 [[action.steps]]
-type = "run_action"
-action = "clip-auto-file"
+type = "intake_admit"
 
-# Clip dedup + auto-file (plan auto-intake-sprint WP-5). It has NO event starter on purpose (audit
-# E1): it runs only as the child of `clip-images`, with that run's context (active_path = the
-# clip). It spawns `clip-enrich` on the final path: the supersede target that took the clip's body,
-# or the clip left in place; a clip filed by `file-as-kind` is enriched by that action's last step.
+# Kept id (plan intake-stage-jobs WP-4): no starter; a direct run admits the note's stages (filing
+# itself runs as `stage-file`).
 [[action]]
 id = "clip-auto-file"
 fast = true
-label = "Clip: dedup + auto-file by kind"
+label = "Clip: admit intake stages"
 group = "Ingest"
 needs = ["active_path"]
 [[action.steps]]
-type = "auto_file"
+type = "intake_admit"
 
 # One-shot reconcile of existing `note` tracker rows (plan auto-intake-sprint WP-6): links NULL-path
 # rows to their notes, probes open blog rows and ticks complete ones. Run by `cv intake reconcile

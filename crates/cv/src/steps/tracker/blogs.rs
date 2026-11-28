@@ -284,9 +284,8 @@ fn write_note(
         .is_ok()
         .then(|| NOTE_KIND.to_owned());
     lint::run(&lint::Params::note(path.clone(), kind), ctx)?;
-    // The note is in its final form: one enrich pass (plan intake-auto-enrich WP-3). A child job,
-    // not a starter: the daemon's create event would race the inline localize/lint above.
-    super::super::intake_enrich::enqueue_for(ctx, &path);
+    // The note is in its final form; its stages are admitted by the caller once its row is
+    // recorded (plan intake-stage-jobs WP-4).
     #[cfg(test)]
     if super::hook::fail_now() {
         return Err(StepError::failed("injected failure after note write"));
@@ -599,6 +598,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 // Replay: this run's own captured note (crash between write and record).
                 let mut outcome = TrackerOutcome::Skipped;
                 let mut path = None;
+                let mut replaced = None;
                 // Identity match (plan auto-intake-sprint WP-3): the supersede engine decides
                 // keep vs replace-in-place; the row carries the resolved body's evidence.
                 if source_seen(&post.url) {
@@ -616,6 +616,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                     if r.action == SupersedeAction::Replaced {
                         outcome = TrackerOutcome::Note;
                         path.clone_from(&r.path);
+                        replaced.clone_from(&r.path);
                         if let Some(p) = &r.path {
                             out.output_paths.push(p.clone());
                             if let Err(e) = localize::run(
@@ -640,6 +641,10 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                     }
                 }
                 let inserted = record_with(ctx, &cand, outcome, full, None, path)?;
+                // In-place replacement: admit the survivor's stages whatever its date.
+                if let Some(p) = replaced {
+                    super::super::intake_admit::admit_or_log(ctx, &p);
+                }
                 // Ticked only on the resolved body's predicate (audit M2), never on a match alone.
                 if inserted && outcome == TrackerOutcome::Note && cand.complete == Some(true) {
                     ctx.state()
@@ -673,8 +678,17 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                         }
                     }
                     let score = super::score_item(ctx, &cand);
-                    let inserted =
-                        record_with(ctx, &cand, TrackerOutcome::Note, full, score, Some(p))?;
+                    let inserted = record_with(
+                        ctx,
+                        &cand,
+                        TrackerOutcome::Note,
+                        full,
+                        score,
+                        Some(p.clone()),
+                    )?;
+                    if r.action == SupersedeAction::Replaced {
+                        super::super::intake_admit::admit_or_log(ctx, &p);
+                    }
                     // Ticked only on the resolved body's predicate (audit M2).
                     if inserted && cand.complete == Some(true) {
                         ctx.state()
@@ -695,8 +709,17 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                     notes += 1;
                 }
                 let score = super::score_item(ctx, &cand);
-                let inserted =
-                    record_with(ctx, &cand, TrackerOutcome::Note, full, score, Some(path))?;
+                let inserted = record_with(
+                    ctx,
+                    &cand,
+                    TrackerOutcome::Note,
+                    full,
+                    score,
+                    Some(path.clone()),
+                )?;
+                if written {
+                    super::super::intake_admit::admit_or_log(ctx, &path);
+                }
                 // Auto-done when complete (plan auto-intake-sprint Decisions locked).
                 if inserted && ev.complete == Some(true) {
                     ctx.state()

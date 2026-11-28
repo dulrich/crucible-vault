@@ -31,28 +31,54 @@ impl StepModule for IntakeAdmit {
     }
 
     fn run((): (), ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
-        let mut vars = Vars::default();
         let mut out = StepOutcome::default();
-        let Some(path) = ctx.context.active_path.clone() else {
-            out.set_vars(&vars);
-            return Ok(out);
+        let vars = match ctx.context.active_path.clone() {
+            Some(path) => admit_for(ctx, &path)?,
+            None => Admitted::default(),
         };
-        for stage in decide(ctx, &path)? {
-            match ctx
-                .admitter
-                .admit_stage(stage.action_id(), &path, serde_json::Map::new())
-            {
-                Ok(Admission::Inserted(_)) => vars.admitted += 1,
-                Ok(Admission::Duplicate(_)) => vars.duplicate += 1,
-                Err(e) => tracing::info!(
-                    stage = stage.as_str(),
-                    error = %e,
-                    "intake_admit: stage not admitted; skipped"
-                ),
-            }
-        }
         out.set_vars(&vars);
         Ok(out)
+    }
+}
+
+/// Admits every admissible stage of the note at `path` (the one admit loop: the step, the
+/// trackers and `auto_file` all call it). A note with no bound id is bound first through the
+/// writer (a tracker's freshly written note, a supersede target), so the seam never refuses it
+/// for that; with no writer it stays a no-op. A refused admission is logged and skipped.
+pub(crate) fn admit_for(ctx: &StepCtx<'_>, path: &str) -> Result<Admitted, StepError> {
+    let mut vars = Admitted::default();
+    if let Some(w) = &ctx.writer
+        && let Err(e) = w.bind_note(path)
+    {
+        tracing::info!(error = %e, "intake_admit: note not bound; nothing admitted");
+        return Ok(vars);
+    }
+    for stage in decide(ctx, path)? {
+        match ctx
+            .admitter
+            .admit_stage(stage.action_id(), path, serde_json::Map::new())
+        {
+            Ok(Admission::Inserted(_)) => vars.admitted += 1,
+            Ok(Admission::Duplicate(_)) => vars.duplicate += 1,
+            Err(e) => tracing::info!(
+                stage = stage.as_str(),
+                error = %e,
+                "intake_admit: stage not admitted; skipped"
+            ),
+        }
+    }
+    Ok(vars)
+}
+
+/// [`admit_for`] for a caller whose own work already happened (a tracker capture, a filing):
+/// a failure is logged, never fatal (the convergence sweep covers the note later).
+pub(crate) fn admit_or_log(ctx: &StepCtx<'_>, path: &str) -> Option<u64> {
+    match admit_for(ctx, path) {
+        Ok(a) => Some(a.admitted),
+        Err(e) => {
+            tracing::warn!(path, error = %e, "could not admit the note's stages");
+            None
+        }
     }
 }
 
@@ -119,9 +145,9 @@ fn active_stages(
     Ok(active)
 }
 
-/// `intake_admit` outcome vars.
+/// `intake_admit` outcome vars (also [`admit_for`]'s count).
 #[derive(Debug, Default, Serialize)]
-struct Vars {
-    admitted: u64,
-    duplicate: u64,
+pub(crate) struct Admitted {
+    pub(crate) admitted: u64,
+    pub(crate) duplicate: u64,
 }

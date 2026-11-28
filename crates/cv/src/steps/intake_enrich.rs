@@ -434,8 +434,8 @@ fn banner_refs(ctx: &StepCtx<'_>, path: &str, body: &str) -> Vec<BannerRef> {
     }
 }
 
-/// Enqueues [`ENRICH_ACTION`] on `path` (a tracker note that just reached its final form); a
-/// failure to enqueue is logged, never fatal — the note exists, and the backfill covers it.
+/// Enqueues [`ENRICH_ACTION`] on `path` (the manual backfill's child; no automatic caller since
+/// plan intake-stage-jobs WP-4); a failure to enqueue is logged, never fatal.
 pub(crate) fn enqueue_for(ctx: &StepCtx<'_>, path: &str) -> Option<String> {
     match ctx
         .children

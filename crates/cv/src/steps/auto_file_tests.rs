@@ -59,7 +59,11 @@ kind = "post"
 
 /// Records the children a step spawns.
 #[derive(Default)]
-struct Rec(Mutex<Vec<(String, Map<String, Value>)>>, Mutex<Vec<String>>);
+struct Rec(
+    Mutex<Vec<(String, Map<String, Value>)>>,
+    Mutex<Vec<String>>,
+    Mutex<Vec<String>>,
+);
 
 impl ChildSpawner for Rec {
     fn spawn_child(&self, id: &str, params: Map<String, Value>) -> Result<String, String> {
@@ -86,9 +90,13 @@ impl crate::steps::StageAdmitter for Rec {
     fn admit_stage(
         &self,
         id: &str,
-        _: &str,
+        path: &str,
         params: Map<String, Value>,
     ) -> Result<crate::steps::Admission, String> {
+        if id != "file-as-kind" {
+            self.2.lock().unwrap().push(format!("{id}@{path}"));
+            return Ok(crate::steps::Admission::Inserted("stage".into()));
+        }
         let mut v = self.0.lock().unwrap();
         v.push((id.to_owned(), params));
         Ok(crate::steps::Admission::Inserted(format!(
@@ -102,6 +110,11 @@ impl Rec {
     /// The `spawn_child_at` calls, as `action@path`.
     fn enriched(&self) -> Vec<String> {
         self.1.lock().unwrap().clone()
+    }
+
+    /// The stage admissions other than filing, as `action@path`.
+    fn staged(&self) -> Vec<String> {
+        self.2.lock().unwrap().clone()
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -207,9 +220,14 @@ fn sole_clip_is_new_and_never_self_matched() {
     assert!(var(&o, "target").is_none() && var(&o, "kind").is_none());
     assert!(e.read("Clippings/Solo.md").is_some());
     assert!(rec.kinds().is_empty());
-    // Left in place: enriched in place.
-    assert_eq!(rec.enriched(), ["clip-enrich@Clippings/Solo.md"]);
-    assert_eq!(var(&o, "enrich_job_id"), Some("enrich-1"));
+    // Left in place: its stages are admitted in place, never a `clip-enrich` child (WP-4).
+    assert!(rec.enriched().is_empty());
+    assert!(o.vars.get("admitted").is_some_and(Value::is_u64));
+    assert!(
+        rec.staged()
+            .iter()
+            .all(|s| s.ends_with("@Clippings/Solo.md"))
+    );
 }
 
 #[test]
@@ -257,7 +275,7 @@ fn fuller_clip_replaces_a_stub_and_ticks_only_when_complete() {
         assert!(e.read("Clippings/Full.md").is_none());
         assert!(rec.kinds().is_empty(), "replaced files nothing");
         // The target took the clip's body: it is the one enriched.
-        assert_eq!(rec.enriched(), ["clip-enrich@Notes/Stub.md"]);
+        assert!(rec.enriched().is_empty(), "admitted, never clip-enrich");
         let db = e.state.lock().unwrap();
         let st = db
             .tracker_item_status(
@@ -282,7 +300,7 @@ fn identity_match_without_containment_keeps_the_clip_with_duplicate_of() {
     let t = e.read("Clippings/Other.md").expect("kept");
     assert!(t.contains("duplicate-of: \"[[Notes/Orig]]\""), "{t}");
     assert!(rec.kinds().is_empty(), "no kind matches other.example");
-    assert_eq!(rec.enriched(), ["clip-enrich@Clippings/Other.md"]);
+    assert!(rec.enriched().is_empty(), "admitted, never clip-enrich");
 }
 
 /// Round 11 Decision 4: `[[serial]]` rows (config order) file a matching clip as their `kind`
@@ -378,12 +396,9 @@ fn blog_newsletter_and_hosts_rules_pick_the_kind() {
             "{url}"
         );
         assert!(e.read("Clippings/H.md").is_some());
-        // A filed clip is enriched by `file-as-kind` on the moved path; an unfiled one in place.
-        let enriched: Vec<String> = match want {
-            Some(_) => vec![],
-            None => vec!["clip-enrich@Clippings/H.md".into()],
-        };
-        assert_eq!(rec.enriched(), enriched, "{url}");
+        // No `clip-enrich` child either way (WP-4): a filed clip is admitted by `file-as-kind` on
+        // the moved path, an unfiled one in place.
+        assert!(rec.enriched().is_empty(), "{url}");
     }
 }
 
@@ -454,16 +469,16 @@ fn filing_first_clip_images_only_files_and_enrichment_is_one_serialized_job() {
         auto.starters
             .iter()
             .all(|s| !matches!(s, Starter::Event { .. })),
-        "clip-auto-file runs only as clip-images' child"
+        "clip-auto-file has no event starter"
     );
-    assert_eq!(auto.steps.len(), 1);
-    assert_eq!(auto.steps[0].kind, StepKind::AutoFile);
-    // Plan round-16 WP-5 (1): filing is the first (and only) work clip detection enqueues.
+    // Plan intake-stage-jobs WP-4: both kept ids are admission; filing runs as `stage-file`.
+    let kinds: Vec<StepKind> = auto.steps.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [StepKind::IntakeAdmit]);
     let images = c.armed("clip-images").expect("armed");
     let kinds: Vec<StepKind> = images.steps.iter().map(|s| s.kind).collect();
-    assert_eq!(kinds, [StepKind::RunAction]);
-    let only = images.steps[0].run_action().unwrap();
-    assert_eq!(only.action_id, "clip-auto-file");
+    assert_eq!(kinds, [StepKind::IntakeAdmit]);
+    let file = c.armed("stage-file").expect("armed");
+    assert_eq!(file.steps[0].kind, StepKind::AutoFile);
     // (2) a filed clip's next stages are admitted by file-as-kind's last step, after the move
     // (plan intake-stage-jobs WP-4 replaced the `clip-enrich` hand-off).
     let file = c.armed("file-as-kind").expect("armed");
@@ -543,8 +558,8 @@ fn clip_already_in_its_kind_folder_is_a_noop_and_rerun_is_stable() {
         assert!(var(&o, "child_job_id").is_none());
         assert!(!trashed(&e));
         assert_eq!(e.read(&p).as_deref(), Some(clip.as_str()));
-        // Already filed: enriched where it sits.
-        assert_eq!(rec.enriched(), [format!("clip-enrich@{p}")]);
+        // Already filed: admitted where it sits, never a `clip-enrich` child.
+        assert!(rec.enriched().is_empty());
     }
 }
 
