@@ -4,8 +4,8 @@ use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 use comrak::{Arena, parse_document};
 
 use super::model::{
-    Align, Block, Cell, CellPart, Fold, FootnoteDef, Inline, ListItem, LowerOptions, RenderModel,
-    Style,
+    Align, Block, Cell, CellPart, Fold, FootnoteDef, Image, Inline, ListItem, LowerOptions,
+    RenderModel, Style,
 };
 
 /// Whether a link target names an image file the editor decodes (the shared classifier;
@@ -178,6 +178,7 @@ impl Lower {
             }
             NodeValue::Alert(a) => {
                 out.push(Block::Callout {
+                    id: 0,
                     kind: format!("{:?}", a.alert_type).to_lowercase(),
                     title: a.title.clone(),
                     fold: None,
@@ -315,6 +316,7 @@ impl Lower {
             self.block(c, &mut children);
         }
         Some(Block::Callout {
+            id: 0,
             kind,
             title,
             fold,
@@ -378,8 +380,8 @@ impl Lower {
                         let start = out.len();
                         self.inline(c, style, st, out);
                         for p in &mut out[start..] {
-                            if let Piece::Block(Block::Image { link, .. }) = p {
-                                *link = Some(l.url.clone());
+                            if let Piece::Block(Block::Image(img)) = p {
+                                img.link = Some(l.url.clone());
                             }
                         }
                     } else {
@@ -400,13 +402,13 @@ impl Lower {
             NodeValue::Image(l) => {
                 let alt_raw = plain_text(n.children());
                 let (alt, width) = split_width(&alt_raw);
-                out.push(Piece::Block(Block::Image {
+                out.push(Piece::Block(Block::Image(Image {
                     remote: is_remote(&l.url),
                     src: l.url.clone(),
                     alt: alt.to_owned(),
                     width,
                     link: None,
-                }));
+                })));
             }
             NodeValue::WikiLink(w) => {
                 let label = plain_text(n.children());
@@ -464,13 +466,13 @@ impl Lower {
                 (Some(a), None) => a.clone(),
                 _ => target.rsplit('/').next().unwrap_or(&target).to_owned(),
             };
-            out.push(Piece::Block(Block::Image {
+            out.push(Piece::Block(Block::Image(Image {
                 src: target,
                 alt,
                 width,
                 remote: false,
                 link: None,
-            }));
+            })));
         } else if embed && self.opts.transclude {
             out.push(Piece::Block(Block::Transclusion {
                 target,
@@ -587,20 +589,8 @@ fn cell_parts(pieces: Vec<Piece>) -> Vec<CellPart> {
     let mut out: Vec<CellPart> = Vec::new();
     for p in pieces {
         let span = match p {
-            Piece::Block(Block::Image {
-                src,
-                alt,
-                width,
-                remote,
-                link,
-            }) => {
-                out.push(CellPart::Image {
-                    src,
-                    alt,
-                    width,
-                    remote,
-                    link,
-                });
+            Piece::Block(Block::Image(img)) => {
+                out.push(CellPart::Image(img));
                 continue;
             }
             p => match spans_only(vec![p]).pop() {
@@ -621,7 +611,7 @@ fn spans_only(pieces: Vec<Piece>) -> Vec<Inline> {
         .into_iter()
         .filter_map(|p| match p {
             Piece::Span(s) => Some(s),
-            Piece::Block(Block::Image { alt, .. }) => Some(Inline::Text {
+            Piece::Block(Block::Image(Image { alt, .. })) => Some(Inline::Text {
                 text: alt,
                 style: Style::default(),
             }),
@@ -717,13 +707,13 @@ fn html_media_block(literal: &str) -> Option<Block> {
         return None;
     }
     if m.tag == T::Img {
-        return Some(Block::Image {
+        return Some(Block::Image(Image {
             src: m.src,
             alt: String::new(),
             width: None,
             remote: true,
             link: None,
-        });
+        }));
     }
     let kind = RemoteCardKind::from_url(&m.src).unwrap_or(match m.tag {
         T::Video => RemoteCardKind::Video,

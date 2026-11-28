@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::props::{PropValue, Property};
-use crate::render::{Block, Cell, CellPart, Fold, Inline, RenderModel};
+use crate::render::{Block, Cell, CellPart, Fold, Image, Inline, RenderModel};
 use crate::typography::{Display, Sub, substitute};
 
 /// What goes between a run and the run before it in the copy text.
@@ -264,11 +264,10 @@ pub fn transclusion_label(target: &str, fragment: Option<&String>) -> String {
     }
 }
 
-/// Plan abstract-removal-confidence-deletion WP-5: callouts are numbered in pre-order over the
-/// blocks then the footnotes (a callout before its children, children in order, transcluded
-/// content included). A callout's fold state is its marker (`-` collapsed, `+` open, plain not
-/// foldable) with the ids in a `flipped` set inverted; the walker and the Reading view both
-/// number through this one scheme, so they skip exactly the same children.
+/// Plan abstract-removal-confidence-deletion WP-5: a callout's fold state is its marker (`-`
+/// collapsed, `+` open, plain not foldable) with the ids in a `flipped` set inverted. WP-R10
+/// (review D2): the id is the one `render::stamp_callouts` put on the block, so the walker and
+/// the Reading view read the same identity and an insertion elsewhere moves no flip.
 #[must_use]
 pub fn is_collapsed(fold: Option<Fold>, id: usize, flipped: &BTreeSet<usize>) -> bool {
     match fold {
@@ -277,11 +276,13 @@ pub fn is_collapsed(fold: Option<Fold>, id: usize, flipped: &BTreeSet<usize>) ->
     }
 }
 
-fn collect_folds(blocks: &[Block], out: &mut Vec<Option<Fold>>) {
+fn collect_folds(blocks: &[Block], out: &mut Vec<(usize, Option<Fold>)>) {
     for b in blocks {
         match b {
-            Block::Callout { fold, children, .. } => {
-                out.push(*fold);
+            Block::Callout {
+                id, fold, children, ..
+            } => {
+                out.push((*id, *fold));
                 collect_folds(children, out);
             }
             Block::BlockQuote(c) => collect_folds(c, out),
@@ -296,18 +297,10 @@ fn collect_folds(blocks: &[Block], out: &mut Vec<Option<Fold>>) {
     }
 }
 
-/// How many callouts `blocks` hold (nested and transcluded ones included): the ids a skipped
-/// subtree consumes.
+/// Every callout of `model` as `(id, fold marker)` in document order (`None` = plain, not
+/// foldable).
 #[must_use]
-pub fn count_callouts(blocks: &[Block]) -> usize {
-    let mut v = Vec::new();
-    collect_folds(blocks, &mut v);
-    v.len()
-}
-
-/// The fold marker of every callout of `model` in id order (`None` = plain, not foldable).
-#[must_use]
-pub fn callout_folds(model: &RenderModel) -> Vec<Option<Fold>> {
+pub fn callout_folds(model: &RenderModel) -> Vec<(usize, Option<Fold>)> {
     let mut v = Vec::new();
     collect_folds(&model.blocks, &mut v);
     for f in &model.footnotes {
@@ -318,8 +311,6 @@ pub fn callout_folds(model: &RenderModel) -> Vec<Option<Fold>> {
 
 struct Walk<'f> {
     flipped: &'f BTreeSet<usize>,
-    /// The id of the next callout (see [`is_collapsed`]).
-    next_callout: usize,
     out: Vec<VisRun>,
     /// Separator + prefix for the next run (a list item's or footnote's first run).
     pending: Option<(Sep, String)>,
@@ -359,7 +350,9 @@ impl Walk<'_> {
             let sep = if i == 0 { sep } else { Sep::Space };
             match part {
                 CellPart::Inlines(inlines) => self.inlines(inlines, sep),
-                CellPart::Image { alt, .. } => self.push_text(alt.clone(), Vec::new(), sep, true),
+                CellPart::Image(Image { alt, .. }) => {
+                    self.push_text(alt.clone(), Vec::new(), sep, true)
+                }
             }
         }
     }
@@ -405,21 +398,18 @@ impl Walk<'_> {
                 }
             }
             Block::Callout {
+                id,
                 kind,
                 title,
                 fold,
                 children,
             } => {
-                let id = self.next_callout;
-                self.next_callout += 1;
-                let collapsed = is_collapsed(*fold, id, self.flipped);
+                let collapsed = is_collapsed(*fold, *id, self.flipped);
                 let shown = fold.map(|_| if collapsed { Fold::Folded } else { Fold::Open });
                 let head = callout_title(kind, title.as_ref(), shown);
                 self.push_text(head, Vec::new(), sep, false);
-                if collapsed {
-                    // The children give no runs; their callouts still consume ids.
-                    self.next_callout += count_callouts(children);
-                } else {
+                // A collapsed callout's children give no runs.
+                if !collapsed {
                     for c in children {
                         self.block(c, depth);
                     }
@@ -434,7 +424,7 @@ impl Walk<'_> {
                     self.block(c, depth);
                 }
             }
-            Block::Image { alt, .. } => self.push_text(alt.clone(), Vec::new(), sep, true),
+            Block::Image(Image { alt, .. }) => self.push_text(alt.clone(), Vec::new(), sep, true),
             Block::Transclusion {
                 target,
                 fragment,
@@ -466,7 +456,6 @@ pub fn visible_runs(model: &RenderModel) -> Vec<VisRun> {
 pub fn visible_runs_with(model: &RenderModel, flipped: &BTreeSet<usize>) -> Vec<VisRun> {
     let mut w = Walk {
         flipped,
-        next_callout: 0,
         out: Vec::new(),
         pending: None,
         part: Part::Properties,
@@ -551,7 +540,18 @@ pub fn ordinal(occ: &[Occurrence], block: usize, nth: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::lower;
+    use crate::render::{lower as lower_raw, stamp_callouts};
+
+    fn lower(src: &str) -> RenderModel {
+        let mut m = lower_raw(src);
+        stamp_callouts(&mut m);
+        m
+    }
+
+    /// The stamped callout ids in document order.
+    fn ids(m: &RenderModel) -> Vec<usize> {
+        callout_folds(m).into_iter().map(|(i, _)| i).collect()
+    }
 
     fn texts(rs: &[VisRun]) -> Vec<&str> {
         rs.iter().map(|r| r.text.as_str()).collect()
@@ -700,7 +700,7 @@ mod tests {
         let occ = occurrences(&rs, "zeta");
         assert_eq!(occ.len(), 1);
         assert_eq!(rs[occ[0].run].text, "after zeta");
-        let open = visible_runs_with(&m, &BTreeSet::from([0]));
+        let open = visible_runs_with(&m, &BTreeSet::from([ids(&m)[0]]));
         assert_eq!(texts(&open), vec!["▾ Folded", "hidden zeta", "after zeta"]);
         let occ = occurrences(&open, "zeta");
         assert_eq!(occ.len(), 2);
@@ -711,31 +711,34 @@ mod tests {
     #[test]
     fn plus_callout_collapses_and_plain_ignores_flip() {
         let m = lower("> [!tip]+ Open\n> body\n\n> [!note] Plain\n> plain body\n");
-        assert_eq!(callout_folds(&m), vec![Some(Fold::Open), None]);
+        let folds: Vec<_> = callout_folds(&m).into_iter().map(|(_, f)| f).collect();
+        assert_eq!(folds, vec![Some(Fold::Open), None]);
         let none = BTreeSet::new();
         assert_eq!(
             texts(&visible_runs_with(&m, &none)),
             vec!["▾ Open", "body", "Plain", "plain body"]
         );
-        let flip = BTreeSet::from([0, 1]);
+        let flip: BTreeSet<usize> = ids(&m).into_iter().collect();
         assert_eq!(
             texts(&visible_runs_with(&m, &flip)),
             vec!["▸ Open", "Plain", "plain body"]
         );
     }
 
-    /// WP-5: a collapsed parent hides an open child whatever the child's state, and the ids of
-    /// a skipped subtree stay consumed (the callout after it is still id 2).
+    /// WP-5: a collapsed parent hides an open child whatever the child's state, and the callout
+    /// after a skipped subtree keeps its own id.
     #[test]
     fn collapsed_parent_hides_open_child_and_keeps_ids() {
         let m =
             lower("> [!note]- Parent\n> > [!tip]+ Child\n> > inner\n\n> [!note]+ Sibling\n> sib\n");
+        let folds: Vec<_> = callout_folds(&m).into_iter().map(|(_, f)| f).collect();
         assert_eq!(
-            callout_folds(&m),
+            folds,
             vec![Some(Fold::Folded), Some(Fold::Open), Some(Fold::Open)]
         );
+        let id = ids(&m);
         let t = |f: &[usize]| {
-            visible_runs_with(&m, &f.iter().copied().collect())
+            visible_runs_with(&m, &f.iter().map(|&i| id[i]).collect())
                 .into_iter()
                 .map(|r| r.text.clone())
                 .collect::<Vec<_>>()

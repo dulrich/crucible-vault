@@ -131,6 +131,7 @@ fn folded_callout_with_title() {
     assert_eq!(
         b,
         Block::Callout {
+            id: 0,
             kind: "warning".into(),
             title: Some("Folded title".into()),
             fold: Some(Fold::Folded),
@@ -244,33 +245,33 @@ fn embed_vs_transclusion_and_images() {
         m.blocks,
         vec![
             Block::Paragraph(vec![t("a ")]),
-            Block::Image {
+            Block::Image(Image {
                 src: "pic.png".into(),
                 alt: "pic.png".into(),
                 width: Some(300),
                 remote: false,
                 link: None
-            },
+            }),
             Block::Paragraph(vec![t(" b")]),
             Block::Transclusion {
                 target: "Other".into(),
                 fragment: Some("Sec".into()),
                 content: None
             },
-            Block::Image {
+            Block::Image(Image {
                 src: "img/x.jpg".into(),
                 alt: "alt".into(),
                 width: Some(200),
                 remote: false,
                 link: None
-            },
-            Block::Image {
+            }),
+            Block::Image(Image {
                 src: "https://h/x.png".into(),
                 alt: "r".into(),
                 width: None,
                 remote: true,
                 link: None
-            },
+            }),
         ]
     );
     assert_eq!(
@@ -539,13 +540,13 @@ fn linked_image_renders_as_image_with_link() {
     let m = lower("[![](a.jpg)](https://x)\n");
     assert_eq!(
         m.blocks,
-        vec![Block::Image {
+        vec![Block::Image(Image {
             src: "a.jpg".into(),
             alt: String::new(),
             width: None,
             remote: false,
             link: Some("https://x".into()),
-        }]
+        })]
     );
 }
 
@@ -554,13 +555,13 @@ fn linked_image_with_alt_keeps_alt() {
     let m = lower("[![alt](a.jpg)](https://x)\n");
     assert_eq!(
         m.blocks,
-        vec![Block::Image {
+        vec![Block::Image(Image {
             src: "a.jpg".into(),
             alt: "alt".into(),
             width: None,
             remote: false,
             link: Some("https://x".into()),
-        }]
+        })]
     );
 }
 
@@ -717,13 +718,13 @@ fn html_single_media_element_lowers_to_a_card() {
 fn html_single_img_lowers_to_a_remote_image() {
     assert_eq!(
         lower("<img src=\"https://a.example/p.png\">\n").blocks,
-        vec![Block::Image {
+        vec![Block::Image(Image {
             src: "https://a.example/p.png".into(),
             alt: String::new(),
             width: None,
             remote: true,
             link: None,
-        }]
+        })]
     );
 }
 
@@ -804,7 +805,7 @@ fn extra_image_formats_embed_as_images() {
     for f in ["shot.pgm", "a.tif", "x.TGA"] {
         let m = lower(&format!("![[{f}]]\n"));
         assert!(
-            matches!(m.blocks[0], Block::Image { .. }),
+            matches!(m.blocks[0], Block::Image(_)),
             "{f}: {:?}",
             m.blocks
         );
@@ -828,13 +829,13 @@ fn cell(src: &str, row: usize, col: usize) -> Cell {
 }
 
 fn img(src: &str, alt: &str, width: Option<u32>) -> CellPart {
-    CellPart::Image {
+    CellPart::Image(Image {
         src: src.into(),
         alt: alt.into(),
         width,
         remote: false,
         link: None,
-    }
+    })
 }
 
 #[test]
@@ -850,7 +851,7 @@ fn table_mixed_cell_keeps_source_order() {
     let c = cell("| a |\n| - |\n| before ![[p.png]] after [[N]] |\n", 0, 0);
     let [
         CellPart::Inlines(pre),
-        CellPart::Image { src, .. },
+        CellPart::Image(Image { src, .. }),
         CellPart::Inlines(post),
     ] = c.as_slice()
     else {
@@ -888,4 +889,30 @@ fn images_reports_table_cell_images_in_order() {
         lower("![](a.png)\n\n| h ![](b.png) |\n| - |\n| ![[c.png]] x ![[d.png]] |\n\n![](e.png)\n");
     let srcs: Vec<String> = images(&m).into_iter().map(|(s, _)| s).collect();
     assert_eq!(srcs, ["a.png", "b.png", "c.png", "d.png", "e.png"]);
+}
+
+/// WP-R10 (audit E4): callout ids are unique among repeated (textually identical), nested and
+/// transcluded callouts, and an unrelated callout inserted above leaves every other id alone.
+#[test]
+fn callout_ids_are_unique_and_survive_an_insertion() {
+    let body = "> [!note] Dup\n> same\n\n> [!note] Dup\n> same\n\n![[Inc]]\n\n![[Inc]]\n\n\
+                > [!tip]- Nest\n> > [!note] Dup\n> > same\n";
+    let stamped = |src: &str| {
+        let mut m = lower(src);
+        let mut fetch = |t: &str| (t == "Inc").then(|| "> [!note] Dup\n> same\n".to_owned());
+        transclude(&mut m, &mut fetch);
+        stamp_callouts(&mut m);
+        crate::visible::callout_folds(&m)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    let before = stamped(body);
+    // Two host dups, two transcluded, the Nest and its nested dup.
+    assert_eq!(before.len(), 6);
+    let unique: std::collections::HashSet<_> = before.iter().collect();
+    assert_eq!(unique.len(), before.len(), "{before:?}");
+    let after = stamped(&format!("> [!warning] New\n> unrelated\n\n{body}"));
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[1..], before[..], "an insertion above moved an id");
 }

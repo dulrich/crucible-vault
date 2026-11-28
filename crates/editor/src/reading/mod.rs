@@ -145,6 +145,21 @@ pub struct Doc {
     pub fold_controls: Option<fold_controls::FoldControls>,
 }
 
+/// WP-5: prunes `flipped` to the foldable callouts of `model`, then walks the visible runs under
+/// it; returns the surviving flip set (the Doc's copy) and the runs.
+fn walk_folds(
+    model: &RenderModel,
+    flipped: &mut std::collections::BTreeSet<usize>,
+) -> (std::collections::BTreeSet<usize>, Vec<VisRun>) {
+    let foldable: HashSet<usize> = editor_model::visible::callout_folds(model)
+        .into_iter()
+        .filter_map(|(id, f)| f.map(|_| id))
+        .collect();
+    flipped.retain(|id| foldable.contains(id));
+    let runs = editor_model::visible::visible_runs_with(model, flipped);
+    (flipped.clone(), runs)
+}
+
 /// One document's Reading state: everything per note path, owned by its [`OpenDoc`] — a close
 /// drops it and a rename carries it along.
 #[derive(Debug, Clone, Default)]
@@ -405,6 +420,8 @@ impl ReadingStore {
             Some(String::from_utf8_lossy(&bytes).into_owned())
         };
         render::transclude(&mut model, &mut fetch);
+        // WP-R10 (review D2): callout identity is stamped once, after transclusion.
+        render::stamp_callouts(&mut model);
         let images: HashMap<String, Option<String>> = render::images(&model)
             .into_iter()
             .filter(|(_, remote)| !remote)
@@ -450,14 +467,7 @@ impl ReadingStore {
             }
         }
         self.images.retain_owner(doc.path(), &keep);
-        // WP-5: a flipped id that is no longer a foldable callout is dropped; the rest is the
-        // callout fold state this Doc's runs and drawing share.
-        let folds = editor_model::visible::callout_folds(&model);
-        od.reading
-            .flipped
-            .retain(|id| matches!(folds.get(*id), Some(Some(_))));
-        let flipped = od.reading.flipped.clone();
-        let runs = editor_model::visible::visible_runs_with(&model, &flipped);
+        let (flipped, runs) = walk_folds(&model, &mut od.reading.flipped);
         let resolver_epoch = self.resolver.epoch();
         let epoch = doc.epoch();
         let entry = &mut od.reading;
@@ -489,23 +499,36 @@ impl ReadingStore {
     /// Plan abstract-removal-confidence-deletion WP-5: flips the fold state of callout `id` of
     /// `od`'s current Doc and re-walks the runs. An id that is not a foldable callout of the
     /// shown Doc (out of range, plain, no Doc) is ignored — no state change.
-    pub fn toggle_fold(
-        &mut self,
-        od: &mut OpenDoc,
-        id: usize,
-        daemon: Option<&Arc<dyn DaemonClient>>,
-    ) {
+    pub fn toggle_fold(&mut self, od: &mut OpenDoc, id: usize) {
         let Some(doc) = od.reading.doc.as_ref() else {
             return;
         };
-        let folds = editor_model::visible::callout_folds(&doc.model);
-        if !matches!(folds.get(id), Some(Some(_))) {
+        let foldable = editor_model::visible::callout_folds(&doc.model)
+            .iter()
+            .any(|&(i, f)| i == id && f.is_some());
+        if !foldable {
             return;
         }
         if !od.reading.flipped.remove(&id) {
             od.reading.flipped.insert(id);
         }
-        self.recompute(od, daemon);
+        Self::rewalk(od);
+    }
+
+    /// WP-R10 (review D3): re-walks the shown Doc's runs under the current flip set — no file
+    /// I/O, no re-lowering — and clears the selections only if the runs differ.
+    fn rewalk(od: &mut OpenDoc) {
+        let entry = &mut od.reading;
+        let Some(doc) = entry.doc.as_mut() else {
+            return;
+        };
+        let (flipped, runs) = walk_folds(&doc.model, &mut entry.flipped);
+        let changed = doc.runs != runs;
+        doc.flipped = flipped;
+        doc.runs = runs;
+        if changed {
+            entry.clear_selections();
+        }
     }
 
     /// Debounce: re-render `od` once its `edit_seq` held still for a tick (or the index moved).
@@ -831,7 +854,7 @@ fn update_store(
         ReadingMsg::Removals { .. } => {}
         ReadingMsg::ToggleFold { path, callout } => {
             if let Some(od) = docs.get_mut(&path) {
-                store.toggle_fold(od, callout, daemon);
+                store.toggle_fold(od, callout);
             }
         }
         ReadingMsg::OpenLink {

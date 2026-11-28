@@ -58,12 +58,12 @@ fn linked_image_click_opens_external_href() {
 fn vault_image_in_vault_link_opens_the_note() {
     let m = editor_model::render::lower("[![](img/a.png)](Other.md)\n");
     let [
-        Block::Image {
+        Block::Image(editor_model::render::Image {
             src,
             link: Some(href),
             remote: false,
             ..
-        },
+        }),
     ] = m.blocks.as_slice()
     else {
         panic!("expected one linked local image: {:?}", m.blocks);
@@ -166,6 +166,6 @@ fn markdown_local_video_is_a_local_image_block() {
     let m = editor_model::render::lower("![](clips/a.mp4)\n");
     assert!(matches!(
         m.blocks.as_slice(),
-        [Block::Image { remote: false, src, .. }] if src == "clips/a.mp4"
+        [Block::Image(editor_model::render::Image { remote: false, src, .. })] if src == "clips/a.mp4"
     ));
 }

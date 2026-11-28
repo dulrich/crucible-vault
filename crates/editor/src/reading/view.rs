@@ -74,8 +74,6 @@ struct Ctx<'a, 'c> {
     /// The next [`VisRun`] of `doc.runs` to draw — the tree is drawn in the
     /// order [`editor_model::visible::visible_runs`] walked it, so run `i` is `doc.runs[i]`.
     cursor: &'c Cell<usize>,
-    /// The next callout id (pre-order, as the run walker numbers them; WP-5).
-    callouts: &'c Cell<usize>,
     /// The find query's occurrences over `doc.runs` (empty without find paint), and the index
     /// of the strong one (the focused pane's bar, at view time).
     occ: &'c [Occurrence],
@@ -165,7 +163,6 @@ pub fn reading<'a>(
         return text("Rendering…").color(t.text_faint.to_color()).into();
     };
     let cursor = Cell::new(0);
-    let callouts = Cell::new(0);
     let occ = find.map_or_else(Vec::new, |f| {
         editor_model::visible::occurrences(&doc.runs, f.query)
     });
@@ -181,7 +178,6 @@ pub fn reading<'a>(
         scale,
         strike: false,
         cursor: &cursor,
-        callouts: &callouts,
         occ: &occ,
         active: find.and_then(|f| f.active),
         sel: store.selection(docs, path, view),
@@ -487,11 +483,12 @@ fn block<'a>(cx: &Ctx<'a, '_>, b: &'a Block) -> Element<'a, Message> {
             boxed(column(lines).into(), t, t.line)
         }
         Block::Callout {
+            id,
             kind,
             title,
             fold,
             children,
-        } => callout(cx, kind, title.as_deref(), *fold, children, None),
+        } => callout(cx, *id, kind, title.as_deref(), *fold, children, None),
         Block::CodeBlock { lang, text: code } => {
             let mut col: Vec<Element<'a, Message>> = Vec::new();
             if !lang.is_empty() {
@@ -529,21 +526,7 @@ fn block<'a>(cx: &Ctx<'a, '_>, b: &'a Block) -> Element<'a, Message> {
                 .into()
         }
         Block::ThematicBreak => rule::horizontal(1).into(),
-        Block::Image {
-            src,
-            alt,
-            width,
-            remote,
-            link,
-        } => {
-            // Plan round-5 WP-7: an image holds a run slot (its alt text is copy text).
-            let instance = cx.take_run().0;
-            let img = image_block(cx, instance, src, alt, *width, *remote, link.as_deref());
-            match link {
-                Some(href) => linked_image(cx, img, href, src, *remote),
-                None => img,
-            }
-        }
+        Block::Image(img) => image_view(cx, img),
         Block::Transclusion {
             target,
             fragment,
@@ -595,6 +578,25 @@ fn block<'a>(cx: &Ctx<'a, '_>, b: &'a Block) -> Element<'a, Message> {
     }
 }
 
+/// WP-R10 (review D1): an image block or table-cell image — one run slot (its alt text is copy
+/// text; plan round-5 WP-7), the image, wrapped in its outer link when it has one.
+fn image_view<'a>(cx: &Ctx<'a, '_>, i: &'a editor_model::render::Image) -> Element<'a, Message> {
+    let instance = cx.take_run().0;
+    let img = image_block(
+        cx,
+        instance,
+        &i.src,
+        &i.alt,
+        i.width,
+        i.remote,
+        i.link.as_deref(),
+    );
+    match &i.link {
+        Some(href) => linked_image(cx, img, href, &i.src, i.remote),
+        None => img,
+    }
+}
+
 /// Plan round-25 WP-2: a table cell's parts in source order — inline runs as text, images as
 /// the same element as a top-level [`Block::Image`] (one run slot each, as the visible walk
 /// assigns them). The cell's `FillPortion` width bounds each image: it shrinks to fit, and an
@@ -612,21 +614,7 @@ fn cell_view<'a>(
     }
     column(c.iter().map(|part| match part {
         CellPart::Inlines(inlines) => inlines_view(cx, inlines, 15.0, None, bold),
-        CellPart::Image {
-            src,
-            alt,
-            width,
-            remote,
-            link,
-        } => {
-            let instance = cx.take_run().0;
-            let img = image_block(cx, instance, src, alt, *width, *remote, link.as_deref());
-            let img = match link {
-                Some(href) => linked_image(cx, img, href, src, *remote),
-                None => img,
-            };
-            container(img).width(Length::Fill).into()
-        }
+        CellPart::Image(img) => container(image_view(cx, img)).width(Length::Fill).into(),
     }))
     .spacing(4)
     .into()

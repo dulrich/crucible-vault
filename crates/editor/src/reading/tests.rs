@@ -433,3 +433,38 @@ mod anchor;
 
 #[path = "tests_moves.rs"]
 mod moves;
+
+/// WP-R10 (review D3): a fold click only re-walks the runs — no file is read and nothing is
+/// re-lowered. The transcluded file is deleted after the open; a re-render would lose its content.
+#[test]
+fn a_fold_click_reads_no_file() {
+    let (tmp, d) = setup(&[
+        ("A.md", b"> [!note]- F\n> hidden\n\n![[B]]\n"),
+        ("B.md", b"b text\n"),
+    ]);
+    let mut app = app_on(&d, "A.md");
+    let filled = |app: &App| {
+        let doc = app.reading.doc(&app.docs, "A.md").expect("rendered");
+        matches!(
+            doc.model.blocks.last(),
+            Some(Block::Transclusion {
+                content: Some(_),
+                ..
+            })
+        )
+    };
+    assert!(filled(&app));
+    std::fs::remove_file(tmp.path().join("vault/B.md")).expect("remove");
+    let recomputes = app.reading.recomputes;
+    let doc = app.reading.doc(&app.docs, "A.md").expect("rendered");
+    let before = doc.runs.len();
+    let (id, _) = editor_model::visible::callout_folds(&doc.model)[0];
+    let _ = app.send(Message::Reading(ReadingMsg::ToggleFold {
+        path: "A.md".into(),
+        callout: id,
+    }));
+    assert_eq!(app.reading.recomputes, recomputes, "no re-lowering");
+    assert!(filled(&app), "the transclusion was not re-read");
+    let doc = app.reading.doc(&app.docs, "A.md").expect("rendered");
+    assert_eq!(doc.runs.len(), before + 1, "the callout body is shown");
+}

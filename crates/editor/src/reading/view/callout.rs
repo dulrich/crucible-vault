@@ -10,13 +10,22 @@ pub(super) fn top_block<'a>(cx: &Ctx<'a, '_>, i: usize, b: &'a Block) -> Element
     match (b, &cx.doc.fold_controls) {
         (
             Block::Callout {
+                id,
                 kind,
                 title,
                 fold,
                 children,
             },
             Some(c),
-        ) if c.block == i => callout(cx, kind, title.as_deref(), *fold, children, Some(&c.rows)),
+        ) if c.block == i => callout(
+            cx,
+            *id,
+            kind,
+            title.as_deref(),
+            *fold,
+            children,
+            Some(&c.rows),
+        ),
         _ => block(cx, b),
     }
 }
@@ -47,6 +56,7 @@ fn fold_button<'a>(cx: &Ctx<'a, '_>, label: &'static str, msg: Message) -> Eleme
 /// own lines are drawn as usual.
 pub(super) fn callout<'a>(
     cx: &Ctx<'a, '_>,
+    id: usize,
     kind: &'a str,
     title: Option<&'a str>,
     fold: Option<Fold>,
@@ -54,9 +64,7 @@ pub(super) fn callout<'a>(
     fold_rows: Option<&[crate::reading::fold_controls::FoldRow]>,
 ) -> Element<'a, Message> {
     let t = cx.t;
-    // WP-5: pre-order id (the walker numbers the same way), then the state: marker ± flips.
-    let id = cx.callouts.get();
-    cx.callouts.set(id + 1);
+    // WP-5: the state is the marker ± flips, keyed by the stamped id (WP-R10).
     let collapsed = editor_model::visible::is_collapsed(fold, id, &cx.doc.flipped);
     let marker = match (fold, collapsed) {
         (Some(_), true) => "▸ ",
@@ -134,11 +142,8 @@ pub(super) fn callout<'a>(
     } else {
         col.push(head_run);
     }
-    if collapsed {
-        // Title only: no children, no height; their callouts still consume ids.
-        cx.callouts
-            .set(cx.callouts.get() + editor_model::visible::count_callouts(children));
-    } else {
+    // Collapsed: title only, no children, no height.
+    if !collapsed {
         col.extend(children.iter().map(|c| block(cx, c)));
     }
     boxed(column(col).spacing(6).into(), t, edge)

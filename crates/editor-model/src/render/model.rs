@@ -63,19 +63,25 @@ pub struct ListItem {
     pub children: Vec<Block>,
 }
 
+/// An image: `![[img.png|300]]` or `![alt|300](src)`, as a block or inside a table cell.
+/// `remote` = a URI with a scheme (never fetched).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub src: String,
+    pub alt: String,
+    pub width: Option<u32>,
+    pub remote: bool,
+    /// Outer link href for `[![alt](src)](href)`; `None` for a bare image.
+    pub link: Option<String>,
+}
+
 /// Plan round-25 WP-2: one part of a table cell, in source order — a maximal run of inlines,
-/// or an image carrying the same data as [`Block::Image`]. Lowering never emits two adjacent
-/// `Inlines` parts; a text-only cell is one `Inlines` part, an empty cell has no parts.
+/// or an [`Image`]. Lowering never emits two adjacent `Inlines` parts; a text-only cell is one
+/// `Inlines` part, an empty cell has no parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CellPart {
     Inlines(Vec<Inline>),
-    Image {
-        src: String,
-        alt: String,
-        width: Option<u32>,
-        remote: bool,
-        link: Option<String>,
-    },
+    Image(Image),
 }
 
 /// A table cell's parts (inline runs and images, in source order).
@@ -100,6 +106,9 @@ pub enum Block {
         alignments: Vec<Align>,
     },
     Callout {
+        /// WP-R10 (review D2): the callout's identity for fold state, stamped once by
+        /// [`stamp_callouts`] after transclusion (0 until then); see there for the scheme.
+        id: usize,
         kind: String,
         title: Option<String>,
         fold: Option<Fold>,
@@ -112,15 +121,7 @@ pub enum Block {
     },
     BlockQuote(Vec<Block>),
     ThematicBreak,
-    /// `![[img.png|300]]` or `![alt|300](src)`. `remote` = a URI with a scheme (never fetched).
-    Image {
-        src: String,
-        alt: String,
-        width: Option<u32>,
-        remote: bool,
-        /// Outer link href for `[![alt](src)](href)`; `None` for a bare image.
-        link: Option<String>,
-    },
+    Image(Image),
     /// `![[note#frag]]`; `content` is filled by [`transclude`] (`None` = not loaded/unresolved).
     Transclusion {
         target: String,
@@ -150,6 +151,101 @@ pub enum Block {
         file: String,
         name: String,
     },
+}
+
+/// WP-R10 (review D2): stamps every [`Block::Callout`] of `model` (blocks, then footnotes;
+/// transcluded content included) with its fold identity. Call once per fresh model, after
+/// transclusion. The id hashes where the callout comes from (the host note, or the transclusion
+/// `target#fragment` it was embedded through), its content (kind, title, fold marker and
+/// children) and its occurrence index among callouts of the same origin and content, so an edit
+/// elsewhere in the note leaves an untouched callout's id alone and two callouts never share
+/// one (a hash clash probes to the next free id). Known limit: inserting a callout identical
+/// (content and origin) to an existing one above it renumbers the later copies.
+pub fn stamp_callouts(model: &mut RenderModel) {
+    let mut st = Stamper::default();
+    st.blocks(&mut model.blocks, "");
+    for f in &mut model.footnotes {
+        st.blocks(&mut f.blocks, "");
+    }
+}
+
+#[derive(Default)]
+struct Stamper {
+    seen: std::collections::HashMap<u64, usize>,
+    used: std::collections::HashSet<usize>,
+}
+
+fn hash_of(parts: &[&str], n: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (parts, n).hash(&mut h);
+    h.finish()
+}
+
+impl Stamper {
+    fn blocks(&mut self, blocks: &mut [Block], origin: &str) {
+        for b in blocks {
+            match b {
+                Block::Callout {
+                    id,
+                    kind,
+                    title,
+                    fold,
+                    children,
+                } => {
+                    let mut body = children.clone();
+                    scrub(&mut body);
+                    let sig = format!("{kind}\0{title:?}\0{fold:?}\0{body:?}");
+                    let key = hash_of(&[origin, &sig], 0);
+                    let occ = self.seen.entry(key).or_insert(0);
+                    let mut want = hash_of(&[origin, &sig], *occ + 1) as usize;
+                    *occ += 1;
+                    while !self.used.insert(want) {
+                        want = want.wrapping_add(1);
+                    }
+                    *id = want;
+                    self.blocks(children, origin);
+                }
+                Block::BlockQuote(c) => self.blocks(c, origin),
+                Block::List { items, .. } => {
+                    for it in items {
+                        self.blocks(&mut it.children, origin);
+                    }
+                }
+                Block::Transclusion {
+                    target,
+                    fragment,
+                    content: Some(c),
+                } => {
+                    let o = format!("{target}#{}", fragment.as_deref().unwrap_or(""));
+                    self.blocks(c, &o);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Strips what an edit elsewhere moves (nested ids, task source lines) so a callout's content
+/// signature depends on its own text only.
+fn scrub(blocks: &mut [Block]) {
+    for b in blocks {
+        match b {
+            Block::Callout { id, children, .. } => {
+                *id = 0;
+                scrub(children);
+            }
+            Block::BlockQuote(c) => scrub(c),
+            Block::List { items, .. } => items.iter_mut().for_each(|i| {
+                i.line = None;
+                scrub(&mut i.children);
+            }),
+            Block::Transclusion {
+                content: Some(c), ..
+            } => scrub(c),
+            _ => {}
+        }
+    }
 }
 
 /// A footnote definition.

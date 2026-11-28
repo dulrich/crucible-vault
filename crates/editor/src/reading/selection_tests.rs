@@ -409,7 +409,9 @@ fn selection_survives_a_re_render_with_the_same_runs() {
     assert_eq!(h.store.selection(&h.docs, PATH, VIEW), Some(sel));
     // Expanding the callout adds runs: the selection goes.
     let od = h.docs.get_mut(PATH).expect("doc");
-    h.store.toggle_fold(od, 0, None);
+    let (id, _) =
+        editor_model::visible::callout_folds(&od.reading.doc.as_ref().expect("doc").model)[0];
+    h.store.toggle_fold(od, id);
     assert_eq!(h.store.selection(&h.docs, PATH, VIEW), None);
 }
 
@@ -586,10 +588,20 @@ impl H {
         d.runs.iter().map(|r| r.text.clone()).collect()
     }
 
-    fn toggle(&mut self, callout: usize) {
+    /// The stamped id of the `n`th callout in document order (`usize::MAX`, an unknown id, when
+    /// there is none).
+    fn id(&self, n: usize) -> usize {
+        let d = self.store.doc(&self.docs, PATH).expect("doc");
+        editor_model::visible::callout_folds(&d.model)
+            .get(n)
+            .map_or(usize::MAX, |&(id, _)| id)
+    }
+
+    /// Toggles the `n`th callout (in document order) as a click on its title would.
+    fn toggle(&mut self, n: usize) {
         let m = ReadingMsg::ToggleFold {
             path: PATH.into(),
-            callout,
+            callout: self.id(n),
         };
         let _ = update(&mut self.store, m, &mut self.docs, None, None);
     }
@@ -624,7 +636,7 @@ fn folded_callout_title_click_toggles_and_find_stays_aligned() {
             _ => None,
         })
         .collect();
-    assert_eq!(sent, vec![0], "{:?}", h.other);
+    assert_eq!(sent, vec![h.id(0)], "{:?}", h.other);
 
     h.toggle(0);
     assert_eq!(h.run_texts(), vec!["▾ Folded", "hidden zeta", "after zeta"]);
@@ -649,7 +661,8 @@ fn plus_toggles_plain_and_unknown_are_ignored_and_reopen_resets() {
     assert_eq!(h.run_texts(), open);
     h.toggle(1); // plain
     h.toggle(2); // out of range
-    h.toggle(usize::MAX);
+    h.store
+        .toggle_fold(h.docs.get_mut(PATH).expect("doc"), usize::MAX);
     assert_eq!(h.run_texts(), open);
     h.toggle(0);
     assert_eq!(h.run_texts(), vec!["▸ Open", "Plain", "plain body"]);
@@ -670,8 +683,8 @@ fn plus_toggles_plain_and_unknown_are_ignored_and_reopen_resets() {
     h2.assert_aligned();
 }
 
-/// Nested callouts keep their own state; the view numbers them as the walker does even after a
-/// collapsed parent skipped a subtree (the sibling is id 2 in both).
+/// Nested callouts keep their own state; the view reads the same stamped id as the walker even after
+/// a collapsed parent skipped a subtree.
 #[test]
 fn nested_callout_ids_agree_between_view_and_walker() {
     let mut h = H::new(
@@ -694,4 +707,20 @@ fn nested_callout_ids_agree_between_view_and_walker() {
         vec!["▾ Parent", "▸ Child", "▸ Sibling", "end"]
     );
     h.assert_aligned();
+}
+
+/// WP-R10 (review D2): a flipped callout stays flipped when a callout is inserted above it.
+#[test]
+fn flipped_callout_stays_flipped_when_a_callout_is_inserted_above() {
+    let mut h = H::new("> [!note]- Folded\n> hidden\n\nend\n");
+    h.toggle(0);
+    assert_eq!(h.run_texts(), vec!["▾ Folded", "hidden", "end"]);
+    let od = h.docs.get_mut(PATH).expect("doc");
+    od.buffer = buffer("> [!tip]- Other\n> inserted\n\n> [!note]- Folded\n> hidden\n\nend\n");
+    h.store.recompute(od, None);
+    assert_eq!(
+        h.run_texts(),
+        vec!["▸ Other", "▾ Folded", "hidden", "end"],
+        "the flip followed its callout, not its position"
+    );
 }

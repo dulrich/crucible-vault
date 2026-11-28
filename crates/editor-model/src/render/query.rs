@@ -1,7 +1,7 @@
 //! Read-only walks over a [`RenderModel`]: task lines, link targets, images, inline text.
 
 use super::lower::is_remote;
-use super::model::{Block, CellPart, Inline, ListItem, RenderModel};
+use super::model::{Block, CellPart, Image, Inline, ListItem, RenderModel};
 use crate::props::PropValue;
 
 /// Every host-note task line with its status, in document order (transclusions excluded).
@@ -97,6 +97,13 @@ pub fn link_targets(model: &RenderModel) -> Vec<String> {
     out
 }
 
+/// The vault link an image's outer href hands to `OpenLink`, if any (remote and self links are not).
+fn image_link(img: &Image) -> Option<&String> {
+    img.link
+        .as_ref()
+        .filter(|href| !is_remote(href) && !self_link(href))
+}
+
 /// An empty or `#heading`-only target links the note itself (always resolves).
 fn self_link(target: &str) -> bool {
     target.is_empty() || target.starts_with('#')
@@ -125,16 +132,11 @@ fn collect_links(blocks: &[Block], out: &mut Vec<String>) {
                 for part in header.iter().chain(rows.iter().flatten()).flatten() {
                     match part {
                         CellPart::Inlines(inlines) => inline_links(inlines, out),
-                        CellPart::Image {
-                            link: Some(href), ..
-                        } if !is_remote(href) && !self_link(href) => out.push(href.clone()),
-                        CellPart::Image { .. } => {}
+                        CellPart::Image(img) => out.extend(image_link(img).cloned()),
                     }
                 }
             }
-            Block::Image {
-                link: Some(href), ..
-            } if !is_remote(href) && !self_link(href) => out.push(href.clone()),
+            Block::Image(img) => out.extend(image_link(img).cloned()),
             _ => {}
         }
     });
@@ -150,11 +152,11 @@ pub fn images(model: &RenderModel) -> Vec<(String, bool)> {
 
 fn collect_images(blocks: &[Block], out: &mut Vec<(String, bool)>) {
     walk_blocks(blocks, true, &mut |v| match v {
-        Visit::Block(Block::Image { src, remote, .. }) => out.push((src.clone(), *remote)),
+        Visit::Block(Block::Image(i)) => out.push((i.src.clone(), i.remote)),
         Visit::Block(Block::Table { header, rows, .. }) => {
             for part in header.iter().chain(rows.iter().flatten()).flatten() {
-                if let CellPart::Image { src, remote, .. } = part {
-                    out.push((src.clone(), *remote));
+                if let CellPart::Image(i) = part {
+                    out.push((i.src.clone(), i.remote));
                 }
             }
         }
