@@ -71,7 +71,8 @@ pub struct SkipCounts {
 #[derive(Debug, Clone)]
 struct Skip {
     reason: SkipReason,
-    /// The link's canonical target (`None` when dangling).
+    /// The link's canonical target; for a dangling link its lexical target (`None` when even
+    /// that cannot be read).
     target: Option<PathBuf>,
 }
 
@@ -87,6 +88,8 @@ pub struct Ownership {
     owners: HashMap<PathBuf, String>,
     /// Skipped link vault path → why.
     skipped: BTreeMap<String, Skip>,
+    /// Owned directories reached through a folder link (the link's own vault path).
+    link_roots: std::collections::BTreeSet<String>,
 }
 
 impl Ownership {
@@ -129,6 +132,40 @@ impl Ownership {
     /// Every skipped link with its reason, sorted by vault path.
     pub fn skipped(&self) -> impl Iterator<Item = (&str, SkipReason)> {
         self.skipped.iter().map(|(k, s)| (k.as_str(), s.reason))
+    }
+
+    /// The owned folder-link roots (vault paths of links that won ownership), sorted.
+    pub fn link_roots(&self) -> impl Iterator<Item = &str> {
+        self.link_roots.iter().map(String::as_str)
+    }
+
+    /// Every dangling link with its lexical target (the link text resolved against its
+    /// canonical directory; `None` when unreadable), sorted by vault path.
+    pub fn dangling(&self) -> impl Iterator<Item = (&str, Option<&Path>)> {
+        self.skipped
+            .iter()
+            .filter(|(_, s)| s.reason == SkipReason::Dangling)
+            .map(|(k, s)| (k.as_str(), s.target.as_deref()))
+    }
+
+    /// The lexical target of dangling link `path` (see [`Self::dangling`]).
+    pub fn dangling_target(&self, path: &str) -> Option<&Path> {
+        self.skipped
+            .get(path)
+            .filter(|s| s.reason == SkipReason::Dangling)
+            .and_then(|s| s.target.as_deref())
+    }
+
+    /// Whether `rel` is a folder-link entry (an owned link root or a skipped link) or has one
+    /// below it.
+    pub fn link_at_or_under(&self, rel: &str) -> bool {
+        if self.link_roots.contains(rel) || self.skipped.contains_key(rel) {
+            return true;
+        }
+        let prefix = format!("{rel}/");
+        let under = |k: Option<&String>| k.is_some_and(|k| k.starts_with(&prefix));
+        under(self.link_roots.range(prefix.clone()..).next())
+            || under(self.skipped.range(prefix.clone()..).next().map(|(k, _)| k))
     }
 
     /// The admission rule: `path` is declined when it is reached through a skipped link (a
@@ -220,12 +257,90 @@ struct Pending {
     parent: PathBuf,
     /// Only listed (an excluded subtree in listing mode), never owned.
     excluded: bool,
+    /// The entry itself is a folder link.
+    link: bool,
+}
+
+/// What a walk enumerates.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    /// Owned, non-excluded files only ([`discover`]).
+    Index,
+    /// Excluded subtrees too, walked physically unless `prune(dir)` ([`discover_listing`]).
+    Listing(&'a dyn Fn(&str) -> bool),
+}
+
+/// One directory entry, classified once.
+enum Entry {
+    Dir,
+    /// A regular file, or a link to one (`link`: its canonical target).
+    File {
+        meta: std::fs::Metadata,
+        link: Option<PathBuf>,
+    },
+    /// A link to a directory (`None`: its target does not canonicalise).
+    FolderLink(Option<PathBuf>),
+    Dangling,
+    Other,
+}
+
+fn classify(ft: std::fs::FileType, full: &Path) -> std::io::Result<Entry> {
+    if ft.is_dir() {
+        return Ok(Entry::Dir);
+    }
+    if ft.is_file() {
+        return std::fs::metadata(full).map(|meta| Entry::File { meta, link: None });
+    }
+    if !ft.is_symlink() {
+        return Ok(Entry::Other);
+    }
+    Ok(match std::fs::metadata(full) {
+        Ok(m) if m.is_file() => Entry::File {
+            link: Some(std::fs::canonicalize(full).unwrap_or_else(|_| full.to_path_buf())),
+            meta: m,
+        },
+        Ok(m) if m.is_dir() => Entry::FolderLink(std::fs::canonicalize(full).ok()),
+        Ok(_) => Entry::Other,
+        Err(_) => Entry::Dangling,
+    })
+}
+
+/// The lexical target of the dangling link at `full` in canonical directory `dir`: the link's
+/// text resolved against `dir`, its parent canonicalised when it exists (so the target's
+/// directory can be watched until the target appears, audit E2).
+fn lexical_target(full: &Path, dir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_link(full).ok()?;
+    let abs = if link.is_absolute() {
+        link
+    } else {
+        dir.join(link)
+    };
+    let name = abs.file_name()?.to_owned();
+    let parent = abs.parent()?;
+    Some(
+        std::fs::canonicalize(parent)
+            .unwrap_or_else(|_| parent.to_path_buf())
+            .join(name),
+    )
+}
+
+/// Vault walks run per canonical root (a test-only counting seam: `walk_count`).
+static WALKS: std::sync::Mutex<BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// How many discoveries of `root` ran in this process (tests prove walk counts with it).
+#[doc(hidden)]
+pub fn walk_count(root: &Path) -> usize {
+    let Ok(canon) = std::fs::canonicalize(root) else {
+        return 0;
+    };
+    WALKS
+        .lock()
+        .map_or(0, |m| m.get(&canon).copied().unwrap_or(0))
 }
 
 struct Walk<'a> {
     d: Discovery,
-    /// `Some` in listing mode: excluded subtrees are walked (physically) unless pruned.
-    listing: Option<&'a dyn Fn(&str) -> bool>,
+    mode: Mode<'a>,
 }
 
 impl Walk<'_> {
@@ -248,6 +363,9 @@ impl Walk<'_> {
             .ownership
             .owners
             .insert(p.canon.clone(), p.rel.clone());
+        if p.link {
+            self.d.ownership.link_roots.insert(p.rel.clone());
+        }
         let file = p.full.join(GITIGNORE);
         match std::fs::read_to_string(&file) {
             Ok(text) => self.d.rules.add(&p.rel, &text),
@@ -258,7 +376,7 @@ impl Walk<'_> {
 
     /// Scans `p`'s entries: records its files, returns its subdirectories (physical ones and
     /// followable folder links) to scan.
-    fn scan(&mut self, p: &Pending, linked: bool) -> Result<Vec<(Pending, bool)>> {
+    fn scan(&mut self, p: &Pending, linked: bool) -> Result<Vec<Pending>> {
         let rd = match std::fs::read_dir(&p.full) {
             Ok(rd) => rd,
             // A linked target that vanished after discovery is treated as gone (E2).
@@ -274,90 +392,48 @@ impl Walk<'_> {
             };
             let rel = join(&p.rel, &name);
             let full = entry.path();
-            let ft = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(e) if linked && e.kind() == std::io::ErrorKind::NotFound => continue,
+            let kind = match entry.file_type().and_then(|ft| classify(ft, &full)) {
+                Ok(k) => k,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(io(&full, e)),
             };
-            if ft.is_dir() {
-                let excluded = p.excluded || self.d.rules.is_excluded(&rel, true);
-                if excluded && self.listing.is_none_or(|prune| prune(&rel)) {
-                    continue;
+            let is_dir = matches!(kind, Entry::Dir | Entry::FolderLink(_));
+            let excluded = p.excluded || self.d.rules.is_excluded(&rel, is_dir);
+            let sub = |rel: String, full: PathBuf, canon: PathBuf, link: bool| Pending {
+                rel,
+                full,
+                canon,
+                parent: p.canon.clone(),
+                excluded,
+                link,
+            };
+            match kind {
+                Entry::Dir => {
+                    let pruned = match self.mode {
+                        Mode::Index => true,
+                        Mode::Listing(prune) => prune(&rel),
+                    };
+                    if !(excluded && pruned) {
+                        out.push(sub(rel, full, p.canon.join(&name), false));
+                    }
                 }
-                let canon = p.canon.join(&name);
-                out.push((
-                    Pending {
-                        rel,
-                        full,
-                        parent: p.canon.clone(),
-                        canon,
-                        excluded,
-                    },
-                    false,
-                ));
-            } else if ft.is_file() {
-                let excluded = p.excluded || self.d.rules.is_excluded(&rel, false);
-                if excluded && self.listing.is_none() {
-                    continue;
-                }
-                let meta = match entry.metadata() {
-                    Ok(m) => m,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(io(&full, e)),
-                };
-                let canonical = p.canon.join(&name);
-                self.d.files.push(DiscoveredFile {
+                Entry::File { .. } if excluded && matches!(self.mode, Mode::Index) => {}
+                Entry::File { meta, link } => self.d.files.push(DiscoveredFile {
                     path: rel,
+                    file_link: link.is_some(),
+                    canonical: link.unwrap_or_else(|| p.canon.join(&name)),
                     full,
                     meta,
-                    file_link: false,
                     excluded,
-                    canonical,
-                });
-            } else if ft.is_symlink() {
-                let excluded_file = p.excluded || self.d.rules.is_excluded(&rel, false);
-                match std::fs::metadata(&full) {
-                    Ok(m) if m.is_file() => {
-                        if excluded_file && self.listing.is_none() {
-                            continue;
-                        }
-                        let canonical =
-                            std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
-                        self.d.files.push(DiscoveredFile {
-                            path: rel,
-                            full,
-                            meta: m,
-                            file_link: true,
-                            excluded: excluded_file,
-                            canonical,
-                        });
-                    }
-                    Ok(m) if m.is_dir() => {
-                        // Folder links inside excluded subtrees are never followed.
-                        if p.excluded || self.d.rules.is_excluded(&rel, true) {
-                            continue;
-                        }
-                        match std::fs::canonicalize(&full) {
-                            Ok(canon) => out.push((
-                                Pending {
-                                    rel,
-                                    full,
-                                    canon,
-                                    parent: p.canon.clone(),
-                                    excluded: false,
-                                },
-                                true,
-                            )),
-                            Err(_) => self.skip(rel, SkipReason::Dangling, None),
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(_) => {
-                        if !excluded_file {
-                            self.skip(rel, SkipReason::Dangling, None);
-                        }
-                    }
+                }),
+                // Links inside excluded subtrees are never followed nor counted.
+                Entry::FolderLink(_) | Entry::Dangling if excluded => {}
+                Entry::FolderLink(Some(canon)) => out.push(sub(rel, full, canon, true)),
+                Entry::FolderLink(None) | Entry::Dangling => {
+                    let target = lexical_target(&full, &p.canon);
+                    self.skip(rel, SkipReason::Dangling, target);
                 }
+                Entry::Other => {}
             }
         }
         Ok(out)
@@ -365,6 +441,9 @@ impl Walk<'_> {
 
     fn run(mut self, root: &Path) -> Result<Discovery> {
         let canon_root = std::fs::canonicalize(root).map_err(|e| io(root, e))?;
+        if let Ok(mut m) = WALKS.lock() {
+            *m.entry(canon_root.clone()).or_default() += 1;
+        }
         self.d.ownership.root = canon_root.clone();
         // Phase 1: the physical tree (physical paths always win).
         let mut links: Vec<Pending> = Vec::new();
@@ -374,13 +453,14 @@ impl Walk<'_> {
             canon: canon_root.clone(),
             parent: canon_root.clone(),
             excluded: false,
+            link: false,
         }];
         while let Some(p) = stack.pop() {
             if !p.excluded {
                 self.own(&p);
             }
-            for (c, is_link) in self.scan(&p, false)? {
-                if is_link {
+            for c in self.scan(&p, false)? {
+                if c.link {
                     links.push(c);
                 } else {
                     stack.push(c);
@@ -389,9 +469,9 @@ impl Walk<'_> {
         }
         // Phase 2: folder links and their subtrees, in sorted vault-path order (a min-heap: any
         // newly found entry is a descendant of the one being scanned, so it sorts after it).
-        let mut heap: BinaryHeap<Reverse<(Pending, bool)>> =
-            links.into_iter().map(|l| Reverse((l, true))).collect();
-        while let Some(Reverse((p, is_link))) = heap.pop() {
+        let mut heap: BinaryHeap<Reverse<Pending>> = links.into_iter().map(Reverse).collect();
+        while let Some(Reverse(p)) = heap.pop() {
+            let is_link = p.link;
             if p.excluded {
                 if !self.d.ownership.owners.contains_key(&p.canon) {
                     for c in self.scan(&p, true)? {
@@ -433,7 +513,7 @@ impl Walk<'_> {
 pub fn discover(root: &Path) -> Result<Discovery> {
     Walk {
         d: Discovery::default(),
-        listing: None,
+        mode: Mode::Index,
     }
     .run(root)
 }
@@ -445,7 +525,7 @@ pub fn discover(root: &Path) -> Result<Discovery> {
 pub fn discover_listing(root: &Path, prune: &dyn Fn(&str) -> bool) -> Result<Discovery> {
     Walk {
         d: Discovery::default(),
-        listing: Some(prune),
+        mode: Mode::Listing(prune),
     }
     .run(root)
 }

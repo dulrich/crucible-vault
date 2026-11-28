@@ -29,7 +29,7 @@ mod schema;
 pub use cv_text::resolver::Resolver;
 pub use discovery::{
     Declined, DiscoveredFile, Discovery, Ownership, SkipCounts, SkipReason, discover,
-    discover_listing,
+    discover_listing, walk_count,
 };
 pub use error::{Error, Result};
 pub use extract::{is_parsed_path, is_skipped_path, is_target_only_path, note_tags};

@@ -12,11 +12,11 @@ use crate::error::{Result, VaultError};
 use crate::fs::VaultFs;
 use crate::hash::ContentHash;
 use crate::note_id::{IdResult, NoteId, NoteIdSink, NoteLocation};
-use crate::path::validate_rel_path;
+use crate::path::{is_ignored, validate_rel_path};
 use crate::rewrite::rewrite_note;
 use crate::trash::{TrashReason, TrashRecord};
-use crate::watcher::{Echo, Echoes, EventKind, Origin, VaultEvent};
-use cv_index::file_times;
+use crate::watcher::{Echo, Echoes, EventKind, Origin, Resync, VaultEvent};
+use cv_index::{DiscoveredFile, Discovery, file_times};
 
 /// What a rename did to inbound links.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,9 +62,15 @@ pub struct VaultWriter {
     /// Decision 3: `Some` inside an automation scope ([`Self::automation`]), holding the vault
     /// paths whose removal or move the guard skipped.
     automation: Option<Vec<String>>,
-    /// A requested watch-set refresh (plan folder-links-follow WP-2b): `Some(full)` until the
-    /// watcher thread takes it; `full` rebuilds every registration (the `Rescan` resync).
-    watch_resync: Option<bool>,
+    /// A requested watch-set refresh (plan folder-links-follow WP-2b), until the watcher thread
+    /// takes it.
+    watch_resync: Option<Resync>,
+    /// The files of the writer's last vault discovery, not yet consumed by the watcher (its
+    /// seed at start-up, its resync after a `.gitignore` rebuild): one walk serves both.
+    walked: Option<Vec<DiscoveredFile>>,
+    /// The generation the watcher's resync rebuilt for a `.gitignore` change, until the event
+    /// bridge publishes it ([`Self::ignore_rebuild`]).
+    ignore_generation: Option<u64>,
 }
 
 /// Receives each [`TrashRecord`] right after its move (the daemon persists it to `trash_entries`).
@@ -96,18 +102,24 @@ impl VaultWriter {
             ids,
             automation: None,
             watch_resync: None,
+            walked: None,
+            ignore_generation: None,
         }
     }
 
     /// Opens the index at base path `index_base` for `fs.root()`, creating it when there is none
     /// and rebuilding it on a schema/generation mismatch (D14: derived, never migrated).
+    /// One vault discovery feeds the index and, kept for it, the watcher's seed.
     pub fn open(fs: VaultFs, index_base: &Path, ids: Box<dyn NoteIdSink>) -> Result<Self> {
+        let root = fs.root().to_path_buf();
+        let mut disc = cv_index::discover_listing(&root, &is_ignored)?;
+        let files = std::mem::take(&mut disc.files);
         let index = match Index::open(index_base) {
             Ok(mut i) => {
                 // Reconcile loads the `.gitignore` rules and folder-link ownership itself.
                 // Catch up with changes made while the daemon was stopped (I4: no events).
                 let started = std::time::Instant::now();
-                match i.reconcile(fs.root()) {
+                match i.reconcile_with(&root, &files, disc) {
                     Ok(c) => {
                         tracing::info!(
                             added = c.added,
@@ -131,10 +143,12 @@ impl VaultWriter {
                 cv_index::Error::NoIndex(_)
                 | cv_index::Error::SchemaMismatch { .. }
                 | cv_index::Error::GenerationMismatch { .. },
-            ) => Index::create(fs.root(), index_base)?,
+            ) => Index::create_with(&root, index_base, &files, disc)?,
             Err(e) => return Err(e.into()),
         };
-        Ok(Self::new(fs, index, ids))
+        let mut w = Self::new(fs, index, ids);
+        w.walked = Some(files);
+        Ok(w)
     }
 
     /// Echo entries expire after `ttl` (tests use short values).
@@ -162,7 +176,53 @@ impl VaultWriter {
     /// writer converges (cv-index contract).
     pub fn rebuild(&mut self) -> Result<u64> {
         let root = self.fs.root().to_path_buf();
-        match self.index.rebuild(&root) {
+        let r = self.index.rebuild(&root);
+        self.rebuilt_or_reopened(r)
+    }
+
+    /// [`Self::rebuild`] over an already-walked discovery (`files` plus `disc`'s rules and
+    /// ownership), recording the generation for [`Self::ignore_rebuild`]: the watcher's resync
+    /// after a `.gitignore` change.
+    pub(crate) fn rebuild_ignored(
+        &mut self,
+        files: &[DiscoveredFile],
+        disc: Discovery,
+    ) -> Result<u64> {
+        let root = self.fs.root().to_path_buf();
+        let r = self.index.rebuild_with(&root, files, disc);
+        let g = self.rebuilt_or_reopened(r)?;
+        self.ignore_generation = Some(g);
+        Ok(g)
+    }
+
+    /// The `.gitignore` rebuild the event bridge runs for an ignore-file event, returning the
+    /// generation to publish. For an [`Origin::External`] event the watcher's resync has already
+    /// rebuilt from its one discovery (it runs before the event is emitted), so that generation is
+    /// returned. Otherwise one discovery rebuilds the index and, with a watcher, is handed to the
+    /// watch refresh it requests.
+    pub fn ignore_rebuild(&mut self, origin: Origin) -> Result<u64> {
+        if let Some(g) = self.ignore_generation.take()
+            && origin == Origin::External
+        {
+            return Ok(g);
+        }
+        let root = self.fs.root().to_path_buf();
+        let mut disc = cv_index::discover_listing(&root, &is_ignored)?;
+        let files = std::mem::take(&mut disc.files);
+        let r = self.index.rebuild_with(&root, &files, disc);
+        let g = self.rebuilt_or_reopened(r)?;
+        if self.events.is_some() {
+            self.walked = Some(files);
+            self.request_watch_resync(Resync::Refresh);
+        }
+        Ok(g)
+    }
+
+    /// A rebuild's result; on failure reopens the newest generation so the writer converges
+    /// (cv-index contract).
+    fn rebuilt_or_reopened(&mut self, r: cv_index::Result<u64>) -> Result<u64> {
+        let root = self.fs.root().to_path_buf();
+        match r {
             Ok(g) => Ok(g),
             Err(e) => {
                 let base = self.index.base_path().to_path_buf();
@@ -235,16 +295,21 @@ impl VaultWriter {
 
     /// Asks the watcher (if any) to recompute folder-link ownership and refresh its watch set
     /// after the current job — the one seam a link change, a `.gitignore` rebuild and an
-    /// overflow share (plan folder-links-follow WP-2b). `full` drops and re-adds every
-    /// registration and reconciles the whole vault (the `Rescan` resync). Without a watcher
-    /// it is a no-op.
-    pub fn request_watch_resync(&mut self, full: bool) {
-        self.watch_resync = Some(self.watch_resync.unwrap_or(false) || full);
+    /// overflow share (plan folder-links-follow WP-2b). [`Resync::Full`] drops and re-adds every
+    /// registration and reconciles the whole vault (the `Rescan` resync); requests merge as the
+    /// stronger. Without a watcher it is a no-op.
+    pub fn request_watch_resync(&mut self, r: Resync) {
+        self.watch_resync = self.watch_resync.max(Some(r));
     }
 
     /// Takes a pending [`Self::request_watch_resync`].
-    pub(crate) fn take_watch_resync(&mut self) -> Option<bool> {
+    pub(crate) fn take_watch_resync(&mut self) -> Option<Resync> {
         self.watch_resync.take()
+    }
+
+    /// Takes the files of the writer's last discovery not yet consumed by the watcher.
+    pub(crate) fn take_walked(&mut self) -> Option<Vec<DiscoveredFile>> {
+        self.walked.take()
     }
 
     /// The id of the file at `path`, minted if it has none. Runs on the writer thread, so it

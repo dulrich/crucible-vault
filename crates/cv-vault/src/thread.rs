@@ -10,7 +10,7 @@ use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use crate::error::{Result, VaultError};
 use crate::hash::ContentHash;
 use crate::note_id::{NoteId, NoteLocation};
-use crate::watcher::{VaultEvent, WatchConfig, WatchState};
+use crate::watcher::{Resync, VaultEvent, WatchConfig, WatchState};
 use crate::writer::{RenameOutcome, VaultWriter};
 
 type Job = Box<dyn FnOnce(&mut VaultWriter) + Send>;
@@ -90,10 +90,10 @@ impl WriterHandle {
         self.call(VaultWriter::rebuild)?
     }
 
-    /// [`VaultWriter::request_watch_resync`] with `full`: the overflow resync entry point (a
-    /// full reconcile and fresh registrations), also driven directly by tests.
+    /// [`VaultWriter::request_watch_resync`] ([`Resync::Full`] when `full`): the overflow resync
+    /// entry point (a full reconcile and fresh registrations), also driven directly by tests.
     pub fn resync_watches(&self, full: bool) -> Result<()> {
-        self.call(move |w| w.request_watch_resync(full))
+        self.call(move |w| w.request_watch_resync(Resync::from_full(full)))
     }
 
     /// [`VaultWriter::bind_note`]: the id of the file at `path`, minted if needed, on the writer
@@ -113,6 +113,8 @@ impl WriterHandle {
 pub fn spawn_writer(writer: VaultWriter) -> Result<(WriterHandle, JoinHandle<()>)> {
     let (tx, rx) = mpsc::channel::<Job>();
     let mut writer = writer;
+    // No watcher will consume the discovery `VaultWriter::open` kept for its seed.
+    drop(writer.take_walked());
     let join = std::thread::Builder::new()
         .name("cv-writer".into())
         .spawn(move || {
@@ -133,7 +135,7 @@ pub fn spawn_writer(writer: VaultWriter) -> Result<(WriterHandle, JoinHandle<()>
 /// Folder links (plan folder-links-follow WP-2b, posture (a)): the root watch never follows
 /// links; every directory outside the root that the vault reaches (folder-link subtrees, file-link
 /// target directories, dangling targets' nearest ancestors) is one repo-owned `NonRecursive`
-/// watch keyed by canonical directory, refreshed through [`WatchState::resync`] on a link
+/// watch keyed by canonical directory, refreshed through the watcher's one resync seam on a link
 /// change, a `.gitignore` change, [`VaultWriter::request_watch_resync`] or an overflow.
 pub fn spawn_writer_with_watcher(
     writer: VaultWriter,
@@ -152,10 +154,10 @@ pub fn spawn_writer_with_watcher(
         Config::default().with_follow_symlinks(false),
     )?;
     watcher.watch(&root, RecursiveMode::Recursive)?;
-    let mut state = WatchState::seed(&root, cfg.debounce);
+    let mut state = WatchState::seed(&mut writer, cfg.debounce);
     // Registers the owned set and checks each new directory for files written before its watch
     // (audit E3).
-    state.apply_watches(&mut watcher);
+    state.apply_watches(&mut watcher, writer.index.ownership());
     let (tx, rx) = mpsc::channel::<Job>();
     let (ev_tx, ev_rx) = mpsc::channel::<VaultEvent>();
     writer.set_event_sender(ev_tx.clone());
@@ -173,22 +175,11 @@ pub fn spawn_writer_with_watcher(
                 }
                 while let Ok(ev) = fs_rx.try_recv() {
                     match ev {
-                        Ok(ev) => state.on_notify(&ev),
+                        Ok(ev) => state.on_notify(&ev, writer.index.ownership()),
                         Err(e) => tracing::warn!(error = %e, "watcher error"),
                     }
                 }
-                let asked = writer.take_watch_resync();
-                let due = state.resync_due(Instant::now());
-                if asked.is_some() || due.is_some() {
-                    let full = asked.unwrap_or(false) || due.unwrap_or(false);
-                    if full {
-                        tracing::info!("watcher resync: re-registering every watch");
-                    }
-                    state.resync(&mut writer, &mut watcher, full);
-                } else if state.links_changed() {
-                    state.apply_watches(&mut watcher);
-                }
-                for ev in state.flush(&mut writer) {
+                for ev in state.tick(&mut writer, &mut watcher) {
                     if ev_tx.send(ev).is_err() {
                         tracing::debug!("vault event dropped: no subscriber");
                     }

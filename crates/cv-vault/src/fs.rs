@@ -44,12 +44,6 @@ fn read_opt(full: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// A regular file, or a symlink resolving to one (dangling links are skipped).
-pub(crate) fn is_file_or_file_link(entry: &walkdir::DirEntry) -> bool {
-    let ft = entry.file_type();
-    ft.is_file() || (ft.is_symlink() && entry.path().is_file())
-}
-
 /// For a symlink at `src`: the link text to recreate it at `dest` (made absolute — canonical when it
 /// resolves — when the original was relative and the folder changes). `None` when `src` is not a symlink.
 fn relink_target(src: &Path, dest: &Path) -> Result<Option<PathBuf>> {
@@ -501,14 +495,23 @@ impl VaultFs {
         if !start.is_dir() {
             return Ok(Vec::new());
         }
-        let prefix = format!("{dir}/");
         let d = cv_index::discover_listing(&self.root, &is_ignored)?;
         Ok(d.files
             .into_iter()
             .map(|f| f.path)
-            .filter(|p| (dir.is_empty() || p.starts_with(&prefix)) && !is_ignored(p))
+            .filter(|p| listed_under(dir, p))
             .collect())
     }
+}
+
+/// Whether discovered file `path` is listed under folder `dir` (`""` = whole vault): the
+/// predicate [`VaultFs::list_files`] and the watcher's folder expansion share.
+pub(crate) fn listed_under(dir: &str, path: &str) -> bool {
+    (dir.is_empty()
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/')))
+        && !is_ignored(path)
 }
 
 #[cfg(test)]

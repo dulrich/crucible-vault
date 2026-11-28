@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::discovery::{Declined, Discovery, Ownership, discover};
+use crate::discovery::{Declined, DiscoveredFile, Discovery, Ownership, discover};
 use crate::error::{Error, Result, io};
 use crate::extract::{self, Extracted, is_parsed_path, is_skipped_path};
 use crate::generation::{self as gen_files, generation_path, with_suffix};
@@ -301,18 +301,19 @@ fn drop_vanished(tx: &Connection, resolver: &mut Resolver, id: i64, path: &str) 
 
 /// Builds a complete index of `vault_root` at `building` in one transaction, then switches it to
 /// WAL and closes it.
-/// The walk is [`discover`]'s (`disc`); a file that vanished before it is read leaves no row.
-fn build(building: &Path, generation: u64, disc: &Discovery) -> Result<()> {
+/// The walk is a discovery's `files` (excluded ones skipped); a file that vanished before it is
+/// read leaves no row.
+fn build(building: &Path, generation: u64, files: &[DiscoveredFile]) -> Result<()> {
     let mut conn = Connection::open(building)?;
     schema::configure_build(&conn)?;
     schema::create(&conn, generation)?;
-    let entries = &disc.files;
+    let entries: Vec<&DiscoveredFile> = files.iter().filter(|f| !f.excluded).collect();
 
     let tx = conn.transaction()?;
     let mut resolver = Resolver::default();
     let mut ids = Vec::with_capacity(entries.len());
     // Pass 1: every file is a link target before any link resolves.
-    for f in entries {
+    for f in &entries {
         let (mtime, ctime) = file_times(&f.meta);
         let size = i64::try_from(f.meta.len()).unwrap_or(i64::MAX);
         let id = insert_file(&tx, &f.path, size, mtime, ctime, &loc_of(&f.canonical))?;
@@ -354,7 +355,7 @@ fn remove_if_exists(p: &Path) -> Result<()> {
 
 /// Builds the next generation beside `base` and renames it into place; returns its number.
 /// On failure the `.building` files are removed and the current generation stays live.
-fn build_generation(base: &Path, disc: &Discovery) -> Result<u64> {
+fn build_generation(base: &Path, disc: &[DiscoveredFile]) -> Result<u64> {
     let generation = gen_files::next(&gen_files::scan(base)?);
     let fin = generation_path(base, generation);
     let building = with_suffix(&fin, ".building");
@@ -435,11 +436,23 @@ impl Index {
     /// Builds the next generation of `vault_root` beside `base` and opens it. The previous valid
     /// generation (if any) is kept one more round for readers still on it; older ones retire.
     pub fn create(vault_root: &Path, base: &Path) -> Result<Self> {
+        let mut disc = discover(vault_root)?;
+        let files = std::mem::take(&mut disc.files);
+        Self::create_with(vault_root, base, &files, disc)
+    }
+
+    /// [`Index::create`] over an already-walked discovery: `files` (excluded ones skipped) and
+    /// the rules and ownership of `disc` (whose own `files` are ignored).
+    pub fn create_with(
+        vault_root: &Path,
+        base: &Path,
+        files: &[DiscoveredFile],
+        disc: Discovery,
+    ) -> Result<Self> {
         let entries = gen_files::scan(base)?;
         let prev = gen_files::current_in(base, &entries);
         gen_files::sweep(base, &prev.into_iter().collect::<Vec<_>>())?;
-        let disc = discover(vault_root)?;
-        let generation = build_generation(base, &disc)?;
+        let generation = build_generation(base, files)?;
         let index = Self::open_generation(base, generation, Some((vault_root, disc)))?;
         let keep: Vec<u64> = std::iter::once(generation).chain(prev).collect();
         gen_files::sweep(base, &keep)?;
@@ -451,8 +464,19 @@ impl Index {
     /// except `g` and the outgoing one. A failed build leaves the current generation live.
     /// Returns `g`.
     pub fn rebuild(&mut self, vault_root: &Path) -> Result<u64> {
-        let disc = discover(vault_root)?;
-        let generation = build_generation(&self.base, &disc)?;
+        let mut disc = discover(vault_root)?;
+        let files = std::mem::take(&mut disc.files);
+        self.rebuild_with(vault_root, &files, disc)
+    }
+
+    /// [`Index::rebuild`] over an already-walked discovery (see [`Index::create_with`]).
+    pub fn rebuild_with(
+        &mut self,
+        vault_root: &Path,
+        files: &[DiscoveredFile],
+        disc: Discovery,
+    ) -> Result<u64> {
+        let generation = build_generation(&self.base, files)?;
         let fresh = Self::open_generation(&self.base, generation, Some((vault_root, disc)))?;
         let old = std::mem::replace(self, fresh);
         let outgoing = old.generation;
@@ -507,16 +531,22 @@ impl Index {
     /// is no longer an indexable file. Unchanged files are only stat'ed, never read. Uses the
     /// rules from [`Index::load_ignore`]; call it after that. Emits nothing — callers decide.
     pub fn reconcile(&mut self, vault_root: &Path) -> Result<ReconcileCounts> {
-        let disc = discover(vault_root)?;
-        self.reconcile_with(vault_root, disc)
+        let mut disc = discover(vault_root)?;
+        let files = std::mem::take(&mut disc.files);
+        self.reconcile_with(vault_root, &files, disc)
     }
 
-    /// [`Index::reconcile`] over an already-walked `disc`. A row is fresh only when its
-    /// `(size, mtime, loc)` all match, so a folder-link retarget onto an equal-stat file reindexes
-    /// (schema v3). A file that vanished before it is read is treated as gone (E2).
-    fn reconcile_with(&mut self, vault_root: &Path, disc: Discovery) -> Result<ReconcileCounts> {
-        let mut disc = disc;
-        let entries = std::mem::take(&mut disc.files);
+    /// [`Index::reconcile`] over an already-walked discovery (see [`Index::create_with`]). A row
+    /// is fresh only when its `(size, mtime, loc)` all match, so a folder-link retarget onto an
+    /// equal-stat file reindexes (schema v3). A file that vanished before it is read is treated
+    /// as gone (E2).
+    pub fn reconcile_with(
+        &mut self,
+        vault_root: &Path,
+        files: &[DiscoveredFile],
+        disc: Discovery,
+    ) -> Result<ReconcileCounts> {
+        let entries: Vec<&DiscoveredFile> = files.iter().filter(|f| !f.excluded).collect();
         self.set_discovery(vault_root, disc);
         let mut rows: std::collections::HashMap<String, (i64, i64, String)> =
             Query::new(&self.conn)
@@ -774,7 +804,7 @@ mod tests {
         let disc = discover(&vault).unwrap();
         assert!(disc.files.iter().any(|f| f.path == "l/gone.md"));
         std::fs::remove_file(d.path().join("ext/gone.md")).unwrap();
-        let g = build_generation(&base, &disc).unwrap();
+        let g = build_generation(&base, &disc.files).unwrap();
         let mut idx = Index::open_generation(&base, g, Some((&vault, disc))).unwrap();
         assert!(idx.query().file("l/gone.md").unwrap().is_none());
         assert_eq!(idx.resolver().resolve("a.md", 0, "gone"), None);
@@ -785,9 +815,10 @@ mod tests {
         idx.reconcile(&vault).unwrap();
         assert!(idx.query().file("l/gone.md").unwrap().is_some());
         std::fs::write(d.path().join("ext/gone.md"), "# changed again, longer\n").unwrap();
-        let disc = discover(&vault).unwrap();
+        let mut disc = discover(&vault).unwrap();
+        let files = std::mem::take(&mut disc.files);
         std::fs::remove_file(d.path().join("ext/gone.md")).unwrap();
-        let c = idx.reconcile_with(&vault, disc).unwrap();
+        let c = idx.reconcile_with(&vault, &files, disc).unwrap();
         assert_eq!(c.removed, 1);
         assert!(idx.query().file("l/gone.md").unwrap().is_none());
         assert_eq!(idx.resolver().resolve("a.md", 0, "gone"), None);

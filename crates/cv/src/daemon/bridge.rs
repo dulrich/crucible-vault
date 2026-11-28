@@ -35,19 +35,17 @@ fn forward(
     // the index never holds.
     let ignore_changed = cv_index::is_gitignore_path(&ev.path)
         || matches!(&ev.kind, EventKind::Renamed { from } if cv_index::is_gitignore_path(from));
+    let origin = ev.origin;
     // A listener gone at shutdown is not an error.
     let _ = read_sync.send((ev.path.clone(), ev.kind.clone()));
     for n in cv_protocol::file_changed(ev.into()) {
         let _ = events.send(n);
     }
     if ignore_changed && let Some(w) = weak.upgrade().and_then(|s| s.writer()) {
-        // Ownership and the watch set refresh through the watcher's one resync seam, the same
-        // as a folder-link change (plan folder-links-follow WP-2b, cycle-1 M2).
-        match w.call(|vw| {
-            let r = vw.rebuild();
-            vw.request_watch_resync(false);
-            r
-        }) {
+        // One discovery serves the rebuild and the watch refresh (the watcher's one resync seam,
+        // plan folder-links-follow WP-2b, cycle-1 M2): for an external edit the watcher's resync
+        // already rebuilt from it; the generation is published either way (audit M9).
+        match w.call(move |vw| vw.ignore_rebuild(origin)) {
             Ok(Ok(n)) => {
                 let _ = events.send(Notification::IndexGeneration { n });
             }
