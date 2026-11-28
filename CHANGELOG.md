@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.7.1 — 2026-11-28
+
+### Fixed
+
+- The 1.7.0 upgrade note told you to add `tier` to `sources.toml` before running `./install.sh`. A daemon older than 1.7.0 rejects the `tier` key and fails to load `sources.toml` on its next reload, so the key must not be written while the old daemon runs. The note and `docs/mail-intake.md` now say to set it while the daemon is stopped during the upgrade. No code change.
+
 ## 1.7.0 — 2026-11-28
 
 ### Added
@@ -16,7 +22,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- **Set `tier` before deploying.** With the `free` default, every open `paid` or `founding` item of a publication without a `tier` closes as not purchased at capture and at the next reconcile, and a later raise reopens nothing: set `tier = "paid"` on subscribed publications before running `./install.sh`. Per-note undo is `cv intake retry` (the skips clear; the tracker rows stay ticked). Legacy `[[blog]]` / `[[newsletter]]` tables behave as `free`.
+- **Set `tier` during the upgrade, not before it.** With the `free` default, every open `paid` or `founding` item of a publication without a `tier` closes as not purchased at capture and at the next reconcile, and a later raise reopens nothing. A daemon older than 1.7.0 rejects the `tier` key, so set `tier = "paid"` on subscribed publications while the daemon is stopped: from a migration in `CV_MIGRATIONS_DIR`, or by hand between stopping the old daemon and starting the new one (corrected in 1.7.1). Per-note undo is `cv intake retry` (the skips clear; the tracker rows stay ticked). Legacy `[[blog]]` / `[[newsletter]]` tables behave as `free`.
 - No automatic path starts `clip-enrich` or `intake-enrich` any more; at start, before any claim, the daemon cancels their queued or interrupted automatic jobs (direct commands and the `intake-enrich-backfill` chain are kept). Both actions stay for the manual backfill (D40).
 - The stage model is the authority jobs follow (amends D39): outcome rows gain `unfinished`; `exhausted` is its own state at the attempt cap and `stuck` means blocked by a failed or exhausted hard prerequisite; a failed or unfinished row with a stale fingerprint reads pending; Index's prerequisites are soft; AutoFile's evidence is `auto_file`'s own eligibility and Finalize's is the finalize step's decision being empty. `cv intake pending` reports exhausted and defaults its window to `window_days`. `state.db` `stage_outcomes.outcome` gains the value `unfinished`; no schema version change (D40).
 - Localize as a stage defers as an outage only when every remote download of the run failed to connect (and the job is under five claims); a host that answers for some images, or stays dead, ends the stage unfinished and then exhausted instead of cycling the breaker. A throttled host still defers (D40).
