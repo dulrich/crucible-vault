@@ -26,7 +26,10 @@ pub use removals::{
     NextFoldNoteParams, NextFoldNoteResult, RemovalKind, RemovalOp, RemovalOrigin, RemovalRefusal,
     RemovalVerdict, RemovalsApplied, ResolveRemovalsParams, ResolveRemovalsResult,
 };
-pub use stages::{NoteStage, NoteStageStates, StageStateWire};
+pub use stages::{
+    IntakeStatus, NoteStage, NoteStageStates, NoteStagesParams, NoteStagesResult, StageActivity,
+    StageNow, StageStateWire,
+};
 
 /// Protocol version exchanged in `hello`; a mismatch is refused, never degraded.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -196,6 +199,10 @@ pub enum Request {
     /// (plan intake-stage-jobs WP-5) → [`IntakeRetryResult`]. The only way an exhausted stage is
     /// retried. A path that is not a live intake note is `NOT_FOUND` and clears nothing.
     IntakeRetry(IntakeRetryParams),
+    /// The stage states of the intake note at `path` plus what each unsettled stage is doing
+    /// (plan intake-stage-jobs WP-7) → [`NoteStagesResult`]. Read-only. A path that is not a live
+    /// intake note is `NOT_FOUND`; an old daemon answers `METHOD_NOT_FOUND`.
+    NoteStages(NoteStagesParams),
     /// The id of the file now at `path` (plan note-identity D2), minted if it has none →
     /// [`BindNoteResult`]. Answered on the daemon's writer thread. A path with no file is
     /// `NOT_FOUND` (never a mint). An old daemon answers `METHOD_NOT_FOUND`.
@@ -646,6 +653,16 @@ pub struct IntakeItem {
     pub score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_body: Option<bool>,
+    /// The captured note's vault path (additive, plan intake-stage-jobs WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_path: Option<String>,
+    /// The row's task status (`x` done, `-` cancelled; absent = open; additive, WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// A linked note's stage summary: settled stages over required ones and the first open
+    /// stage with its state, e.g. `4/7 enrich=failed` (additive, WP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -703,6 +720,9 @@ pub struct StatusResult {
     /// the status result stays small inside client message enums (serde-transparent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Box<MemoryStatus>>,
+    /// The intake line (additive, plan intake-stage-jobs WP-7); absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<IntakeStatus>,
 }
 
 /// One process's memory snapshot (plan memory-instrumentation-and-reduction WP-M1). The wire

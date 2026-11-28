@@ -237,6 +237,9 @@ fn render(s: &StatusResult, daemon: &str) -> String {
             }
         }
     }
+    if let Some(line) = crate::intake_status::render_line(s.intake.as_ref()) {
+        out.push_str(&line);
+    }
     if let Some(m) = &s.memory {
         render_memory(&mut out, m);
     }
@@ -319,6 +322,7 @@ pub fn status_command(config: &Config) -> Result<String> {
         tracker_items: None,
         link_records: None,
         memory: None,
+        intake: None,
     };
     if let Ok(r) = reader {
         for c in r.counts()? {
@@ -419,6 +423,7 @@ mod tests {
             tracker_items: None,
             link_records: None,
             memory: None,
+            intake: None,
         };
         assert!(
             render(&s, "running")

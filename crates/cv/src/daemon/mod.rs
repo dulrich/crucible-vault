@@ -167,6 +167,8 @@ pub struct Shared {
     runner: OnceLock<Runner>,
     lookups: Lookups,
     memory: memory::Memory,
+    /// The `status` intake line's cached unfinished notes (plan intake-stage-jobs WP-7).
+    intake_cache: Mutex<Option<(std::time::Instant, Vec<crate::intake_status::OpenNote>)>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -241,6 +243,7 @@ impl Daemon {
                 runner: OnceLock::new(),
                 lookups,
                 memory: memory::Memory::new(),
+                intake_cache: Mutex::new(None),
             }),
             writer_join,
             vault_events,
@@ -507,6 +510,7 @@ impl Shared {
                 reply::<m::ReconcileIntake>(self.reconcile_intake(p).await)
             }
             Request::IntakeRetry(p) => reply::<m::IntakeRetry>(self.intake_retry(p).await),
+            Request::NoteStages(p) => reply::<m::NoteStages>(self.note_stages(&p)),
             Request::Uri(p) => reply::<m::Uri>(self.intake(&p.url).await),
             Request::Status => reply::<m::Status>(match self.status() {
                 Ok(mut s) => {

@@ -87,6 +87,7 @@ methods! {
     MemoryReport = "memory_report" (crate::MemoryReport) -> ();
     ReconcileIntake = "reconcile_intake" (ReconcileIntakeParams) -> ReconcileIntakeResult;
     IntakeRetry = "intake_retry" (IntakeRetryParams) -> IntakeRetryResult;
+    NoteStages = "note_stages" (NoteStagesParams) -> NoteStagesResult;
     BindNote = "bind_note" (BindNoteParams) -> BindNoteResult;
     LocateNote = "locate_note" (LocateNoteParams) -> NoteLocation;
     ImageDescription = "image_description" (ImageDescriptionParams) -> ImageDescriptionResult;

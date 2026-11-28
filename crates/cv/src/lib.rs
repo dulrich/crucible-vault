@@ -7,6 +7,7 @@ pub mod client;
 pub mod config;
 pub mod daemon;
 pub mod intake_pending;
+pub mod intake_status;
 pub mod jobs;
 pub mod learned_hosts;
 pub mod lookup;

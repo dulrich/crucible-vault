@@ -254,3 +254,84 @@ fn cancel_right_after_claim_is_durable_and_ends_cancelled() {
         Err(StateError::WrongStatus { .. })
     ));
 }
+
+/// Plan intake-stage-jobs WP-7: `job_activity` is the claim's own read-only verdict. A tagged
+/// job blocked only on a busy key waits on the key; a tagged job whose half-open breaker has a
+/// free probe is claimable; a job behind an open breaker, and a service-deferred job whose timer
+/// has not elapsed, wait for the service. Nothing is stored (the probe stays free).
+#[test]
+fn job_activity_names_service_waits_by_the_claim_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("state.db");
+    let mut s = StateDb::open(&p, 1, QueueConfig::default()).unwrap();
+    // "half" opens at 0 (half-open once its window elapses), "open" one window later.
+    for (svc, at) in [("half", 0), ("open", OPEN_WINDOW_MS)] {
+        for _ in 0..3 {
+            s.report_service_failure(svc, ServiceFailureKind::Timeout, "t", None, at)
+                .unwrap();
+        }
+    }
+    let holder = id_of(s.enqueue(job("action:a", None, &["k1"]), 1).unwrap());
+    assert_eq!(s.claim(2).unwrap().unwrap().id, holder);
+    let tagged = |t: &str, keys: &[&str], svc: &str| {
+        let mut j = job(t, None, keys);
+        j.service = Some(svc.into());
+        j
+    };
+    s.enqueue(tagged("action:keyed", &["k1"], "fine"), 3)
+        .unwrap();
+    s.enqueue(tagged("action:gated", &[], "open"), 4).unwrap();
+    s.enqueue(tagged("action:probe", &[], "half"), 5).unwrap();
+    let deferred = id_of(s.enqueue(job("action:deferred", None, &[]), 6).unwrap());
+    // The deferred job is claimed alone and settled as service-deferred.
+    let got = s
+        .claim_filtered(7, Some(&["action:deferred".to_owned()].into()))
+        .unwrap();
+    assert_eq!(got.unwrap().id, deferred);
+    s.settle(
+        &deferred,
+        &JobResult::Deferred {
+            retry_after_ms: 10 * OPEN_WINDOW_MS,
+            service_unhealthy: Some("llm".into()),
+        },
+        8,
+    )
+    .unwrap();
+    drop(s);
+    let now = OPEN_WINDOW_MS + 1;
+    let r = StateReader::open(&p).unwrap();
+    let got: Vec<(String, Activity)> = r
+        .job_activity(now)
+        .unwrap()
+        .into_iter()
+        .map(|j| (j.job_type, j.activity))
+        .collect();
+    let of = |t: &str| got.iter().find(|(jt, _)| jt == t).unwrap().1.clone();
+    assert_eq!(of("action:a"), Activity::Running);
+    assert_eq!(
+        of("action:keyed"),
+        Activity::WaitKey {
+            blocker: "action:a".into()
+        }
+    );
+    assert_eq!(of("action:probe"), Activity::Claimable);
+    assert_eq!(
+        of("action:gated"),
+        Activity::WaitService {
+            service: "open".into()
+        }
+    );
+    assert_eq!(
+        of("action:deferred"),
+        Activity::WaitService {
+            service: "llm".into()
+        }
+    );
+    let half = r
+        .service_health()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.service == "half")
+        .unwrap();
+    assert!(!half.probe_in_flight(), "peek never takes the probe");
+}

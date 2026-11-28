@@ -205,15 +205,27 @@ pub(super) fn render_intake(r: &IntakeListResult) -> String {
             .score
             .map(|s| format!("  score {s:.2}"))
             .unwrap_or_default();
+        // Plan intake-stage-jobs WP-7 (additive; an older daemon sends none of these).
+        let mut extra = String::new();
+        if let Some(s) = &i.status {
+            extra.push_str(&format!("  status {s}"));
+        }
+        if let Some(p) = &i.note_path {
+            extra.push_str(&format!("  note {p}"));
+        }
+        if let Some(s) = &i.stages {
+            extra.push_str(&format!("  stages {s}"));
+        }
         out.push_str(&format!(
-            "{}  {:<7}  {}  {}  {}  {}{}\n",
+            "{}  {:<7}  {}  {}  {}  {}{}{}\n",
             i.day,
             i.outcome,
             i.source_kind,
             i.item_id,
             truncate(&i.title, 60),
             i.url,
-            score
+            score,
+            extra
         ));
     }
     out

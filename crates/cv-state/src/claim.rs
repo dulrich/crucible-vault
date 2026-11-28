@@ -6,15 +6,15 @@ use crate::error::Result;
 use crate::health::ServiceHealth;
 use crate::telemetry::WaitCause;
 use cv_protocol::BreakerState;
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use std::collections::HashMap;
 
 /// Every resource key held by a running job, mapped to that job's action (`job_type`). Fails
 /// on an unreadable running row's keys (I3 fail-closed).
-pub(crate) fn running_keys(tx: &Transaction<'_>) -> Result<HashMap<String, String>> {
+pub(crate) fn running_keys(conn: &Connection) -> Result<HashMap<String, String>> {
     let mut busy = HashMap::new();
     let mut stmt =
-        tx.prepare("SELECT resource_keys, job_type FROM jobs WHERE status = 'running'")?;
+        conn.prepare("SELECT resource_keys, job_type FROM jobs WHERE status = 'running'")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (raw, job_type) = row?;
@@ -116,6 +116,96 @@ pub(crate) fn classify(
             }
         }
     }
+}
+
+/// What one queued or running job is doing now, by the claim's own rule (plan
+/// `intake-stage-jobs` WP-7; read-only: [`ProbeMode::Peek`], nothing stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activity {
+    /// Running.
+    Running,
+    /// Queued and claimable now (a free half-open probe included).
+    Claimable,
+    /// Queued behind a busy resource key held by a running `blocker` action.
+    WaitKey { blocker: String },
+    /// Queued behind `service`: its breaker gates the claim, or the job is deferred with a
+    /// service tag and its timer has not elapsed.
+    WaitService { service: String },
+    /// Queued with an untagged deferral whose timer has not elapsed.
+    Deferred,
+}
+
+/// One pending job's [`Activity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobActivity {
+    /// The job type (`action:<id>`).
+    pub job_type: String,
+    /// Its resource keys (an unparseable row has none).
+    pub resource_keys: Vec<String>,
+    /// What it is doing.
+    pub activity: Activity,
+}
+
+/// Every queued or running job's [`Activity`] at `now_ms`.
+pub(crate) fn activity(conn: &Connection, now_ms: i64) -> Result<Vec<JobActivity>> {
+    let busy = running_keys(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT status, resource_keys, service, job_type, defer_until_ms FROM jobs WHERE status IN ('queued', 'running') ORDER BY lane ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (status, raw, service, job_type, defer) in rows {
+        let keys: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        let activity = if status == "running" {
+            Activity::Running
+        } else if defer.is_some_and(|d| d > now_ms) {
+            match service {
+                Some(service) => Activity::WaitService { service },
+                None => Activity::Deferred,
+            }
+        } else {
+            let mut h = match &service {
+                Some(svc) => crate::health::load(conn, svc)?,
+                None => None,
+            };
+            // The claim ticks every breaker first (an elapsed open window reads half-open); the
+            // same tick here, in memory only.
+            if let Some(h) = h.as_mut() {
+                h.tick(now_ms);
+            }
+            match classify(
+                &keys,
+                service.as_deref(),
+                &busy,
+                h.as_mut(),
+                ProbeMode::Peek,
+                now_ms,
+            ) {
+                Eligibility::Claimable { .. } => Activity::Claimable,
+                Eligibility::Wait {
+                    cause: WaitCause::Key,
+                    blocker,
+                } => Activity::WaitKey { blocker },
+                Eligibility::Wait { blocker, .. } => Activity::WaitService { service: blocker },
+            }
+        };
+        out.push(JobActivity {
+            job_type,
+            resource_keys: keys,
+            activity,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

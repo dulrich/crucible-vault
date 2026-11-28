@@ -228,6 +228,9 @@ pub fn intake_item(t: TrackerItem) -> IntakeItem {
         outcome: t.outcome,
         score: t.score,
         full_body: t.full_body,
+        note_path: t.note_path,
+        status: None,
+        stages: None,
     }
 }
 

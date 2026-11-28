@@ -321,6 +321,7 @@ fn lookup_wire_shapes() {
         services: vec![],
         tracker_items: None,
         link_records: None,
+        intake: None,
         memory: Some(Box::new(MemoryStatus {
             daemon: report.clone(),
             editor: Some(ReportedMemory {
@@ -422,6 +423,7 @@ fn results_round_trip() {
         tracker_items: Some(4),
         link_records: Some(9),
         memory: None,
+        intake: None,
     });
     // An older daemon's status (no WP-11 fields) still parses.
     let old: StatusResult = serde_json::from_value(json!({
@@ -458,6 +460,9 @@ fn results_round_trip() {
             outcome: TrackerOutcome::Line,
             score: Some(0.5),
             full_body: Some(true),
+            note_path: Some("Blog/i.md".into()),
+            status: Some("x".into()),
+            stages: Some("5/5 done".into()),
         }],
     });
     round_trip(&ViewsListResult { view_ids: vec![] });
@@ -752,6 +757,12 @@ fn method_markers_match_the_wire() {
     );
     check::<m::IntakeRetry>(
         IntakeRetryParams {
+            path: "Blog/p.md".into(),
+        },
+        s,
+    );
+    check::<m::NoteStages>(
+        NoteStagesParams {
             path: "Blog/p.md".into(),
         },
         s,
@@ -1281,4 +1292,92 @@ fn intake_retry_round_trips() {
     let old: IntakeRetryResult =
         serde_json::from_value(json!({"cleared": 0, "job_id": "j", "status": "pending"})).unwrap();
     assert_eq!(old.admitted, 0);
+}
+
+/// Plan intake-stage-jobs WP-7: `exhausted` on the wire, the `note_stages` request and result,
+/// and the additive status / intake-list fields (an old-shape result still decodes).
+#[test]
+fn note_stages_and_additive_status_fields_round_trip() {
+    assert_eq!(
+        round_trip(&NoteStage {
+            stage: "enrich".into(),
+            state: StageStateWire::Exhausted { attempts: 3 },
+        }),
+        json!({"stage": "enrich", "state": "exhausted", "attempts": 3})
+    );
+    let v = round_trip(&RpcRequest::new(
+        RpcId::Num(4),
+        Request::NoteStages(NoteStagesParams {
+            path: "Blog/p.md".into(),
+        }),
+    ));
+    assert_eq!(v["method"], "note_stages");
+    assert_eq!(v["params"], json!({"path": "Blog/p.md"}));
+    let r = NoteStagesResult {
+        states: NoteStageStates {
+            id: Some(NoteId(9)),
+            kind: "blog".into(),
+            stages: vec![
+                NoteStage {
+                    stage: "enrich".into(),
+                    state: StageStateWire::Pending,
+                },
+                NoteStage {
+                    stage: "images".into(),
+                    state: StageStateWire::Failed { attempts: 1 },
+                },
+                NoteStage {
+                    stage: "index".into(),
+                    state: StageStateWire::Pending,
+                },
+            ],
+        },
+        activity: vec![
+            StageActivity {
+                stage: "enrich".into(),
+                now: StageNow::WaitingService {
+                    service: "llm".into(),
+                },
+            },
+            StageActivity {
+                stage: "images".into(),
+                now: StageNow::WaitingKey {
+                    blocker: "action:stage-enrich".into(),
+                },
+            },
+            StageActivity {
+                stage: "index".into(),
+                now: StageNow::Idle,
+            },
+        ],
+    };
+    assert_eq!(
+        round_trip(&r)["activity"],
+        json!([
+            {"stage": "enrich", "now": "waiting_service", "service": "llm"},
+            {"stage": "images", "now": "waiting_key", "blocker": "action:stage-enrich"},
+            {"stage": "index", "now": "idle"},
+        ])
+    );
+    let old: StatusResult = serde_json::from_value(json!({"generation": 3})).unwrap();
+    assert_eq!(old.intake, None);
+    let mut s = old.clone();
+    s.intake = Some(IntakeStatus {
+        window_days: 14,
+        pending: 1,
+        ..IntakeStatus::default()
+    });
+    assert_eq!(
+        round_trip(&s)["intake"],
+        json!({"window_days": 14, "pending": 1, "failed": 0, "exhausted": 0, "age_secs": 0})
+    );
+    let item: IntakeItem = serde_json::from_value(json!({
+        "source_kind": "blog", "source_key": "k", "item_id": "i", "title": "t", "url": "u",
+        "first_seen_ms": 1, "day": "2026-11-28", "outcome": "note"
+    }))
+    .unwrap();
+    assert_eq!(
+        (item.note_path, item.status, item.stages),
+        (None, None, None)
+    );
 }

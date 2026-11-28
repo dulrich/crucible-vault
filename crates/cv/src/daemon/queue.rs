@@ -92,10 +92,37 @@ impl Shared {
     ) -> Result<IntakeListResult, RpcError> {
         let q =
             crate::jobs::intake_query(p).map_err(|m| rpc_err(error_codes::INVALID_PARAMS, m))?;
-        let items = self.reader()?.tracker_items(&q).map_err(rpc_from_state)?;
-        Ok(IntakeListResult {
-            items: items.into_iter().map(crate::jobs::intake_item).collect(),
-        })
+        let reader = self.reader()?;
+        let rows = reader.tracker_items(&q).map_err(rpc_from_state)?;
+        let mut items: Vec<cv_protocol::IntakeItem> = Vec::with_capacity(rows.len());
+        for t in rows {
+            let status = reader
+                .tracker_item_status(&t.source_kind, &t.source_key, &t.item_id)
+                .map_err(rpc_from_state)?
+                .flatten()
+                .map(String::from);
+            let mut item = crate::jobs::intake_item(t);
+            item.status = status;
+            items.push(item);
+        }
+        // Plan intake-stage-jobs WP-7: a linked note's stage summary (no runner → none).
+        if self.runner().is_some() && items.iter().any(|i| i.note_path.is_some()) {
+            let summaries = self.with_fact_env(|env, _| {
+                let cap = crate::note_facts::attempt_cap(env.config);
+                items
+                    .iter()
+                    .map(|i| match &i.note_path {
+                        Some(path) => Ok(crate::note_facts::note_view(env, path)?
+                            .map(|v| crate::intake_status::summary(&v.states(cap)))),
+                        None => Ok(None),
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()
+            })?;
+            for (item, s) in items.iter_mut().zip(summaries) {
+                item.stages = s;
+            }
+        }
+        Ok(IntakeListResult { items })
     }
 
     /// `tracker_item_set_status`.
@@ -142,7 +169,81 @@ impl Shared {
             tracker_items,
             link_records,
             memory: None,
+            intake: self.intake_status(),
         })
+    }
+}
+
+/// How long the `status` intake line reuses its unfinished-note pass (plan intake-stage-jobs
+/// WP-7): a full pass over the window costs about a second on 1,000 notes, `status` is called
+/// often; the queue verdicts are re-read on every call.
+pub(super) const INTAKE_STATUS_TTL: Duration = Duration::from_secs(60);
+
+impl Shared {
+    /// Reads `f` over the facts environment (the index, a read-only `state.db`, `search.db`).
+    fn with_fact_env<T>(
+        &self,
+        f: impl FnOnce(&crate::note_facts::FactEnv<'_>, &StateReader) -> anyhow::Result<T>,
+    ) -> Result<T, RpcError> {
+        let config = self.runner_or_err()?.config();
+        let reader = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
+        let state = self.reader()?;
+        let indexed = cv_search::IndexedHashes::open_read_only(&self.config.search_db).ok();
+        let env = crate::note_facts::FactEnv {
+            vault: &self.vault_root,
+            config: &config,
+            reader: &reader,
+            state: Some(&state),
+            indexed: indexed.as_ref(),
+        };
+        f(&env, &state).map_err(internal)
+    }
+
+    /// `note_stages`: the stage states of the intake note at `p.path` and what each unsettled
+    /// stage's job is doing; a path that is not a live intake note is `NOT_FOUND`.
+    pub(super) fn note_stages(
+        &self,
+        p: &cv_protocol::NoteStagesParams,
+    ) -> Result<cv_protocol::NoteStagesResult, RpcError> {
+        let found = self.with_fact_env(|env, state| {
+            let jobs = state.job_activity(now_ms())?;
+            crate::intake_status::note_stages(env, &p.path, &jobs)
+        })?;
+        found.ok_or_else(|| {
+            rpc_err(
+                error_codes::NOT_FOUND,
+                format!("not an intake note: {}", p.path),
+            )
+        })
+    }
+
+    /// The `status` intake aggregates: the unfinished notes of the window (cached for
+    /// [`INTAKE_STATUS_TTL`]) judged against the queue's current verdicts. `None` without a
+    /// runner (no config) or when the read fails (the rest of `status` still answers).
+    pub(super) fn intake_status(&self) -> Option<cv_protocol::IntakeStatus> {
+        let days = self
+            .runner()?
+            .config()
+            .pipelines()
+            .intake_converge
+            .window_days;
+        let mut cache = lock(&self.intake_cache);
+        let fresh = cache
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < INTAKE_STATUS_TTL);
+        if !fresh {
+            let since = crate::note_facts::window_start(now_ms(), days);
+            let notes = self
+                .with_fact_env(|env, _| crate::intake_status::open_notes(env, since))
+                .map_err(|e| tracing::warn!(error = %e.message, "intake status pass failed"))
+                .ok()?;
+            *cache = Some((std::time::Instant::now(), notes));
+        }
+        let (at, notes) = cache.as_ref()?;
+        let jobs = self.reader().ok()?.job_activity(now_ms()).ok()?;
+        let mut s = crate::intake_status::aggregate(notes, &jobs, days);
+        s.age_secs = at.elapsed().as_secs();
+        Some(s)
     }
 }
 

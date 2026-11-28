@@ -53,6 +53,10 @@ pub(super) struct Script {
     /// cleared and admitted nothing) and every retried path.
     retry_reply: Option<IntakeRetryResult>,
     retry_calls: Vec<String>,
+    /// Plan intake-stage-jobs WP-7: the scripted `note_stages` answer per path (an unscripted
+    /// path answers `NOT_FOUND`, not an intake note) and every asked path.
+    stages_replies: BTreeMap<String, cv_protocol::NoteStagesResult>,
+    stages_calls: Vec<String>,
 }
 
 impl Script {
@@ -81,6 +85,8 @@ impl Script {
             next_fold_calls: Vec::new(),
             retry_reply: None,
             retry_calls: Vec::new(),
+            stages_replies: BTreeMap::new(),
+            stages_calls: Vec::new(),
         }
     }
 
@@ -164,6 +170,18 @@ impl Script {
                 message: None,
                 admitted: 0,
             })
+    }
+
+    /// Records one `note_stages`, then answers the scripted result or `NOT_FOUND`.
+    pub(super) fn run_stages(&mut self, path: &str) -> Result<cv_protocol::NoteStagesResult> {
+        self.stages_calls.push(path.to_owned());
+        self.stages_replies.get(path).cloned().ok_or_else(|| {
+            DaemonError::Rpc(cv_protocol::RpcError {
+                code: cv_protocol::error_codes::NOT_FOUND,
+                message: format!("not an intake note: {path}"),
+                data: None,
+            })
+        })
     }
 
     pub(super) fn record_bool(&mut self, p: &cv_protocol::NoteSetBoolParams) {
@@ -328,5 +346,24 @@ impl FakeDaemon {
     /// Every `intake_retry` path so far, in order.
     pub fn retry_calls(&self) -> Result<Vec<String>> {
         Ok(self.lock()?.script.retry_calls.clone())
+    }
+
+    /// Scripts the `note_stages` answer for `path` (`None` removes it: `NOT_FOUND`).
+    pub fn set_stages_reply(
+        &self,
+        path: &str,
+        r: Option<cv_protocol::NoteStagesResult>,
+    ) -> Result<()> {
+        let mut g = self.lock()?;
+        match r {
+            Some(r) => g.script.stages_replies.insert(path.to_owned(), r),
+            None => g.script.stages_replies.remove(path),
+        };
+        Ok(())
+    }
+
+    /// Every `note_stages` path so far, in order.
+    pub fn stages_calls(&self) -> Result<Vec<String>> {
+        Ok(self.lock()?.script.stages_calls.clone())
     }
 }

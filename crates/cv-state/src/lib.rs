@@ -27,6 +27,7 @@ mod trash;
 #[cfg(test)]
 mod tests;
 
+pub use claim::{Activity, JobActivity};
 pub use dup_labels::DupLabel;
 pub use error::{Result, StateError};
 pub use health::{ServiceFailureKind, ServiceHealth};

@@ -1339,3 +1339,49 @@ async fn intake_retry_refuses_non_intake_notes_and_admits_through_clip_auto_file
     drop(c);
     d.shutdown().await.unwrap();
 }
+
+/// Plan intake-stage-jobs WP-7: `note_stages` through a real daemon. A path that is not a live
+/// intake note is `NOT_FOUND`; an intake note answers its kind's stages in order, every unsettled
+/// one with nothing queued (no stage action is configured); `status` carries the intake line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn note_stages_refuses_non_intake_notes_and_reports_stages() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.vault().join("Blog")).unwrap();
+    std::fs::write(
+        env.vault().join("Blog/p.md"),
+        "---\npost-id: https://b.example/1\n---\nA post.\n",
+    )
+    .unwrap();
+    std::fs::write(env.vault().join("a.md"), "plain\n").unwrap();
+    let d = start(&env).await;
+    let c = client(&env);
+    let ask = |c: &Client, path: &str| {
+        c.request(Request::NoteStages(cv_protocol::NoteStagesParams {
+            path: path.into(),
+        }))
+    };
+    poll(|| ask(&c, "Blog/p.md").is_ok());
+    for p in ["a.md", "Blog/missing.md"] {
+        assert_eq!(rpc_code(ask(&c, p)), error_codes::NOT_FOUND, "{p}");
+    }
+    let r: cv_protocol::NoteStagesResult =
+        serde_json::from_value(ask(&c, "Blog/p.md").unwrap()).unwrap();
+    assert_eq!(r.states.kind, "blog");
+    let names: Vec<&str> = r.states.stages.iter().map(|s| s.stage.as_str()).collect();
+    assert_eq!(
+        names,
+        ["localize", "image_describe", "enrich", "finalize", "index"]
+    );
+    assert!(!r.activity.is_empty());
+    assert!(
+        r.activity
+            .iter()
+            .all(|a| a.now == cv_protocol::StageNow::Idle),
+        "{r:?}"
+    );
+    let s: cv_protocol::StatusResult =
+        serde_json::from_value(c.request(Request::Status).unwrap()).unwrap();
+    assert!(s.intake.is_some(), "{s:?}");
+    drop(c);
+    d.shutdown().await.unwrap();
+}

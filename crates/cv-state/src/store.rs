@@ -882,6 +882,22 @@ impl StateReader {
         crate::tracker::list(&self.conn, q)
     }
 
+    /// Every queued or running job's activity at `now_ms`, by the claim's own eligibility rule,
+    /// read-only (plan intake-stage-jobs WP-7; [`crate::Activity`]).
+    pub fn job_activity(&self, now_ms: i64) -> Result<Vec<crate::JobActivity>> {
+        crate::claim::activity(&self.conn, now_ms)
+    }
+
+    /// One tracker row's task status: `None` no such row, `Some(None)` open.
+    pub fn tracker_item_status(
+        &self,
+        source_kind: &str,
+        source_key: &str,
+        item_id: &str,
+    ) -> Result<Option<Option<char>>> {
+        crate::tracker::status_of(&self.conn, source_kind, source_key, item_id)
+    }
+
     /// Number of `tracker_items` rows.
     pub fn tracker_item_count(&self) -> Result<i64> {
         Ok(self

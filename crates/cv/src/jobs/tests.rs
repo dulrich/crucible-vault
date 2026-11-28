@@ -168,3 +168,44 @@ fn query_validation() {
         .is_err()
     );
 }
+
+/// Plan intake-stage-jobs WP-7: `cv intake list` golden — a linked unfinished note, a linked
+/// finished one (closed row) and a line item; an older daemon's item (no new fields) keeps the
+/// old layout.
+#[test]
+fn intake_list_golden() {
+    let item =
+        |id: &str, outcome: &str, note: Option<&str>, status: Option<&str>, st: Option<&str>| {
+            serde_json::from_value::<cv_protocol::IntakeItem>(serde_json::json!({
+                "source_kind": "blog", "source_key": "k", "item_id": id, "title": format!("T {id}"),
+                "url": format!("https://b.example/{id}"), "first_seen_ms": 1, "day": "2026-11-28",
+                "outcome": outcome, "note_path": note, "status": status, "stages": st,
+            }))
+            .unwrap()
+        };
+    let r = cv_protocol::IntakeListResult {
+        items: vec![
+            item(
+                "p1",
+                "note",
+                Some("Blog/p1.md"),
+                None,
+                Some("2/5 enrich=failed(1)"),
+            ),
+            item(
+                "p2",
+                "note",
+                Some("Blog/p2.md"),
+                Some("x"),
+                Some("5/5 done"),
+            ),
+            item("p3", "line", None, None, None),
+        ],
+    };
+    assert_eq!(
+        render::render_intake(&r),
+        "2026-11-28  note  blog  p1  T p1  https://b.example/p1  note Blog/p1.md  stages 2/5 enrich=failed(1)\n\
+         2026-11-28  note  blog  p2  T p2  https://b.example/p2  status x  note Blog/p2.md  stages 5/5 done\n\
+         2026-11-28  line  blog  p3  T p3  https://b.example/p3\n"
+    );
+}

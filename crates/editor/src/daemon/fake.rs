@@ -738,6 +738,7 @@ impl DaemonClient for FakeDaemon {
             tracker_items: None,
             link_records: None,
             memory: None,
+            intake: None,
         })
     }
 
@@ -807,6 +808,10 @@ impl DaemonClient for FakeDaemon {
 
     fn intake_retry(&self, path: &str) -> Result<cv_protocol::IntakeRetryResult> {
         Ok(self.lock()?.script.run_retry(path))
+    }
+
+    fn note_stages(&self, path: &str) -> Result<cv_protocol::NoteStagesResult> {
+        self.lock()?.script.run_stages(path)
     }
 
     fn note_set_bool(&self, p: &cv_protocol::NoteSetBoolParams) -> Result<()> {

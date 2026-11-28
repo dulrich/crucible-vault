@@ -319,6 +319,12 @@ impl DaemonClient for SocketDaemon {
         })
     }
 
+    fn note_stages(&self, path: &str) -> Result<cv_protocol::NoteStagesResult> {
+        self.call::<m::NoteStages>(cv_protocol::NoteStagesParams {
+            path: path.to_owned(),
+        })
+    }
+
     fn subscribe(&self, topics: &[Topic]) -> Result<Receiver<Notification>> {
         let rx = self.rpc.notifications()?;
         let topics = topics.to_vec();
