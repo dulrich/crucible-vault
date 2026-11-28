@@ -1227,7 +1227,13 @@ async fn propose_source_is_read_only_and_not_found_for_unknown_notes() {
         }))
         .unwrap();
     assert_eq!(r["match"], json!("proposed"), "{r}");
-    assert_eq!(r["record"]["hosts"], json!(["site.example"]), "{r}");
+    // A prefix proposal leaves the host out (intake-stage-jobs WP-6).
+    assert_eq!(r["record"]["hosts"], json!(null), "{r}");
+    assert_eq!(
+        r["record"]["prefix"],
+        json!(["https://www.site.example/essays/"]),
+        "{r}"
+    );
     assert_eq!(
         (
             std::fs::read(&note).unwrap(),

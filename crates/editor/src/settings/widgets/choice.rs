@@ -5,7 +5,7 @@ use iced::{Alignment, Element};
 
 use super::{Head, Rcx};
 use crate::message::Message;
-use crate::settings::{DocEdit, ScalarValue};
+use crate::settings::{DocEdit, ScalarValue, form};
 use crate::theme;
 
 pub(super) fn toggle<'a>(h: &Head, cx: Rcx<'_>, value: bool) -> Element<'a, Message> {
@@ -31,17 +31,15 @@ pub(super) fn enumeration<'a>(
     choices: &'static [&'static str],
     value: Option<String>,
     required: bool,
+    default: Option<&'static str>,
 ) -> Element<'a, Message> {
     let t = cx.t;
     let path = &h.path;
+    let shown = form::enum_shown(value.as_deref(), default);
     let control: Element<'a, Message> = if choices.len() <= 4 {
         let segs = choices.iter().map(|c| {
-            let active = value.as_deref() == Some(*c);
-            let m = if active && !required {
-                DocEdit::Remove(path.clone())
-            } else {
-                DocEdit::Set(path.clone(), ScalarValue::Str((*c).to_owned()))
-            };
+            let active = shown.as_deref() == Some(*c);
+            let m = form::enum_pick(path, value.as_deref(), required, default, c);
             button(theme::control_label(*c, 14.0))
                 .height(theme::SEGMENT)
                 .padding([0, 12])
@@ -63,9 +61,9 @@ pub(super) fn enumeration<'a>(
         let p = path.clone();
         pick_list(
             opts,
-            value,
+            shown,
             cx.edit_fn(move |c: String| {
-                if c == UNSET {
+                if c == UNSET || (!required && default == Some(c.as_str())) {
                     DocEdit::Remove(p.clone())
                 } else {
                     DocEdit::Set(p.clone(), ScalarValue::Str(c))
@@ -76,7 +74,7 @@ pub(super) fn enumeration<'a>(
         .padding([8, 10])
         .into()
     } else {
-        text(value.unwrap_or_default()).size(14).into()
+        text(shown.unwrap_or_default()).size(14).into()
     };
     row![h.label_col(t), control]
         .spacing(8)

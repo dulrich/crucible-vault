@@ -121,10 +121,19 @@ pub(crate) fn propose(
             notes,
         };
     }
+    let work = work_prefix(&source);
+    let title = doc.get_str_trimmed("title");
     let name = match doc.get_str_trimmed("publication") {
         Some(p) => p,
         None => {
             match &host {
+                _ if work.is_some() && title.is_some() => {
+                    let story = story_of(title.as_deref().unwrap_or_default());
+                    notes.push(format!(
+                        "The note has no `publication`, so the name is the story part of its title, {story}."
+                    ));
+                    story
+                }
                 Some(h) => {
                     notes.push(format!(
                         "The note has no `publication`, so the name is the source host {h}."
@@ -146,14 +155,33 @@ pub(crate) fn propose(
     if record.kind.is_none() {
         notes.push("No tag of the note names a kind in kinds.toml, so kind was left empty.".into());
     }
-    if let Some(h) = &host {
-        record.matchers.hosts.push(h.clone());
-    }
-    if let Some(pre) = url_prefix(&source) {
-        notes.push(format!(
-            "The prefix {pre} is the source URL's parent path; narrow or clear it before saving."
-        ));
+    let prefix = match work {
+        Some(pre) => {
+            notes.push(format!(
+                "The prefix {pre} stops at the work's id in the source URL, so every chapter of the work matches it; check it before saving."
+            ));
+            Some(pre)
+        }
+        None => url_prefix(&source).inspect(|pre| {
+            let why = if title.as_deref().is_some_and(|t| t.contains(" - ")) {
+                " (the URL has no work id followed by a chapter number, so the work's part of it could not be told)"
+            } else {
+                ""
+            };
+            notes.push(format!(
+                "The prefix {pre} is the source URL's parent path{why}; narrow or clear it before saving."
+            ));
+        }),
+    };
+    if let Some(pre) = prefix {
+        if let Some(h) = &host {
+            notes.push(format!(
+                "The host {h} is left out: a record with a prefix matches by its prefix alone, and another work on the same site can then have its own record."
+            ));
+        }
         record.matchers.prefix.push(pre);
+    } else if let Some(h) = &host {
+        record.matchers.hosts.push(h.clone());
     }
     if let Some(m) = &post {
         if !m.from_addr.trim().is_empty() {
@@ -282,6 +310,38 @@ fn url_prefix(source: &str) -> Option<String> {
     let path_start = after_scheme + base[after_scheme..].find('/')?;
     let last = base.rfind('/')?;
     (last > path_start).then(|| base[..=last].to_owned())
+}
+
+/// The story segment of a serial chapter URL: the path up to and including the first segment of
+/// ASCII digits (the work id) that follows a non-digit segment and is itself followed, later in
+/// the path, by another all-digit segment (the chapter): `https://f.example/s/123/4/slug` →
+/// `https://f.example/s/123/`, `https://a.example/works/123/chapters/456` →
+/// `https://a.example/works/123/`. `None` when the path has no such pair.
+fn work_prefix(source: &str) -> Option<String> {
+    http_host(source)?;
+    let base = source.split(['?', '#']).next().unwrap_or(source);
+    let after_scheme = base.find("://")? + 3;
+    let path_start = after_scheme + base[after_scheme..].find('/')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let segs: Vec<&str> = base[path_start + 1..].split('/').collect();
+    let at = (1..segs.len()).find(|&i| {
+        digits(segs[i]) && !digits(segs[i - 1]) && segs[i + 1..].iter().any(|s| digits(s))
+    })?;
+    Some(format!(
+        "{}/{}/",
+        &base[..path_start],
+        segs[..=at].join("/")
+    ))
+}
+
+/// The story part of a `<story> - <chapter>` title (the text before the first ` - `); a title
+/// without the separator is the whole name.
+fn story_of(title: &str) -> String {
+    title
+        .split_once(" - ")
+        .map_or(title, |(s, _)| s)
+        .trim()
+        .to_owned()
 }
 
 #[cfg(test)]

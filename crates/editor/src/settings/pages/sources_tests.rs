@@ -209,3 +209,77 @@ fn open_publication_expands_existing_and_appends_missing() {
     );
     assert!(st.form.is_expanded(SOURCES_PATH, &ip(1)));
 }
+
+/// Plan intake-stage-jobs WP-6: the expanded record's form (schema-driven) carries `tier` as a
+/// closed choice showing its default `free`; picking `paid` writes it, picking `free` removes
+/// the key (a default is never written).
+#[test]
+fn record_form_reads_and_sets_tier_and_never_writes_the_default() {
+    use crate::settings::form::{self, Ctx, Kind};
+    let mut st = model("[[publication]]\nname = \"Site\"\n", KINDS);
+    let tier = |st: &Settings| {
+        let f = st.file(SOURCES_PATH).expect("file");
+        let cx = Ctx {
+            file: SOURCES_PATH,
+            doc: f.doc().expect("doc"),
+            errors: f.errors(),
+            form: &st.form,
+        };
+        let rows = form::item_rows(
+            &cx,
+            f.schema().expect("schema"),
+            &Path::parse("publication[0]").expect("p"),
+        );
+        rows.into_iter()
+            .find(|r| r.path == Path::parse("publication[0].tier").expect("p"))
+            .expect("tier row")
+    };
+    let r = tier(&st);
+    let Kind::Enum {
+        choices,
+        value,
+        required,
+        default,
+    } = r.kind.clone()
+    else {
+        panic!("{:?}", r.kind);
+    };
+    assert_eq!(choices, ["free", "paid", "founding"]);
+    assert_eq!(
+        (value.as_deref(), required, default),
+        (None, false, Some("free"))
+    );
+    assert_eq!(form::enum_shown(None, default).as_deref(), Some("free"));
+    // Picking the shown default on an absent key writes nothing.
+    st.edit(
+        SOURCES_PATH,
+        &form::enum_pick(&r.path, None, false, default, "free"),
+    )
+    .ok();
+    assert!(!text(&st, SOURCES_PATH).contains("tier"));
+    st.edit(
+        SOURCES_PATH,
+        &form::enum_pick(&r.path, None, false, default, "paid"),
+    )
+    .expect("set");
+    assert!(
+        text(&st, SOURCES_PATH).contains("tier = \"paid\""),
+        "{}",
+        text(&st, SOURCES_PATH)
+    );
+    let Kind::Enum { value, .. } = tier(&st).kind else {
+        panic!()
+    };
+    assert_eq!(value.as_deref(), Some("paid"));
+    // Back to the default removes the key.
+    st.edit(
+        SOURCES_PATH,
+        &form::enum_pick(&r.path, Some("paid"), false, default, "free"),
+    )
+    .expect("rm");
+    assert!(
+        !text(&st, SOURCES_PATH).contains("tier"),
+        "{}",
+        text(&st, SOURCES_PATH)
+    );
+}

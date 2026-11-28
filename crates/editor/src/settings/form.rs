@@ -55,6 +55,9 @@ pub enum Kind {
         choices: &'static [&'static str],
         value: Option<String>,
         required: bool,
+        /// The schema default, shown as the selection while the key is absent; picking it removes
+        /// the key (a default is never written).
+        default: Option<&'static str>,
     },
     /// String-list chips (add/remove); `choices` non-empty → pick from them.
     Chips {
@@ -309,6 +312,28 @@ fn dflt_text(d: Option<Dflt>) -> String {
     }
 }
 
+/// The choice a closed-choice row shows as selected: the stored value, else the schema default.
+pub fn enum_shown(value: Option<&str>, default: Option<&str>) -> Option<String> {
+    value.or(default).map(str::to_owned)
+}
+
+/// The edit for picking `choice` on a closed-choice row at `path`: picking the selected stored
+/// value of an optional field clears it, picking the schema default of an optional field removes
+/// the key (a default is never written), anything else sets it.
+pub fn enum_pick(
+    path: &Path,
+    value: Option<&str>,
+    required: bool,
+    default: Option<&str>,
+    choice: &str,
+) -> super::DocEdit {
+    if !required && (value == Some(choice) || default == Some(choice)) {
+        super::DocEdit::Remove(path.clone())
+    } else {
+        super::DocEdit::Set(path.clone(), ScalarValue::Str(choice.to_owned()))
+    }
+}
+
 fn is_table(item: &Item) -> bool {
     item.is_table_like()
 }
@@ -454,6 +479,10 @@ fn node_rows(
                     choices,
                     value,
                     required: leaf.required,
+                    default: match leaf.default {
+                        Some(Dflt::Str(s)) => Some(s),
+                        _ => None,
+                    },
                 },
             ));
         }

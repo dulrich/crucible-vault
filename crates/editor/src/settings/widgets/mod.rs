@@ -172,7 +172,8 @@ fn row_el<'a>(r: Row, cx: Rcx<'_>) -> Element<'a, Message> {
             choices,
             value,
             required,
-        } => choice::enumeration(&h, cx, choices, value, required),
+            default,
+        } => choice::enumeration(&h, cx, choices, value, required, default),
         Kind::Chips {
             items,
             choices,

@@ -56,8 +56,11 @@ fn web_note_proposes_name_kind_host_and_prefix() {
     };
     assert_eq!(record.name, "Site Essays");
     assert_eq!(record.kind.as_deref(), Some("essay"));
-    assert_eq!(record.matchers.hosts, ["site.example"]);
+    // A prefix proposal leaves the host out (scope 2), and says why.
+    assert!(record.matchers.hosts.is_empty());
     assert_eq!(record.matchers.prefix, ["https://www.site.example/essays/"]);
+    assert!(notes.iter().any(|n| n.contains("parent path")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("is left out")), "{notes:?}");
     assert!(record.matchers.from.is_empty() && record.matchers.list_id.is_empty());
     assert!(notes.iter().any(|n| n.contains("prefix")), "{notes:?}");
     // No `publication`: the host names it, and the note says so.
@@ -161,4 +164,99 @@ fn existing_match_reports_missing_sender_and_host() {
     assert_eq!(missing.from, ["new@news.example"]);
     assert_eq!(missing.hosts, ["news.example"]);
     assert!(missing.list_id.is_empty());
+}
+
+fn proposal(note: &str) -> (cv_protocol::ProposedSource, Vec<String>) {
+    let ProposeSourceResult::Proposed { record, notes } =
+        propose(note.as_bytes(), &config(""), &none)
+    else {
+        panic!("expected a proposal");
+    };
+    (record, notes)
+}
+
+#[test]
+fn chapter_url_proposes_story_prefix_story_name_and_no_host() {
+    let (r, notes) = proposal(
+        "---\nsource: https://www.fic.example/s/4242/3/Lantern-Road\ntitle: Lantern Road - Chapter 3\n---\n",
+    );
+    assert_eq!(r.name, "Lantern Road");
+    assert_eq!(r.matchers.prefix, ["https://www.fic.example/s/4242/"]);
+    assert!(r.matchers.hosts.is_empty());
+    assert!(notes.iter().any(|n| n.contains("work's id")), "{notes:?}");
+    assert!(
+        !notes.iter().any(|n| n.contains("parent path")),
+        "{notes:?}"
+    );
+    // A `publication` still ranks first (the serial convention of `fanfic_title`).
+    let (r, _) = proposal(
+        "---\nsource: https://arch.example/works/77/chapters/901\ntitle: Other Tale - Chapter 1\npublication: Other Tale Saga\n---\n",
+    );
+    assert_eq!(r.name, "Other Tale Saga");
+    assert_eq!(r.matchers.prefix, ["https://arch.example/works/77/"]);
+}
+
+#[test]
+fn chapter_title_without_separator_keeps_the_whole_name() {
+    let (r, _) = proposal("---\nsource: https://fic.example/s/9/2/slug\ntitle: Lone Story\n---\n");
+    assert_eq!(r.name, "Lone Story");
+}
+
+#[test]
+fn unsplittable_url_falls_back_to_parent_path_and_says_so() {
+    let (r, notes) = proposal(
+        "---\nsource: https://fic.example/read/some-story/chapter-two\ntitle: Some Story - Chapter 2\n---\n",
+    );
+    assert_eq!(r.matchers.prefix, ["https://fic.example/read/some-story/"]);
+    assert!(r.matchers.hosts.is_empty());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("parent path") && n.contains("could not be told")),
+        "{notes:?}"
+    );
+    // A date-style blog path is not a chapter URL: the parent path, today's note.
+    let (r, notes) = proposal("---\nsource: https://blog.example/2026/05/a-post\n---\n");
+    assert_eq!(r.matchers.prefix, ["https://blog.example/2026/05/"]);
+    assert!(
+        !notes.iter().any(|n| n.contains("could not be told")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn web_note_without_prefix_keeps_its_host() {
+    let (r, notes) = proposal("---\nsource: https://www.root.example/post\n---\n");
+    assert!(r.matchers.prefix.is_empty());
+    assert_eq!(r.matchers.hosts, ["root.example"]);
+    assert!(
+        !notes.iter().any(|n| n.contains("is left out")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn two_work_prefixes_on_one_host_both_save() {
+    let (a, _) = proposal(
+        "---\nsource: https://fic.example/s/100/1/first\ntitle: First Work - Chapter 1\n---\n",
+    );
+    let (b, _) = proposal(
+        "---\nsource: https://fic.example/s/200/5/second\ntitle: Second Work - Chapter 5\n---\n",
+    );
+    assert_ne!(a.matchers.prefix, b.matchers.prefix);
+    let rec = |r: &cv_protocol::ProposedSource| {
+        format!(
+            "[[publication]]\nname = {:?}\nhosts = {:?}\nprefix = {:?}\n",
+            r.name, r.matchers.hosts, r.matchers.prefix
+        )
+    };
+    let c = config(&format!("{}\n{}", rec(&a), rec(&b)));
+    assert!(c.errors().is_empty(), "{:?}", c.errors());
+    assert_eq!(c.sources().publications().len(), 2);
+    // Control: the same two records each carrying the host are refused.
+    let c = config(&format!(
+        "[[publication]]\nname = 'A'\nhosts = ['fic.example']\nprefix = {:?}\n\n[[publication]]\nname = 'B'\nhosts = ['fic.example']\nprefix = {:?}\n",
+        a.matchers.prefix, b.matchers.prefix
+    ));
+    assert!(!c.errors().is_empty());
 }
