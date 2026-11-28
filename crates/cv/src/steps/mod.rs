@@ -127,6 +127,9 @@ mod stage_record_tests;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tidy;
+pub(crate) mod tier_close;
+#[cfg(test)]
+mod tier_close_tests;
 pub mod tracker;
 mod transcript_link;
 pub mod transcript_refine;

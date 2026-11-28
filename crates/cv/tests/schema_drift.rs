@@ -424,6 +424,7 @@ list_id = ["pub.example"]
 hosts = ["pub.example"]
 prefix = ["https://pub.example/p/"]
 channel_id = "UCpub"
+tier = "paid"
 "#,
 ];
 

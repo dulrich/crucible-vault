@@ -439,3 +439,24 @@ fn index_is_admitted_last() {
     let s = states(&f, &[failed(Stage::Enrich, &f, CAP)]);
     assert!(admissible(&s, Stage::Index, &Progress::default()));
 }
+
+#[test]
+fn not_purchased_skip_survives_a_stale_fingerprint() {
+    let f = NoteFacts::new(IntakeKind::Blog);
+    let stale = |reason: &str| Outcome {
+        stage: Stage::Enrich,
+        kind: OutcomeKind::Skipped,
+        reason: reason.into(),
+        attempts: 0,
+        fingerprint: "v1:stale".into(),
+    };
+    assert_eq!(
+        st(&states(&f, &[stale(NOT_PURCHASED)]), Stage::Enrich),
+        State::Skipped(NOT_PURCHASED.into())
+    );
+    // Any other skip with a stale fingerprint still reads pending again.
+    assert_eq!(
+        st(&states(&f, &[stale("no images")]), Stage::Enrich),
+        State::Pending
+    );
+}

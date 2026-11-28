@@ -32,9 +32,12 @@
 //! 10. **Link-only transcripts** (G, [`super::reconcile_repair`]): `transcript_linked`,
 //!     `transcript_conflict` (a clip kept as `duplicate-of` a complete, free, link-only tracker
 //!     post becomes its `transcript-of` clip; plan intake-removals-sources-rescan WP-8).
+//! 11. **Tier close** ([`super::tier_close`]): `tier_closed_rows`, `tier_closed_notes`,
+//!     `tier_kept_open` (already-known open blog and mail rows above their publication's `tier`
+//!     are closed as not purchased; nothing is fetched; plan intake-stage-jobs WP-6).
 //!
 //! A job param `only = "sources"` (plan `sources-publication-model` WP-4) runs only phase 5's
-//! re-match (with its leading mail-key rename) and phase 9 — no link, probe, tick, re-clean,
+//! re-match (with its leading mail-key rename), phase 9 and phase 11 — no link, probe, tick, re-clean,
 //! boilerplate or network; any other `only` value is a step error. The daemon enqueues it when a
 //! hot reload changes `sources.toml`. It composes with `dry_run`, and the full run is unchanged
 //! without the param. Vars of phases that did not run are 0; `only` is echoed.
@@ -135,6 +138,8 @@ struct Vars {
     repair: repair::Counts,
     #[serde(flatten)]
     boilerplate: boilerplate::Counts,
+    #[serde(flatten)]
+    tier: super::tier_close::Counts,
 }
 
 /// How a probe attempt ended.
@@ -217,7 +222,7 @@ const fn row(name: &'static str, sources: bool, run: Phase) -> PhaseRow {
 }
 
 /// Phases 4–10, in run order (see the module doc for their vars). A sources-only run keeps the
-/// unknown-sender re-match (`mail`) and the publication phase.
+/// unknown-sender re-match (`mail`), the publication phase and the tier close phase.
 const PHASES: &[PhaseRow] = &[
     row("youtube", false, |ctx, p, v| {
         backfill::youtube(ctx, &p.sh, &mut p.sidx, &mut v.backfill)
@@ -240,6 +245,9 @@ const PHASES: &[PhaseRow] = &[
     }),
     row("transcripts", false, |ctx, p, v| {
         repair::transcript_links(ctx, &p.sh, &mut v.repair)
+    }),
+    row("tier", true, |ctx, p, v| {
+        super::tier_close::close_phase(ctx, p.sh.dry, &mut v.tier)
     }),
 ];
 

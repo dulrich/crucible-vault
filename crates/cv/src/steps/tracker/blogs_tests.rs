@@ -74,6 +74,26 @@ fn base() -> String {
 
 /// `sources` rows as (name, path, extra toml). `BASE` in `files` is the server base URL.
 fn world(files: &[(&str, &str)], pipelines: &str, rows: &[(&str, &str, &str)]) -> World {
+    world_src(files, pipelines, |base| {
+        rows.iter()
+            .map(|(name, path, extra)| {
+                let link = if path.starts_with('/') {
+                    format!("{base}{path}")
+                } else {
+                    (*path).to_owned()
+                };
+                format!("[[blog]]\nname = \"{name}\"\nlink = \"{link}\"\n{extra}\n")
+            })
+            .collect()
+    })
+}
+
+/// [`world`] with the whole `sources.toml` built from the server base URL.
+fn world_src(
+    files: &[(&str, &str)],
+    pipelines: &str,
+    sources: impl FnOnce(&str) -> String,
+) -> World {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -95,17 +115,7 @@ fn world(files: &[(&str, &str)], pipelines: &str, rows: &[(&str, &str, &str)]) -
     let base = http.url();
     BASE.with(|b| b.borrow_mut().clone_from(&base));
     let fx = LiveFixture::new(files.iter().map(|(p, t)| (*p, t.replace("BASE", &base))));
-    let sources: String = rows
-        .iter()
-        .map(|(name, path, extra)| {
-            let link = if path.starts_with('/') {
-                format!("{base}{path}")
-            } else {
-                (*path).to_owned()
-            };
-            format!("[[blog]]\nname = \"{name}\"\nlink = \"{link}\"\n{extra}\n")
-        })
-        .collect();
+    let sources = sources(&base);
     let files = BTreeMap::from([
         ("pipelines.toml".to_owned(), Some(pipelines.to_owned())),
         ("sources.toml".to_owned(), Some(sources)),
@@ -523,9 +533,17 @@ fn free_probed_post_is_complete_and_auto_done() {
     assert_eq!(status(&w, "x"), Some('x'));
 }
 
+/// A `[[publication]]` record `name` on feed `/a` with `extra` keys.
+fn pub_world(name: &str, extra: &str) -> World {
+    world_src(&[], ON, |base| {
+        format!("[[publication]]\nname = \"{name}\"\nfeeds = [\"{base}/a\"]\n{extra}\n")
+    })
+}
+
+/// A paid subscription (`tier = "paid"`, plan intake-stage-jobs WP-6): the paid post stays open.
 #[test]
 fn paid_probed_post_is_incomplete_and_stays_open() {
-    let w = world(&[], ON, &[("Full", "/a", FULL)]);
+    let w = pub_world("Full", "body = \"full\"\ntier = \"paid\"");
     set(&w, "/a", 200, rss(&[("x", true)]));
     set(&w, "/api/v1/posts/x", 200, probe("only_paid", 40));
     run(&w).unwrap();
@@ -597,7 +615,8 @@ fn paywall_marker_marks_a_free_post_incomplete() {
 
 #[test]
 fn paid_line_outcome_carries_access_and_is_never_auto_done() {
-    let w = world(&[], ON, &[("Auto", "/a", "")]);
+    // A paid subscription (plan intake-stage-jobs WP-6); with the default tier it would close.
+    let w = pub_world("Auto", "tier = \"paid\"");
     set(&w, "/a", 200, rss(&[("x", true)]));
     set(&w, "/api/v1/posts/x", 200, probe("only_paid", 4));
     let o = run(&w).unwrap();
@@ -842,4 +861,35 @@ fn a_new_post_contained_in_an_existing_note_records_against_it_and_writes_nothin
         (TrackerOutcome::Note, Some("notes/m.md"), Some(true))
     );
     assert_eq!(status(&w, "y"), Some('x'));
+}
+
+/// Plan intake-stage-jobs WP-6: with the default tier (`free`) a paid post is closed at capture:
+/// the note is kept, the row ticked, its stages skipped "not purchased" and nothing admitted.
+#[test]
+fn a_post_above_the_tier_is_closed_at_capture_and_admits_nothing() {
+    let w = pub_world("Full", "body = \"full\"");
+    set(&w, "/a", 200, rss(&[("x", true)]));
+    set(&w, "/api/v1/posts/x", 200, probe("only_paid", 40));
+    let p = format!("daily/{}/Post x.md", today());
+    w.state.lock().unwrap().note_id_bind(&p).unwrap();
+    let rec = RowFirst::new(&w, "x");
+    let _rt = w.rt.enter();
+    let mut ctx = w.ctx();
+    ctx.children = &rec;
+    ctx.admitter = &rec;
+    execute(&step(""), &mut ctx).unwrap();
+    assert!(note(&w, "x").is_some(), "the note is kept");
+    assert_eq!(status(&w, "x"), Some('x'));
+    assert!(rec.calls().is_empty(), "{:?}", rec.calls());
+    let db = w.state.lock().unwrap();
+    let id = cv_state::IntakeRead::live_note_id(&*db, &p)
+        .unwrap()
+        .unwrap();
+    let rows = db.stage_outcomes(id).unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| r.outcome == "skipped" && r.reason == cv_ingest::stage::NOT_PURCHASED),
+        "{rows:?}"
+    );
 }

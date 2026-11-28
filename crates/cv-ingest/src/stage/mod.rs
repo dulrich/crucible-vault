@@ -27,7 +27,7 @@
 //! ([`fingerprint`]) equals the note's current one: skipped → [`State::Skipped`], failed or
 //! unfinished → [`State::Failed`] / [`State::Unfinished`], or [`State::Exhausted`] once its
 //! attempts reach the cap (a row with a stale fingerprint is ignored, so the stage reads pending
-//! again); unfinished evidence → [`State::Unfinished`]; a **hard** prerequisite (in the kind's
+//! again, except a [`NOT_PURCHASED`] skip, a tier closure, honoured whatever its fingerprint); unfinished evidence → [`State::Unfinished`]; a **hard** prerequisite (in the kind's
 //! set) that is failed, exhausted or stuck → [`State::Stuck`]; else [`State::Pending`].
 //!
 //! **Admission** ([`admissible`]): a stage may run when it is pending, unfinished or failed below
@@ -329,6 +329,12 @@ impl OutcomeKind {
     }
 }
 
+/// The skip reason of a publication-tier closure (plan intake-stage-jobs WP-6): the item's
+/// known access is above the tier the user holds. A skipped row with exactly this reason is
+/// honoured whatever its fingerprint ([`Outcome::is_not_purchased`]), so a later content change
+/// never reopens the note; only an explicit reset (`cv intake retry`) clears it.
+pub const NOT_PURCHASED: &str = "not purchased";
+
 /// One recorded stage outcome (a `state.db` `stage_outcomes` row, parsed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -342,6 +348,14 @@ pub struct Outcome {
     pub attempts: u32,
     /// [`fingerprint`] of the facts the outcome was judged on.
     pub fingerprint: String,
+}
+
+impl Outcome {
+    /// A tier closure: skipped with the reason [`NOT_PURCHASED`] (durable: no fingerprint check).
+    #[must_use]
+    pub fn is_not_purchased(&self) -> bool {
+        self.kind == OutcomeKind::Skipped && self.reason == NOT_PURCHASED
+    }
 }
 
 /// A stage's state.
@@ -530,7 +544,9 @@ pub fn stage_states(facts: &NoteFacts, outcomes: &[Outcome], cap: u32) -> Vec<(S
     let mut out: Vec<(Stage, State)> = Vec::with_capacity(required.len());
     for &stage in required {
         let recorded = outcomes.iter().find(|o| o.stage == stage);
-        let current = recorded.filter(|o| o.fingerprint == fingerprint(stage, facts));
+        // A tier closure (`NOT_PURCHASED`) is honoured whatever its fingerprint.
+        let current =
+            recorded.filter(|o| o.is_not_purchased() || o.fingerprint == fingerprint(stage, facts));
         let ev = evidence(stage, facts);
         let state = match (ev, recorded) {
             // A recorded failed filing outranks the "nothing left to file" evidence.

@@ -16,17 +16,16 @@ use crate::steps::{StepOutcome, execute};
 
 const FEED: &str = "https://paid.example/feed";
 const STUB_URL: &str = "https://paid.example/p/deep-dive";
+// The user holds a paid subscription (`tier = "paid"`, plan intake-stage-jobs WP-6), so paid
+// posts stay open; the record is the fold of the former `[[blog]]` + `[[newsletter]]` pair.
 const SOURCES: &str = r#"
-[[blog]]
+[[publication]]
 name = "Paid Blog"
-link = "https://paid.example/feed"
-
-[[newsletter]]
-name = "Paid Letter"
+feeds = ["https://paid.example/feed"]
 from = ["@paid.example"]
-blog = "Paid Blog"
 tags = ["letters"]
 paywall_markers = ["Subscribe to keep reading", "Upgrade to paid"]
+tier = "paid"
 
 [[newsletter]]
 name = "Plain Letter"
@@ -218,11 +217,16 @@ fn rerun_on_the_same_mail_is_a_noop() {
 
 /// An RSS-captured paid stub, its tracker row and the matching blog evidence.
 fn stub_world() -> World {
+    stub_world_with(SOURCES)
+}
+
+/// [`stub_world`] over `sources`.
+fn stub_world_with(sources: &str) -> World {
     let stub = format!(
         "---\ntitle: \"Deep dive\"\nsource: {STUB_URL}\npost-id: \"deep-dive\"\nauthor:\n  - \"[[Sender]]\"\npublished: 2026-10-14\nword-count: 30\naccess: paid\ncomplete: false\ntags:\n  - blog\nread: true\n---\n\n{}\n",
         words("w", 0, 30)
     );
-    let w = world(&[("Letters/Deep dive.md", stub)]);
+    let w = world_with(sources, &[("Letters/Deep dive.md", stub)]);
     w.env
         .state
         .lock()
@@ -429,9 +433,19 @@ fn substack_body(n_words: usize) -> String {
     )
 }
 
+/// [`SUBSTACK_SOURCES`] as a record with a paid subscription (plan intake-stage-jobs WP-6): the
+/// paid stub stays open for its replacement.
+const SUBSTACK_PAID: &str = r#"
+[[publication]]
+name = "Example Pub"
+feeds = ["https://examplepub.substack.com/feed"]
+paywall_markers = ["Upgrade to paid"]
+tier = "paid"
+"#;
+
 #[test]
 fn substack_mail_mirrors_its_blog_row_and_ticks_the_stub() {
-    let w = substack_world(SUBSTACK_SOURCES);
+    let w = substack_world(SUBSTACK_PAID);
     w.put(
         "new/s",
         &substack_eml("s1@substack.com", "examplepub", &substack_body(120)),
@@ -927,4 +941,55 @@ fn merged_newsletter_and_serial_file_mail_as_the_serial_kind() {
         text.contains("  - fanfic\n") && text.contains("  - letters\n"),
         "{text}"
     );
+}
+
+/// Plan intake-stage-jobs WP-6: with the default tier (`free`), a mail matched (through the
+/// publication-scoped keys) to a paid blog row takes that row's access and is closed with its
+/// note: both rows ticked, nothing admitted, the stages skipped "not purchased". An unmatched
+/// mail of the same publication carries no access and stays open.
+#[test]
+fn a_mail_matched_to_an_above_tier_blog_row_closes_and_an_unmatched_one_stays_open() {
+    let free_tier = SOURCES.replace("tier = \"paid\"\n", "");
+    let w = stub_world_with(&free_tier);
+    w.env
+        .state
+        .lock()
+        .unwrap()
+        .note_id_bind("Letters/Deep dive.md")
+        .unwrap();
+    let body = format!(
+        "<p>{}</p><a href=\"{STUB_URL}\">Read online</a>",
+        words("w", 0, 120)
+    );
+    w.put(
+        "new/full",
+        &eml("f1@paid.example", "news@paid.example", "Deep dive", &body),
+    );
+    w.put(
+        "new/other",
+        &eml(
+            "o1@paid.example",
+            "news@paid.example",
+            "Another letter",
+            &format!("<p>{}</p><p>Upgrade to paid</p>", words("v", 0, 80)),
+        ),
+    );
+    w.run();
+    let (mail, mstatus) = w.row("Paid Blog", "f1@paid.example").unwrap();
+    assert_eq!(mail.access.as_deref(), Some("paid"));
+    assert_eq!(mstatus, Some('x'));
+    assert_eq!(blog_row(&w).1, Some('x'));
+    let db = w.env.state.lock().unwrap();
+    let id = cv_state::IntakeRead::live_note_id(&*db, "Letters/Deep dive.md")
+        .unwrap()
+        .unwrap();
+    assert!(
+        db.stage_outcomes(id)
+            .unwrap()
+            .iter()
+            .any(|r| r.stage == "enrich" && r.reason == cv_ingest::stage::NOT_PURCHASED)
+    );
+    drop(db);
+    let (other, ostatus) = w.row("Paid Blog", "o1@paid.example").unwrap();
+    assert_eq!((other.access, ostatus), (None, None));
 }

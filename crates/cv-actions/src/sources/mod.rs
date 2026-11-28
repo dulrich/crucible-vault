@@ -96,6 +96,33 @@ pub struct Publication {
     /// YouTube channel id (`UC…`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
+    /// The entitlement the user holds (default `free`; plan intake-stage-jobs WP-6): an item whose
+    /// known access is above it is closed as not purchased.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Tier>,
+}
+
+/// A publication's tier (`free`, `paid`, `founding`; default `free`): the entitlement the user
+/// holds. The "above the tier" rule is `cv_ingest::access::above_tier`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tier {
+    #[default]
+    Free,
+    Paid,
+    Founding,
+}
+
+impl Tier {
+    /// The stored spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Paid => "paid",
+            Self::Founding => "founding",
+        }
+    }
 }
 
 /// How a note or clip matched a publication record.
@@ -172,6 +199,12 @@ impl Publication {
     #[must_use]
     pub fn body(&self) -> BodyMode {
         self.body.unwrap_or_default()
+    }
+
+    /// The tier (default `free`).
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        self.tier.unwrap_or_default()
     }
 
     /// The kind its items file as (default `blog`, the old `[[newsletter]]` default).
@@ -597,6 +630,25 @@ mod tests {
     fn one(c: &SourcesConfig) -> &Publication {
         assert_eq!(c.publications().len(), 1, "{:?}", c.publications());
         &c.publications()[0]
+    }
+
+    #[test]
+    fn tier_parses_defaults_to_free_round_trips_and_rejects_unknown() {
+        let base = "[[publication]]\nname = \"P\"\nfeeds = [\"https://p.example/feed\"]\n";
+        let c = parse(base).unwrap();
+        assert_eq!(one(&c).tier, None);
+        assert_eq!(one(&c).tier(), Tier::Free);
+        let ser = toml::to_string(one(&c)).unwrap();
+        assert!(!ser.contains("tier"), "{ser}");
+        for t in [Tier::Free, Tier::Paid, Tier::Founding] {
+            let c = parse(&format!("{base}tier = \"{}\"\n", t.as_str())).unwrap();
+            assert_eq!(one(&c).tier(), t);
+            let ser = toml::to_string(one(&c)).unwrap();
+            let back: Publication = toml::from_str(&ser).unwrap();
+            assert_eq!(&back, one(&c));
+        }
+        let e = parse(&format!("{base}tier = \"gold\"\n")).unwrap_err();
+        assert!(e.contains("gold") && e.contains("founding"), "{e}");
     }
 
     #[test]

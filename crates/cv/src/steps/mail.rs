@@ -517,10 +517,13 @@ fn handle(
             ) {
                 tracing::warn!(path = %p, error = %e, "track_mail: inline localize failed");
             }
-            // The survivor took the body: admit its stages whatever its date (row recorded above).
-            super::intake_admit::admit_or_log(ctx, p);
+            // The survivor took the body: admit its stages whatever its date (row recorded above),
+            // unless the matched blog row's access is above the tier (plan intake-stage-jobs WP-6).
+            super::tier_close::close_or_admit(ctx, KIND, &key, &post.message_id, Some(p));
             return Ok(Handled::Replaced);
         }
+        // Kept: the row carries the matched blog row's access; above the tier it closes.
+        super::tier_close::close_or_admit(ctx, KIND, &key, &post.message_id, None);
         return Ok(Handled::Kept);
     }
     // New: capture a note.
@@ -575,6 +578,7 @@ fn handle(
     )?;
     // Final form, row recorded: admit the note's stages (plan intake-stage-jobs WP-4; the inline
     // localize and lint above are the fast path, read as evidence).
+    // A new mail carries no access of its own, so it is never above the tier here.
     if captured {
         super::intake_admit::admit_or_log(ctx, &path);
     }

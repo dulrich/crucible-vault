@@ -14,6 +14,8 @@
 #   from (mail senders: exact address or @domain, case-insensitive), list_id (List-Id matchers),
 #   hosts (web-clip hosts, www. ignored), prefix (source-URL prefixes: when any is set a clip
 #   matches by prefix alone, otherwise by author), channel_id (YouTube UC… id).
+#   tier (free | paid | founding; default free): the entitlement you hold. An item whose known
+#   access is above it is closed as not purchased (kept, never enriched); unknown access never is.
 # A record needs at least one of feeds, from, list_id, hosts, prefix, channel_id or author, and
 # no sender, list id, feed, host, prefix or channel id may belong to two records. Mail from an
 # unmatched sender is still captured (source "unknown-sender").
@@ -40,6 +42,7 @@ body = "auto"
 # list_id = ["letter.news.example"]
 # kind = "blog"
 # paywall_markers = ["Upgrade to read the rest"]
+# tier = "paid"                       # a paid subscription: only founding posts close
 
 # [[publication]]
 # name = "Example Serial"

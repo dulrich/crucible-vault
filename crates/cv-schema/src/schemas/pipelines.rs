@@ -705,6 +705,13 @@ pub static SOURCE_PUBLICATION: Record = Record {
             "YouTube channel id (UC…)",
             Node::Str,
         ),
+        field(
+            "tier",
+            "Tier",
+            "The entitlement you hold; an item whose known access is above it is closed as not purchased",
+            Node::Enum(&["free", "paid", "founding"]),
+        )
+        .dflt(D::Str("free")),
     ],
     rules: &[],
     summary: None,

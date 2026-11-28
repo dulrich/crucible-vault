@@ -53,6 +53,31 @@ impl Access {
     }
 }
 
+/// Whether an item of known `access` is above the entitlement `held` (plan intake-stage-jobs
+/// WP-6, the one copy of the rule): free < paid < founding. `None` and [`Access::Unknown`] access
+/// are never above any tier; a `held` of [`Access::Unknown`] is never exceeded.
+#[must_use]
+pub fn above_tier(access: Option<Access>, held: Access) -> bool {
+    fn rank(a: Access) -> Option<u8> {
+        match a {
+            Access::Free => Some(0),
+            Access::Paid => Some(1),
+            Access::Founding => Some(2),
+            Access::Unknown => None,
+        }
+    }
+    match (access.and_then(rank), rank(held)) {
+        (Some(a), Some(h)) => a > h,
+        _ => false,
+    }
+}
+
+/// [`above_tier`] over a stored access spelling (a tracker row's `access` column).
+#[must_use]
+pub fn stored_above_tier(access: Option<&str>, held: Access) -> bool {
+    above_tier(access.and_then(Access::parse), held)
+}
+
 /// Whether the delivered body is the complete post (`None` = unknown, the item stays open).
 ///
 /// In order: a paywall marker hit → incomplete; no body → incomplete; a known full word count →
@@ -110,6 +135,32 @@ mod tests {
         assert_eq!(Access::from_substack_audience("only_paid"), Access::Paid);
         assert_eq!(Access::from_substack_audience("founding"), Access::Founding);
         assert_eq!(Access::from_substack_audience("only_free"), Access::Unknown);
+    }
+
+    #[test]
+    fn above_tier_table() {
+        use Access::{Founding, Free, Paid, Unknown};
+        let held = [Free, Paid, Founding];
+        // (access, expected per held tier free, paid, founding)
+        let table: [(Option<Access>, [bool; 3]); 5] = [
+            (Some(Free), [false, false, false]),
+            (Some(Paid), [true, false, false]),
+            (Some(Founding), [true, true, false]),
+            (Some(Unknown), [false, false, false]),
+            (None, [false, false, false]),
+        ];
+        for (access, want) in table {
+            for (h, w) in held.iter().zip(want) {
+                assert_eq!(above_tier(access, *h), w, "{access:?} vs {h:?}");
+                assert_eq!(
+                    stored_above_tier(access.map(Access::as_str), *h),
+                    w,
+                    "stored {access:?} vs {h:?}"
+                );
+            }
+            assert!(!above_tier(access, Unknown));
+        }
+        assert!(!stored_above_tier(Some("bogus"), Free));
     }
 
     #[test]
