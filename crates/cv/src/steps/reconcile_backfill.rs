@@ -88,6 +88,8 @@ pub(super) struct Counts {
 /// Facts the earlier reconcile phases hand to the backfill phases.
 pub(super) struct Shared {
     pub(super) dry: bool,
+    /// The preservation guard on the mail↔RSS replacement (phase E, `guarded` step param).
+    pub(super) guarded: bool,
     /// Rows phase 1 linked (or would link): finalize must not count them linked again.
     pub(super) pre_linked: BTreeSet<RowKey>,
     /// The note phase 1 resolved for those rows (a dry run's database still shows NULL).

@@ -28,6 +28,8 @@ fn example_config_arms_every_action() {
         "capture.replace-note",
         "capture.monthly-observation",
         "file-as-kind",
+        "intake-reconcile",
+        "intake-reconcile-guarded",
         "refine-transcript",
         "search-refresh",
     ] {

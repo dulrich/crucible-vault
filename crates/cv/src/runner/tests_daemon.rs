@@ -546,6 +546,22 @@ fn example_config_files_load_cleanly() {
             .iter()
             .any(|s| matches!(s, cv_actions::Starter::Schedule(_)))
     );
+    // Plan intake-stage-jobs WP-8: the guarded reconcile is armed and scheduled; the plain
+    // action is not (it stays user-started).
+    let guarded = set.armed("intake-reconcile-guarded").unwrap();
+    assert!(
+        guarded
+            .starters
+            .iter()
+            .any(|s| matches!(s, cv_actions::Starter::Schedule(_)))
+    );
+    assert!(
+        !set.armed("intake-reconcile")
+            .unwrap()
+            .starters
+            .iter()
+            .any(|s| matches!(s, cv_actions::Starter::Schedule(_)))
+    );
 }
 
 const MOVE_ACTIONS: &str = r#"

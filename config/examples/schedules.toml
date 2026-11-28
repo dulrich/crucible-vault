@@ -32,3 +32,8 @@ daily = "04:30"
 [[schedule]]
 action = "intake-converge"
 every = "1h"
+
+# plan intake-stage-jobs WP-8: the guarded reconcile, daily after the 04:30 tidy.
+[[schedule]]
+action = "intake-reconcile-guarded"
+daily = "05:00"

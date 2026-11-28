@@ -154,6 +154,34 @@ fn params_validate() {
     assert!(validate(&step("nope = 1"), &c).is_err());
 }
 
+/// Plan intake-stage-jobs WP-8: `guarded` is a bool step param, off by default.
+#[test]
+fn guarded_param_parses_defaults_off_and_rejects_a_non_bool() {
+    use super::StepModule;
+    use super::reconcile::{IntakeReconcile, Params};
+    let c = ConfigSet::new();
+    let parse = |src: &str| {
+        let t: toml::Table = src.parse().unwrap();
+        IntakeReconcile::parse(cv_actions::StepKind::IntakeReconcile, &t, &c)
+    };
+    let off = Params {
+        dry_run: false,
+        guarded: false,
+    };
+    assert_eq!(parse(""), Ok(off));
+    assert_eq!(parse("guarded = false"), Ok(off));
+    assert_eq!(
+        parse("guarded = true\ndry_run = true"),
+        Ok(Params {
+            dry_run: true,
+            guarded: true
+        })
+    );
+    assert!(parse("guarded = \"yes\"").is_err());
+    assert!(validate(&step("guarded = true"), &c).is_ok());
+    assert!(validate(&step("guarded = 1"), &c).is_err());
+}
+
 #[test]
 fn null_path_rows_link_by_canonical_url_and_ambiguous_stays_null() {
     let w = world(&[

@@ -279,13 +279,20 @@ pub static AUTO_FILE: Record = Record {
     summary: None,
 };
 
-/// `intake_reconcile` — `crates/cv/src/steps/reconcile.rs` (`dry_run`; links NULL-path `note` rows, probes open blog rows, auto-ticks complete ones, finalizes youtube rows, re-matches unknown-sender mail, re-cleans email notes, seeds per-sender mail boilerplate and strips it from known-sender email notes).
+/// `intake_reconcile` — `crates/cv/src/steps/reconcile.rs` (`dry_run`, `guarded`; links NULL-path `note` rows, probes open blog rows, auto-ticks complete ones, finalizes youtube rows, re-matches unknown-sender mail, re-cleans email notes, seeds per-sender mail boilerplate and strips it from known-sender email notes).
 pub static INTAKE_RECONCILE: Record = Record {
     name: "intake_reconcile",
     fields: &[field(
         "dry_run",
         "Dry run",
         "Compute every count but write nothing (a job param dry_run = true also turns it on)",
+        Node::Bool,
+    )
+    .dflt(D::Bool(false)),
+    field(
+        "guarded",
+        "Guarded",
+        "Replace a twin's body and trash the mail note only when both bodies are contained in the surviving body; otherwise mark them as duplicates (the scheduled form; no job param sets it)",
         Node::Bool,
     )
     .dflt(D::Bool(false))],

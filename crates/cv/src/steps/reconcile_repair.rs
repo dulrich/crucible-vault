@@ -222,17 +222,31 @@ fn merge(
         publication: publication.as_deref(),
         origin: Origin::Mail,
     };
-    let resolved = if sh.dry {
-        supersede::preview(ctx, idx, cfg, &inc)?
+    // The preservation guard (plan intake-stage-jobs WP-8), decided before any write: a guarded
+    // run refuses a replacement unless the body it would overwrite and the body it would trash
+    // are each contained in the surviving body (the incoming mail body, `replaced_text`).
+    let previewed = if sh.dry || sh.guarded {
+        Some(supersede::preview(ctx, idx, cfg, &inc)?)
     } else {
-        supersede::resolve(ctx, idx, cfg, &inc)?
+        None
+    };
+    let refused = match previewed.as_ref() {
+        Some(p) if sh.guarded && p.action == Action::Replaced => match p.path.as_deref() {
+            Some(s) => !replacement_preserves(ctx, s, &body, cfg)?,
+            None => false,
+        },
+        _ => false,
+    };
+    let resolved = match previewed {
+        Some(p) if sh.dry || refused => p,
+        _ => supersede::resolve(ctx, idx, cfg, &inc)?,
     };
     let Some(survivor) = resolved.path.clone() else {
         c.dup_distinct += 1;
         return Ok(());
     };
     let redundant = match resolved.action {
-        Action::Replaced => true,
+        Action::Replaced => !refused,
         Action::Kept => read_text(ctx, &survivor)?.is_some_and(|t| {
             cv_text::similar::containment(&body, FrontmatterDoc::new(t.as_str()).body()) * 100.0
                 >= f64::from(cfg.threshold_percent.min(100))
@@ -291,6 +305,27 @@ fn merge(
         Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+/// Whether replacing `survivor`'s body with `incoming` (the mail body, which becomes the surviving
+/// body) loses nothing: the survivor's present body and the incoming body are each contained in
+/// it, at the supersede threshold. An unreadable survivor preserves nothing; a present body too
+/// short to shingle counts as not contained (the guard errs towards keeping both notes).
+fn replacement_preserves(
+    ctx: &StepCtx<'_>,
+    survivor: &str,
+    incoming: &str,
+    cfg: &SupersedeConfig,
+) -> Result<bool, StepError> {
+    let Some(t) = read_text(ctx, survivor)? else {
+        return Ok(false);
+    };
+    let old = FrontmatterDoc::new(t.as_str()).body().trim().to_owned();
+    let after = incoming.trim();
+    let min = f64::from(cfg.threshold_percent.min(100));
+    let held = |b: &str| cv_text::similar::containment(b, after) * 100.0 >= min;
+    // An empty present body loses nothing when overwritten.
+    Ok((old.is_empty() || held(&old)) && held(incoming))
 }
 
 /// The `publication` of the source row a tracker row belongs to.

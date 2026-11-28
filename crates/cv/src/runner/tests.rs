@@ -924,6 +924,67 @@ fn clip_images_tag_starter_fires_once_and_clip_auto_file_never() {
     assert!(jobs(&ids("daily/day/2026-10-21/c.md")).is_empty());
 }
 
+/// Plan intake-stage-jobs WP-8: a queued `file-as-kind` job checkpointed through `lint` (the step
+/// before the old `clip-enrich` hand-off) resumes into admission: only `intake_admit` runs. (The
+/// active path following the replayed move is `active_path_follows_a_move_fresh_and_on_resume`.)
+#[test]
+fn a_checkpointed_file_as_kind_job_resumes_into_admission() {
+    let f = fixture();
+    let seen: Arc<Mutex<Vec<(usize, cv_actions::StepKind)>>> = Arc::default();
+    let s2 = Arc::clone(&seen);
+    let exec: Arc<dyn StepExecutor> = Arc::new(FnExec(Box::new(move |step, ctx| {
+        s2.lock().unwrap().push((ctx.step_index, step.kind()));
+        Ok(StepOutcome::default())
+    })));
+    let r = runner(&f, exec, Arc::new(SystemClock), 1, "");
+    load_examples(&r);
+    let a = r.config().armed("file-as-kind").cloned().unwrap();
+    let last = a.steps.len() - 1;
+    assert_eq!(a.steps[last].kind(), cv_actions::StepKind::IntakeAdmit);
+    let mut params = Map::new();
+    params.insert("kind".into(), serde_json::json!("blog"));
+    let context = ActionContext {
+        active_path: Some("Clippings/a.md".into()),
+        ..ActionContext::default()
+    };
+    let id = r
+        .enqueue(
+            &a,
+            RunRequest {
+                default_lane: Lane::User,
+                ..RunRequest::command(params, context)
+            },
+        )
+        .unwrap();
+    {
+        let mut db = f.state.lock().unwrap();
+        for i in 0..last {
+            let o = if i == 0 {
+                moved_outcome()
+            } else {
+                StepOutcome::default()
+            };
+            let text = serde_json::to_string(&o).unwrap();
+            db.put_checkpoint(&id, i64::try_from(i).unwrap(), &text, 0)
+                .unwrap();
+        }
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (_stop_tx, stop) = watch::channel(false);
+        let _h = r.spawn_claim_loop(stop);
+        assert_eq!(wait_terminal(&f, &id).await, DbStatus::Done);
+    });
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![(last, cv_actions::StepKind::IntakeAdmit)]
+    );
+}
+
 /// WP-5b no-event-loop proof: `file-as-kind`'s daemon move arrives as `Renamed` (WP-5a:
 /// `crates/cv-vault/src/watcher.rs` move-echo classification, bridge `file_changes`), so the
 /// `["created"]` tag starter does not re-fire `clip-images` for the filed note, while a genuine

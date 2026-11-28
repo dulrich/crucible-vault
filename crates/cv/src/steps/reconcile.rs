@@ -73,22 +73,36 @@ const PROBE_LIMIT: usize = 200;
 pub(crate) struct IntakeReconcile;
 
 impl StepModule for IntakeReconcile {
-    type Params = bool;
+    type Params = Params;
 
-    fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<bool, String> {
+    fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         check_keys(t, kind, "intake_reconcile")?;
-        Ok(get_bool(t, "dry_run")?.unwrap_or(false))
+        Ok(Params {
+            dry_run: get_bool(t, "dry_run")?.unwrap_or(false),
+            guarded: get_bool(t, "guarded")?.unwrap_or(false),
+        })
     }
 
-    fn run(dry_run: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+    fn run(p: Params, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
         let only = only_sources(ctx.params).map_err(StepError::failed)?;
-        let dry = super::params::job_dry_run(ctx, dry_run);
+        let dry = super::params::job_dry_run(ctx, p.dry_run);
         if only {
-            run_sources(dry, ctx)
+            run_sources(dry, p.guarded, ctx)
         } else {
-            run(dry, ctx)
+            run(dry, p.guarded, ctx)
         }
     }
+}
+
+/// The `intake_reconcile` step params.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Params {
+    /// Write nothing (a job param `dry_run` wins).
+    pub(crate) dry_run: bool,
+    /// The preservation guard (plan intake-stage-jobs WP-8): a mail↔RSS replacement proceeds only
+    /// when both bodies are contained in the surviving body. A step param only: no job param or
+    /// RPC sets it.
+    pub(crate) guarded: bool,
 }
 
 /// The only accepted value of the `only` job param.
@@ -252,7 +266,7 @@ const PHASES: &[PhaseRow] = &[
 ];
 
 /// The sources-only run (`only = "sources"`): the phases that follow a `sources.toml` change.
-fn run_sources(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+fn run_sources(dry: bool, guarded: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     let mut v = Vars {
         dry_run: dry,
         only: Some(ONLY_SOURCES),
@@ -261,6 +275,7 @@ fn run_sources(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepErro
     let mut pass = Pass {
         sh: backfill::Shared {
             dry,
+            guarded,
             pre_linked: std::collections::BTreeSet::new(),
             paths: std::collections::HashMap::new(),
         },
@@ -275,7 +290,7 @@ fn run_sources(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepErro
     Ok(out)
 }
 
-fn run(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+fn run(dry: bool, guarded: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     let mut v = Vars {
         dry_run: dry,
         ..Vars::default()
@@ -387,6 +402,7 @@ fn run(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     let mut pass = Pass {
         sh: backfill::Shared {
             dry,
+            guarded,
             pre_linked: std::collections::BTreeSet::new(),
             paths: std::collections::HashMap::new(),
         },

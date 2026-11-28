@@ -397,6 +397,20 @@ resources = { note = false, keys = ["tracker::reconcile"] }
 [[action.steps]]
 type = "intake_reconcile"
 
+# The scheduled form of `intake-reconcile` (plan intake-stage-jobs WP-8; `schedules.toml`, daily):
+# the same run with the preservation guard on. A mail note's body replaces its RSS twin's (and the
+# mail note is trashed) only when both bodies are contained in the surviving body; otherwise the
+# pair is marked `duplicate-of` and both notes stay. Unattended runs never lose a body; the plain
+# action and `cv intake reconcile` stay unguarded and user-started.
+[[action]]
+id = "intake-reconcile-guarded"
+label = "Reconcile intake rows (guarded)"
+group = "Ingest"
+resources = { note = false, keys = ["tracker::reconcile"] }
+[[action.steps]]
+type = "intake_reconcile"
+guarded = true
+
 # One-shot frontmatter backfill of existing intake notes (plan sources-publication-model WP-4): every
 # day-folder note with a `post-id` or `message-id` and no `read` key gets `read: false`, and one with
 # a blank `publication` gets its source record's (by `source`/`author`, else its tracker row's). Never

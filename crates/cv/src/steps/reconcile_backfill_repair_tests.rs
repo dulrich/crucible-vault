@@ -540,3 +540,88 @@ fn rss_then_mail_custom_domain_copy_resolves_into_the_rss_note() {
             .contains("A teaser.")
     );
 }
+
+// ---- the preservation guard (plan intake-stage-jobs WP-8) -------------------------------------
+
+/// Runs the example config's `id` action (its steps, in order) against `w`; the last outcome.
+fn run_example_action(w: &World, id: &str) -> StepOutcome {
+    let c = crate::steps::testkit::example_config();
+    let a = c.armed(id).unwrap_or_else(|| panic!("{id} armed"));
+    let mut last = None;
+    for s in &a.steps {
+        last = Some(execute(s, &mut w.env.ctx()).unwrap());
+    }
+    last.unwrap()
+}
+
+/// An RSS twin whose body the mail body does not contain.
+const TEASER: &str = "A teaser paragraph about harbors lighthouses and migrating geese over cold northern water at dawn.";
+
+#[test]
+fn guarded_action_refuses_a_lossy_replacement_and_marks_the_pair() {
+    let w = zed_world(rss_note(false, TEASER), mail_note(true, LONG));
+    let rss0 = w.env.read("Letters/rss.md").unwrap();
+    let o = run_example_action(&w, "intake-reconcile-guarded");
+    assert_eq!((n(&o, "dup_merged"), n(&o, "dup_marked")), (0, 1));
+    assert_eq!(trashed(&w), 0);
+    assert_eq!(
+        w.env.read("Letters/rss.md").unwrap(),
+        rss0,
+        "survivor body untouched"
+    );
+    let mail = w.env.read("mailnotes/m.md").unwrap();
+    assert!(mail.contains(LONG), "{mail}");
+    assert!(
+        mail.contains("duplicate-of: \"[[Letters/rss]]\"")
+            || mail.contains("duplicate-of: [[Letters/rss]]"),
+        "{mail}"
+    );
+    let row = w.row("mail", "Zed", "m1@zed.example").unwrap();
+    assert_eq!(row.0.note_path.as_deref(), Some("mailnotes/m.md"));
+    let again = run_example_action(&w, "intake-reconcile-guarded");
+    assert_eq!((n(&again, "dup_marked"), n(&again, "dup_merged")), (0, 0));
+}
+
+#[test]
+fn unguarded_action_keeps_todays_rule_on_the_same_pair() {
+    let w = zed_world(rss_note(false, TEASER), mail_note(true, LONG));
+    let o = run_example_action(&w, "intake-reconcile");
+    assert_eq!((n(&o, "dup_merged"), n(&o, "dup_marked")), (1, 0));
+    assert_eq!(trashed(&w), 1);
+    assert!(!w.env.vault().join("mailnotes/m.md").exists());
+    let survivor = w.env.read("Letters/rss.md").unwrap();
+    assert!(survivor.contains(LONG) && !survivor.contains(TEASER));
+}
+
+#[test]
+fn guarded_action_merges_a_contained_pair_as_today() {
+    let stub = "The quick brown fox jumps over the lazy dog while seven wizards quietly box jars.";
+    let w = zed_world(rss_note(false, stub), mail_note(true, LONG));
+    let o = run_example_action(&w, "intake-reconcile-guarded");
+    assert_eq!((n(&o, "dup_merged"), n(&o, "dup_marked")), (1, 0));
+    assert_eq!(trashed(&w), 1);
+    assert!(w.env.read("Letters/rss.md").unwrap().contains(LONG));
+    let row = w.row("mail", "Zed", "m1@zed.example").unwrap();
+    assert_eq!(
+        (row.0.note_path.as_deref(), row.1),
+        (Some("Letters/rss.md"), Some('x'))
+    );
+}
+
+#[test]
+fn guarded_dry_run_writes_nothing_and_counts_the_refused_pair_as_marked() {
+    let mut w = zed_world(rss_note(false, TEASER), mail_note(true, LONG));
+    let (mail0, rss0) = (
+        w.env.read("mailnotes/m.md").unwrap(),
+        w.env.read("Letters/rss.md").unwrap(),
+    );
+    w.env.params.insert("dry_run".into(), Value::Bool(true));
+    let dry = run_example_action(&w, "intake-reconcile-guarded");
+    assert_eq!((n(&dry, "dup_merged"), n(&dry, "dup_marked")), (0, 1));
+    assert_eq!(w.env.read("mailnotes/m.md").unwrap(), mail0);
+    assert_eq!(w.env.read("Letters/rss.md").unwrap(), rss0);
+    assert_eq!(trashed(&w), 0);
+    w.env.params.remove("dry_run");
+    let real = run_example_action(&w, "intake-reconcile-guarded");
+    assert_eq!(repair_vars(&dry), repair_vars(&real));
+}

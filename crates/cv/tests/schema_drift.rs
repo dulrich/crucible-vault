@@ -206,6 +206,7 @@ const STEPS: &[(&str, &str)] = &[
     ("track_mail", ""),
     ("auto_file", ""),
     ("intake_reconcile", "dry_run = true"),
+    ("intake_reconcile", "guarded = true"),
     ("intake_finalize", "path = \"{vars.moved_path}\""),
     ("ignore_video", "mode = \"manual\""),
     ("daily_brief", ""),
