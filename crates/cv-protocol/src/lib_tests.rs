@@ -750,6 +750,12 @@ fn method_markers_match_the_wire() {
         },
         s,
     );
+    check::<m::IntakeRetry>(
+        IntakeRetryParams {
+            path: "Blog/p.md".into(),
+        },
+        s,
+    );
     check::<m::BindNote>(
         BindNoteParams {
             path: "a.md".into(),
@@ -1247,4 +1253,32 @@ fn note_stage_states_round_trip() {
             {"stage": "index", "state": "failed", "attempts": 2},
         ]})
     );
+}
+
+/// Plan intake-stage-jobs WP-5: the note retry request and its result on the wire.
+#[test]
+fn intake_retry_round_trips() {
+    let v = round_trip(&RpcRequest::new(
+        RpcId::Num(3),
+        Request::IntakeRetry(IntakeRetryParams {
+            path: "Blog/p.md".into(),
+        }),
+    ));
+    assert_eq!(v["method"], "intake_retry");
+    assert_eq!(v["params"], json!({"path": "Blog/p.md"}));
+    let r = IntakeRetryResult {
+        cleared: 2,
+        job_id: "j1".into(),
+        status: JobState::Done,
+        message: None,
+        admitted: 1,
+    };
+    let v = round_trip(&r);
+    assert_eq!(
+        v,
+        json!({"cleared": 2, "job_id": "j1", "status": "done", "admitted": 1})
+    );
+    let old: IntakeRetryResult =
+        serde_json::from_value(json!({"cleared": 0, "job_id": "j", "status": "pending"})).unwrap();
+    assert_eq!(old.admitted, 0);
 }

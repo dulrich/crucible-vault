@@ -149,6 +149,13 @@ impl Shared {
 /// Longest `reconcile_intake` waits for its job (plan auto-intake-sprint WP-6).
 pub(super) const RECONCILE_WAIT: Duration = Duration::from_secs(600);
 
+/// The action `intake_retry` enqueues on the note: one `intake_admit` step (`fast`, `needs =
+/// ["active_path"]`; `config/examples/actions.toml`).
+pub(super) const RETRY_ACTION: &str = "clip-auto-file";
+
+/// How long `intake_retry` waits for its admitting job (a fast, model-free step).
+pub(super) const RETRY_WAIT: Duration = Duration::from_secs(60);
+
 /// The step outcome vars of a job's checkpoints, merged in step order (later keys win).
 pub(crate) fn checkpoint_vars(
     cps: &[cv_state::StepCheckpoint],
@@ -188,20 +195,7 @@ impl Shared {
             },
         )
         .await?;
-        let deadline = std::time::Instant::now() + RECONCILE_WAIT;
-        let status = loop {
-            let s = self.job(&started.job_id)?;
-            let settled = matches!(
-                s.status,
-                cv_protocol::JobState::Done
-                    | cv_protocol::JobState::Failed
-                    | cv_protocol::JobState::Cancelled
-            );
-            if settled || std::time::Instant::now() >= deadline {
-                break s;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        };
+        let status = self.settle_job(&started.job_id, RECONCILE_WAIT).await?;
         let counts = if status.status == cv_protocol::JobState::Done {
             let cps = lock(&self.state)
                 .checkpoints(&started.job_id)
@@ -215,6 +209,87 @@ impl Shared {
             status: status.status,
             message: status.message,
             counts,
+        })
+    }
+
+    /// Polls job `job_id` until it is done, failed or cancelled, or `wait` has passed; returns
+    /// its last status.
+    async fn settle_job(&self, job_id: &str, wait: Duration) -> Result<JobStatus, RpcError> {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let s = self.job(job_id)?;
+            let settled = matches!(
+                s.status,
+                cv_protocol::JobState::Done
+                    | cv_protocol::JobState::Failed
+                    | cv_protocol::JobState::Cancelled
+            );
+            if settled || std::time::Instant::now() >= deadline {
+                return Ok(s);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// `intake_retry` (plan intake-stage-jobs WP-5): clears every stage outcome row of the
+    /// intake note at `p.path` (so an exhausted stage reads admissible again), then enqueues
+    /// [`RETRY_ACTION`] on it, whose one `intake_admit` step admits the admissible stages through
+    /// the stage seam, and waits (at most [`RETRY_WAIT`]) for that job. The retry runs no stage
+    /// body and ignores the sweep window. A path that is not an intake note is `NOT_FOUND` and
+    /// clears nothing; so is a missing or disarmed admitting action, refused before any clear.
+    pub(super) async fn intake_retry(
+        &self,
+        p: cv_protocol::IntakeRetryParams,
+    ) -> Result<cv_protocol::IntakeRetryResult, RpcError> {
+        let runner = self.runner_or_err()?;
+        if runner.config().armed(RETRY_ACTION).is_none() {
+            return Err(rpc_err(
+                error_codes::NOT_FOUND,
+                format!("action {RETRY_ACTION:?} is not armed"),
+            ));
+        }
+        let cleared = {
+            let reader = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
+            crate::steps::intake_admit::clear_for_retry(&mut lock(&self.state), &reader, &p.path)
+                .map_err(internal)?
+        };
+        let Some(cleared) = cleared else {
+            return Err(rpc_err(
+                error_codes::NOT_FOUND,
+                format!("not an intake note: {}", p.path),
+            ));
+        };
+        let started = crate::runner::run_action(
+            self,
+            runner,
+            cv_protocol::RunActionParams {
+                action_id: RETRY_ACTION.into(),
+                params: serde_json::Map::new(),
+                context: cv_protocol::ActionContext {
+                    active_path: Some(p.path),
+                    ..cv_protocol::ActionContext::default()
+                },
+            },
+        )
+        .await?;
+        let status = self.settle_job(&started.job_id, RETRY_WAIT).await?;
+        let admitted = if status.status == cv_protocol::JobState::Done {
+            let cps = lock(&self.state)
+                .checkpoints(&started.job_id)
+                .map_err(rpc_from_state)?;
+            checkpoint_vars(&cps)
+                .get("admitted")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(cv_protocol::IntakeRetryResult {
+            cleared: u64::try_from(cleared).unwrap_or(u64::MAX),
+            job_id: started.job_id,
+            status: status.status,
+            message: status.message,
+            admitted,
         })
     }
 }

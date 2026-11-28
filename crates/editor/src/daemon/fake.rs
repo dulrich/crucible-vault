@@ -805,6 +805,10 @@ impl DaemonClient for FakeDaemon {
         self.lock()?.script.run_next_fold(p)
     }
 
+    fn intake_retry(&self, path: &str) -> Result<cv_protocol::IntakeRetryResult> {
+        Ok(self.lock()?.script.run_retry(path))
+    }
+
     fn note_set_bool(&self, p: &cv_protocol::NoteSetBoolParams) -> Result<()> {
         self.mutation("note_set_bool", &p.path)?;
         self.lock()?.script.record_bool(p);

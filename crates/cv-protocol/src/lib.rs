@@ -191,6 +191,11 @@ pub enum Request {
     /// Runs the `intake-reconcile` action and waits (bounded) for it (plan auto-intake-sprint
     /// WP-6) → [`ReconcileIntakeResult`]. An unknown action is `NOT_FOUND`.
     ReconcileIntake(ReconcileIntakeParams),
+    /// Clears every recorded stage outcome of the intake note at `path`, then admits its
+    /// admissible stages through the `clip-auto-file` action and waits (bounded) for that job
+    /// (plan intake-stage-jobs WP-5) → [`IntakeRetryResult`]. The only way an exhausted stage is
+    /// retried. A path that is not a live intake note is `NOT_FOUND` and clears nothing.
+    IntakeRetry(IntakeRetryParams),
     /// The id of the file now at `path` (plan note-identity D2), minted if it has none →
     /// [`BindNoteResult`]. Answered on the daemon's writer thread. A path with no file is
     /// `NOT_FOUND` (never a mint). An old daemon answers `METHOD_NOT_FOUND`.
@@ -328,6 +333,30 @@ pub struct ReconcileIntakeResult {
     /// The step's outcome vars (`null_paths`, `linked`, …); empty unless the job completed.
     #[serde(default)]
     pub counts: serde_json::Map<String, Value>,
+}
+
+/// `intake_retry` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeRetryParams {
+    /// The intake note's vault path.
+    pub path: String,
+}
+
+/// `intake_retry` result (aggregates only, never note text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeRetryResult {
+    /// How many stage outcome rows were cleared.
+    pub cleared: u64,
+    /// The admitting job (`clip-auto-file` on the note).
+    pub job_id: String,
+    /// Its terminal (or, after the bounded wait, last) state.
+    pub status: JobState,
+    /// The failure text of a failed job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Stage jobs the admitting job inserted (0 unless it completed).
+    #[serde(default)]
+    pub admitted: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

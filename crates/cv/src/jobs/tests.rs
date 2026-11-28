@@ -90,6 +90,24 @@ fn parse_accepts_and_rejects() {
     }
 }
 
+/// Plan intake-stage-jobs WP-5: `cv intake retry <note>`; a missing note is a usage error.
+#[test]
+fn intake_retry_parses_and_rejects_a_missing_note() {
+    assert_eq!(
+        parse(&a(&["intake", "retry", "Blog/p.md"])),
+        Some(Command::IntakeRetry("Blog/p.md".into()))
+    );
+    for bad in [
+        &["intake", "retry"][..],
+        &["intake", "retry", "--note"],
+        &["intake", "retry", "a.md", "b.md"],
+    ] {
+        assert_eq!(parse(&a(bad)), None, "{bad:?}");
+        assert_eq!(run(&a(bad)), 2, "{bad:?}");
+    }
+    assert!(USAGE.contains("cv intake retry <vault-path>"));
+}
+
 #[test]
 fn unreachable_daemon_exits_1() {
     let dir = std::env::temp_dir().join(format!("cv-wp11-jobs-{}", std::process::id()));

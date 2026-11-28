@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cv_protocol::{
-    JobState, NextFoldNoteParams, NextFoldNoteResult, ResolveRemovalsParams, ResolveRemovalsResult,
-    SearchResult, ViewResult,
+    IntakeRetryResult, JobState, NextFoldNoteParams, NextFoldNoteResult, ResolveRemovalsParams,
+    ResolveRemovalsResult, SearchResult, ViewResult,
 };
 
 use super::{DaemonError, FakeDaemon, Notification, Result, RunActionParams, emit, terminal};
@@ -49,6 +49,10 @@ pub(super) struct Script {
     removals_calls: Vec<ResolveRemovalsParams>,
     next_fold_reply: Option<NextFoldNoteResult>,
     next_fold_calls: Vec<NextFoldNoteParams>,
+    /// Plan intake-stage-jobs WP-5: the scripted `intake_retry` answer (`None` = a done job that
+    /// cleared and admitted nothing) and every retried path.
+    retry_reply: Option<IntakeRetryResult>,
+    retry_calls: Vec<String>,
 }
 
 impl Script {
@@ -75,6 +79,8 @@ impl Script {
             removals_calls: Vec::new(),
             next_fold_reply: None,
             next_fold_calls: Vec::new(),
+            retry_reply: None,
+            retry_calls: Vec::new(),
         }
     }
 
@@ -144,6 +150,20 @@ impl Script {
         self.next_fold_reply
             .clone()
             .ok_or_else(|| super::super::method_not_found("next_fold_note"))
+    }
+
+    /// Records one `intake_retry`, then answers the scripted result.
+    pub(super) fn run_retry(&mut self, path: &str) -> IntakeRetryResult {
+        self.retry_calls.push(path.to_owned());
+        self.retry_reply
+            .clone()
+            .unwrap_or_else(|| IntakeRetryResult {
+                cleared: 0,
+                job_id: format!("fake-retry-{}", self.retry_calls.len()),
+                status: JobState::Done,
+                message: None,
+                admitted: 0,
+            })
     }
 
     pub(super) fn record_bool(&mut self, p: &cv_protocol::NoteSetBoolParams) {
@@ -297,5 +317,16 @@ impl FakeDaemon {
     /// Every `next_fold_note` request so far, in order.
     pub fn next_fold_calls(&self) -> Result<Vec<NextFoldNoteParams>> {
         Ok(self.lock()?.script.next_fold_calls.clone())
+    }
+
+    /// Scripts the `intake_retry` answer (`None`: a done job that cleared and admitted nothing).
+    pub fn set_retry_reply(&self, r: Option<IntakeRetryResult>) -> Result<()> {
+        self.lock()?.script.retry_reply = r;
+        Ok(())
+    }
+
+    /// Every `intake_retry` path so far, in order.
+    pub fn retry_calls(&self) -> Result<Vec<String>> {
+        Ok(self.lock()?.script.retry_calls.clone())
     }
 }

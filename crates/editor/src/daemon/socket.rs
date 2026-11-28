@@ -313,6 +313,12 @@ impl DaemonClient for SocketDaemon {
         self.call::<m::NextFoldNote>(p.clone())
     }
 
+    fn intake_retry(&self, path: &str) -> Result<cv_protocol::IntakeRetryResult> {
+        self.call::<m::IntakeRetry>(cv_protocol::IntakeRetryParams {
+            path: path.to_owned(),
+        })
+    }
+
     fn subscribe(&self, topics: &[Topic]) -> Result<Receiver<Notification>> {
         let rx = self.rpc.notifications()?;
         let topics = topics.to_vec();

@@ -17,6 +17,8 @@ pub enum Command {
     IntakeReconcile {
         dry_run: bool,
     },
+    /// `cv intake retry <note>`: clear the note's stage outcomes, then admit its stages.
+    IntakeRetry(String),
     /// `cv intake pending [--days N] [--verbose]`: daemon-free (`crate::intake_pending`).
     IntakePending {
         /// `--days`; `None` reads `[intake_converge] window_days`.
@@ -163,6 +165,9 @@ pub fn parse(args: &[String]) -> Option<Command> {
                 }
             }
             Some(Command::IntakePending { days, verbose })
+        }
+        ["intake", "retry", note] if !note.starts_with('-') => {
+            Some(Command::IntakeRetry((*note).to_owned()))
         }
         ["intake", "reconcile"] => Some(Command::IntakeReconcile { dry_run: false }),
         ["intake", "reconcile", "--dry-run"] => Some(Command::IntakeReconcile { dry_run: true }),

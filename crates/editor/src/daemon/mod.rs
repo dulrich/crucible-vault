@@ -230,6 +230,11 @@ pub trait DaemonClient: Send + Sync {
     ) -> Result<cv_protocol::NextFoldNoteResult> {
         Err(method_not_found("next_fold_note"))
     }
+    /// Plan intake-stage-jobs WP-5: clears the intake note's recorded stage outcomes, then admits
+    /// its admissible stages (`cv intake retry`). Defaults to method-not-found (an old daemon).
+    fn intake_retry(&self, _path: &str) -> Result<cv_protocol::IntakeRetryResult> {
+        Err(method_not_found("intake_retry"))
+    }
     /// Plan intake-foundations WP-3: the learned publication hosts as `(host, publication)`,
     /// read-only from the local `state.db` (none before schema v22).
     fn learned_hosts(&self) -> Result<Vec<(String, String)>> {

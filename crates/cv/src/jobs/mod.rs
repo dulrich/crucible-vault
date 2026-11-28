@@ -35,7 +35,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 500;
 
 /// Usage lines (also appended to the top-level `cv --help`).
-pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
+pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
 
 fn page_limit(l: Option<u32>) -> u32 {
     l.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
@@ -127,6 +127,7 @@ fn call(config: &Config, cmd: &Command) -> Result<String> {
         }
         Command::IntakeReconcile { dry_run } => reconcile(&client, *dry_run, false)?,
         Command::SourcesRescan { dry_run } => reconcile(&client, *dry_run, true)?,
+        Command::IntakeRetry(path) => retry(&client, path)?,
         Command::IntakePending { .. } => {
             return Err(anyhow!("cv intake pending runs without the daemon"));
         }
@@ -175,6 +176,35 @@ fn reconcile(client: &Client, dry_run: bool, sources_only: bool) -> Result<Strin
     }
     Ok(render_counts(&r.counts))
 }
+
+/// `cv intake retry <note>` through the daemon (plan intake-stage-jobs WP-5): prints the cleared
+/// row count, the admitting job and the stage jobs it admitted; an admitting job that did not
+/// complete is an error (exit 1).
+fn retry(client: &Client, path: &str) -> Result<String> {
+    let r = client
+        .call_within::<methods::IntakeRetry>(
+            cv_protocol::IntakeRetryParams {
+                path: path.to_owned(),
+            },
+            RETRY_CALL_WAIT,
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    if r.status != JobState::Done {
+        return Err(anyhow!(
+            "retry job {} {}{}",
+            r.job_id,
+            enum_str(r.status),
+            r.message.map(|m| format!(": {m}")).unwrap_or_default()
+        ));
+    }
+    Ok(format!(
+        "cleared={}\njob {}\nadmitted={}\n",
+        r.cleared, r.job_id, r.admitted
+    ))
+}
+
+/// How long `cv intake retry` waits for the daemon (its own bounded wait is 60 s).
+const RETRY_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
 #[cfg(test)]
 mod tests;

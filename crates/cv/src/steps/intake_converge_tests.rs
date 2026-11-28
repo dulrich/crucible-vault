@@ -308,3 +308,42 @@ fn a_sweep_with_nothing_to_do_writes_nothing() {
     );
     assert_eq!(rows(&f), r0);
 }
+
+/// `cv intake retry` (WP-5): a failed and an unfinished stage exhausted at the cap are not
+/// admitted by a sweep; the retry's clear (every row of the note) makes each admissible again, and
+/// the admitting `intake_admit` step admits it. Only the retried note is revived.
+#[test]
+fn a_retry_clears_exhausted_stages_and_admission_takes_them_again() {
+    let f = fx(
+        vec![blog(1), blog(2), blog(3)],
+        "[intake_converge]\nattempt_cap = 1\n",
+    );
+    let (unfinished, failed, other) = (blog(1).0, blog(2).0, blog(3).0);
+    f.sweep(&Seam::default());
+    f.record(&unfinished, Stage::Enrich, &Happened::Ok { skip: None });
+    for p in [&failed, &other] {
+        f.record(p, Stage::Enrich, &Happened::Failed("bad output".into()));
+    }
+    let seam = Seam::default();
+    f.sweep(&seam);
+    assert!(seam.admitted(Stage::Enrich).is_empty(), "exhausted at 1");
+    let reader = cv_index::Reader::open_current(&f.env.fx.index_db).unwrap();
+    for p in [&unfinished, &failed] {
+        let cleared =
+            super::intake_admit::clear_for_retry(&mut f.env.state.lock().unwrap(), &reader, p)
+                .unwrap();
+        assert_eq!(cleared, Some(1), "{p}");
+        let seam = Seam::default();
+        let out = f.run("intake_admit", Some(p), &seam);
+        assert_eq!(seam.admitted(Stage::Enrich), std::slice::from_ref(p), "{p}");
+        assert!(var(&out, "admitted") >= 1);
+    }
+    // The note not retried stays exhausted.
+    let seam = Seam::default();
+    f.sweep(&seam);
+    assert!(
+        !seam.admitted(Stage::Enrich).contains(&other),
+        "{:?}",
+        seam.admitted(Stage::Enrich)
+    );
+}

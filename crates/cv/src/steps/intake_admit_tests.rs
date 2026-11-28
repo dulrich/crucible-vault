@@ -266,3 +266,96 @@ fn a_non_intake_or_unbound_note_is_a_no_op() {
         assert!(f.admitted().is_empty(), "{path}");
     }
 }
+
+/// `cv intake retry`'s clear (WP-5): a path that is not an intake note clears nothing (its rows
+/// stay); an intake note with nothing recorded clears nothing, and admission then takes only what
+/// is admissible.
+#[test]
+fn a_retry_clear_refuses_non_intake_notes_and_clears_nothing_unrecorded() {
+    let note = "Notes/n.md";
+    let config = example();
+    let action = config.armed("stage-file").unwrap().clone();
+    let env = StepEnv::new(
+        LiveFixture::new([(note, "plain\n".to_owned()), (YT, youtube())]),
+        config,
+        action,
+    );
+    let id = {
+        let mut db = env.state.lock().unwrap();
+        db.note_id_bind(YT).unwrap();
+        let id = i64::try_from(db.note_id_bind(note).unwrap().0).unwrap();
+        db.upsert_stage_outcome(&cv_state::StageOutcomeRow {
+            note_id: id,
+            stage: "enrich".into(),
+            outcome: "failed".into(),
+            reason: "x".into(),
+            attempts: 9,
+            fingerprint: "v1:x".into(),
+            first_ms: 1,
+            updated_ms: 1,
+        })
+        .unwrap();
+        id
+    };
+    let reader = cv_index::Reader::open_current(&env.fx.index_db).unwrap();
+    for p in [note, "Missing/m.md", "_custom/t.md"] {
+        let r = super::intake_admit::clear_for_retry(&mut env.state.lock().unwrap(), &reader, p);
+        assert_eq!(r.unwrap(), None, "{p}");
+    }
+    assert_eq!(
+        env.state
+            .lock()
+            .unwrap()
+            .stage_outcomes_for(&[id])
+            .unwrap()
+            .len(),
+        1,
+        "nothing cleared"
+    );
+    let f = Fx { env, path: YT };
+    let before = f.admitted();
+    let r = super::intake_admit::clear_for_retry(&mut f.env.state.lock().unwrap(), &reader, YT);
+    assert_eq!(r.unwrap(), Some(0));
+    assert_eq!(f.admitted(), before, "only what was admissible");
+    assert!(!before.contains(&Stage::Index), "{before:?}");
+}
+
+/// Carried WP-4 clause: Index runs again after a late stage lands. Index reads done once the note
+/// is indexed; a later stage then changes the note, Index reads stale, and admission takes
+/// `stage-index` again.
+#[test]
+fn index_runs_again_after_a_late_stage_lands() {
+    let f = fx(CLIP, &plain_clip());
+    f.settle_all_but(&[Stage::Index]);
+    let search = cv_search::SearchDb::new(f.env.fx.root().join("search.db"));
+    // `search_upsert` blocks on the ambient runtime from this (non-worker) thread.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _rt = rt.enter();
+    let context = active(CLIP);
+    let run = |kind: &str, admitter: &Admitted| {
+        let step = Step::from_table(format!("type = \"{kind}\"").parse().unwrap()).unwrap();
+        let mut ctx = f.env.ctx();
+        ctx.context = &context;
+        ctx.search = Some(&search);
+        ctx.admitter = admitter;
+        execute(&step, &mut ctx).unwrap()
+    };
+    let admitted = |run: &dyn Fn(&str, &Admitted) -> StepOutcome| {
+        let a = Admitted::default();
+        run("intake_admit", &a);
+        a.stages()
+    };
+    assert_eq!(admitted(&run), set(&[Stage::Index]), "not indexed yet");
+    run("search_upsert", &Admitted::default());
+    assert!(admitted(&run).is_empty(), "Index reads done");
+    // A late stage lands and changes the note's body.
+    f.env.fx.write(
+        CLIP,
+        plain_clip().replace("Some clipped", "Enriched clipped"),
+    );
+    assert_eq!(admitted(&run), set(&[Stage::Index]), "Index reads stale");
+}

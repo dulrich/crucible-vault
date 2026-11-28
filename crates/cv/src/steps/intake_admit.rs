@@ -141,6 +141,29 @@ pub(crate) fn admit_or_log(ctx: &StepCtx<'_>, path: &str) -> Option<u64> {
     }
 }
 
+/// `cv intake retry` (plan intake-stage-jobs WP-5): clears every recorded stage outcome of the
+/// intake note at `path`, so its exhausted stages read admissible again; returns how many rows
+/// went, or `None` (nothing cleared) when `path` is not an indexed, in-scope intake note. An
+/// intake note with no bound id yet has no rows (`Some(0)`). It decides and admits nothing: the
+/// caller admits through [`admit_for`] (the `clip-auto-file` action's `intake_admit` step).
+pub(crate) fn clear_for_retry(
+    db: &mut StateDb,
+    reader: &cv_index::Reader,
+    path: &str,
+) -> anyhow::Result<Option<usize>> {
+    if !crate::note_facts::in_scope(path) {
+        return Ok(None);
+    }
+    let q = reader.query();
+    if q.file(path)?.is_none() || crate::note_facts::intake_kind(&q.props(path)?).is_none() {
+        return Ok(None);
+    }
+    match cv_state::IntakeRead::live_note_id(&*db, path)? {
+        Some(id) => Ok(Some(db.clear_stage_outcomes(id, None)?)),
+        None => Ok(Some(0)),
+    }
+}
+
 /// The read handles one decision needs, opened once per caller (the sweep opens them once per
 /// sweep).
 pub(crate) struct Facts {

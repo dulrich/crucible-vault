@@ -1279,3 +1279,57 @@ name = "clip.md"
     assert!(!env.vault().join("Clippings/Spooled.md").exists());
     d.shutdown().await.unwrap();
 }
+
+/// Plan intake-stage-jobs WP-5: `intake_retry` through a real daemon. A path that is not an
+/// intake note is `NOT_FOUND` and enqueues nothing; an intake note with nothing recorded clears
+/// nothing, and its admitting `clip-auto-file` job completes (no stage action is configured, so
+/// nothing is admissible to insert).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn intake_retry_refuses_non_intake_notes_and_admits_through_clip_auto_file() {
+    let env = Env::new();
+    let cfg = PathBuf::from(&env.vars["CV_CONFIG_DIR"]);
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("actions.toml"),
+        "[[action]]\nid = \"clip-auto-file\"\nfast = true\nlabel = \"Admit\"\nneeds = [\"active_path\"]\n[[action.steps]]\ntype = \"intake_admit\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.vault().join("Blog")).unwrap();
+    std::fs::write(
+        env.vault().join("Blog/p.md"),
+        "---\npost-id: https://b.example/1\n---\nA post.\n",
+    )
+    .unwrap();
+    let d = start(&env).await;
+    let c = client(&env);
+    let jobs = |c: &Client| {
+        c.request(Request::JobsList(cv_protocol::JobsListParams::default()))
+            .unwrap()["jobs"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let retry = |c: &Client, path: &str| {
+        c.request(Request::IntakeRetry(cv_protocol::IntakeRetryParams {
+            path: path.into(),
+        }))
+    };
+    let before = jobs(&c);
+    for p in ["a.md", "Blog/missing.md"] {
+        assert_eq!(rpc_code(retry(&c, p)), error_codes::NOT_FOUND, "{p}");
+    }
+    assert_eq!(jobs(&c), before, "nothing enqueued");
+    poll(|| {
+        c.request(Request::BindNote(cv_protocol::BindNoteParams {
+            path: "Blog/p.md".into(),
+        }))
+        .is_ok()
+    });
+    let r: cv_protocol::IntakeRetryResult =
+        serde_json::from_value(retry(&c, "Blog/p.md").unwrap()).unwrap();
+    assert_eq!(r.cleared, 0);
+    assert_eq!(r.status, cv_protocol::JobState::Done, "{r:?}");
+    assert_eq!(r.admitted, 0);
+    assert_eq!(jobs(&c), before + 1, "one admitting job");
+    drop(c);
+    d.shutdown().await.unwrap();
+}

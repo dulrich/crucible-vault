@@ -506,6 +506,7 @@ impl Shared {
             Request::ReconcileIntake(p) => {
                 reply::<m::ReconcileIntake>(self.reconcile_intake(p).await)
             }
+            Request::IntakeRetry(p) => reply::<m::IntakeRetry>(self.intake_retry(p).await),
             Request::Uri(p) => reply::<m::Uri>(self.intake(&p.url).await),
             Request::Status => reply::<m::Status>(match self.status() {
                 Ok(mut s) => {
