@@ -20,7 +20,7 @@ use cv_search::IndexedHashes;
 use cv_state::StateDb;
 
 use super::StageGuard;
-use crate::note_facts::{ATTEMPT_CAP, FactEnv, admissible_now, note_view};
+use crate::note_facts::{FactEnv, admissible_now, note_view};
 use crate::sync::lock;
 
 /// The stage model's guard over the daemon's `StateDb`, vault, index and search database.
@@ -81,7 +81,7 @@ impl ModelGuard {
         let Some(view) = note_view(&env, path)? else {
             return Ok(false);
         };
-        let states = view.states(ATTEMPT_CAP);
+        let states = view.states(crate::note_facts::attempt_cap(config));
         Ok(admissible_now(&states, config, &db, &[])?.contains(&stage))
     }
 }

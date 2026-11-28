@@ -27,3 +27,8 @@ daily = "06:00"
 [[schedule]]
 action = "vault-tidy"
 daily = "04:30"
+
+# plan intake-stage-jobs WP-5: the intake convergence sweep (the daemon also runs it once at start).
+[[schedule]]
+action = "intake-converge"
+every = "1h"

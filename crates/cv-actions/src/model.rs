@@ -249,6 +249,9 @@ step_kinds! {
     /// Admits the stage job of every stage the stage model reads admissible for the run's note
     /// (plan `intake-stage-jobs` WP-4); enqueues only, never writes a note.
     IntakeAdmit = "intake_admit", false, false;
+    /// The intake convergence sweep (plan `intake-stage-jobs` WP-5): runs the admit loop for
+    /// every in-window intake note with an admissible stage; enqueues only, never writes a note.
+    IntakeConverge = "intake_converge", false, false;
 }
 
 /// The reserved id of the built-in action the daemon enqueues after `resolve_removals` (plan

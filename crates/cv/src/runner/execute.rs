@@ -47,6 +47,10 @@ impl StageAdmitter for Spawner<'_> {
             .admit_stage(self.config, action_id, note_path, params)
             .map_err(|e| e.to_string())
     }
+
+    fn budget(&self) -> Option<&Mutex<crate::steps::intake_converge::SweepBudget>> {
+        Some(&self.inner.sweep_budget)
+    }
 }
 
 impl Spawner<'_> {

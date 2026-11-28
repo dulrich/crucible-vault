@@ -1125,7 +1125,7 @@ fn a_failed_filing_after_the_move_is_retried_to_the_end() {
             indexed: None,
         };
         let v = crate::note_facts::note_view(&fe, &p).unwrap().unwrap();
-        v.states(crate::note_facts::ATTEMPT_CAP)
+        v.states(crate::note_facts::attempt_cap(&e.config))
             .into_iter()
             .find(|(s, _)| *s == Stage::AutoFile)
             .unwrap()

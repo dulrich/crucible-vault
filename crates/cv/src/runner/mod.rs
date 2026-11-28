@@ -179,6 +179,9 @@ impl StageGuard for AlwaysRun {
 /// WP-4); their definitions stay for the manual backfill.
 pub(crate) const RETIRED_ACTIONS: [&str; 2] = ["clip-enrich", "intake-enrich"];
 
+/// The convergence sweep's action (plan intake-stage-jobs WP-5).
+pub(crate) const CONVERGE_ACTION: &str = "intake-converge";
+
 /// The manual backfill whose children are kept by the retirement.
 pub(crate) const BACKFILL_ACTION: &str = "intake-enrich-backfill";
 
@@ -387,6 +390,9 @@ pub(crate) struct Inner {
     running: Running,
     finished: Mutex<BTreeMap<String, RunSummary>>,
     cycle: Mutex<HashMap<(String, String), Instant>>,
+    /// The convergence sweep's model-stage budget (plan intake-stage-jobs WP-5): reset by each
+    /// sweep, drawn on by the sweep and by the stage jobs of the notes it started.
+    sweep_budget: Mutex<crate::steps::intake_converge::SweepBudget>,
 }
 
 /// The runner handle (cheap to clone).
@@ -424,6 +430,7 @@ impl Runner {
                 running: Running::default(),
                 finished: Mutex::new(BTreeMap::new()),
                 cycle: Mutex::new(HashMap::new()),
+                sweep_budget: Mutex::default(),
             }),
         }
     }
@@ -546,6 +553,23 @@ impl Runner {
     /// Spawns the scheduler (its first tick is the one start-time catch-up, I4).
     pub fn spawn_scheduler(&self, stop: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(schedule::schedule_loop(self.clone(), stop))
+    }
+
+    /// The one start-time convergence sweep (plan intake-stage-jobs WP-5): enqueues
+    /// [`CONVERGE_ACTION`] when armed, as a background run deduped with its scheduled runs (a new
+    /// schedule's first tick only seeds). The daemon calls it once the runner is up and the spool
+    /// is drained; it picks up the notes whose legacy jobs [`Inner::recover`] retired.
+    pub fn enqueue_startup_sweep(&self) -> Option<String> {
+        let cfg = self.config();
+        let action = cfg.armed(CONVERGE_ACTION)?;
+        let req = RunRequest::schedule(action, self.inner.clock.now_ms());
+        match self.inner.enqueue(action, req) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                tracing::warn!(error = %e, "start-up convergence sweep refused");
+                None
+            }
+        }
     }
 
     /// One scheduler pass at the clock's now; returns the job ids enqueued.

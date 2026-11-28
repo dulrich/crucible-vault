@@ -370,6 +370,20 @@ needs = ["active_path"]
 [[action.steps]]
 type = "intake_admit"
 
+# The intake convergence sweep (plan intake-stage-jobs WP-5): every intake note dated (its `created`
+# value, else its day-folder date; never a file time) within pipelines.toml [intake_converge]
+# window_days, with an admissible stage, runs the one admit loop. Model stages (describe, refine,
+# enrich) draw on [intake_converge] model_budget per sweep, including those its started stage jobs
+# admit. Scheduled (schedules.toml) and run once at daemon start. A sweep with nothing to do writes
+# nothing. Notes outside the window stay with the manual backfill.
+[[action]]
+id = "intake-converge"
+label = "Converge intake notes"
+group = "Ingest"
+resources = { note = false, keys = ["intake::converge"] }
+[[action.steps]]
+type = "intake_converge"
+
 # One-shot reconcile of existing `note` tracker rows (plan auto-intake-sprint WP-6): links NULL-path
 # rows to their notes, probes open blog rows and ticks complete ones. Run by `cv intake reconcile
 # [--dry-run]` (a job param `dry_run = true` writes nothing). The step holds `intake::identity`.

@@ -43,6 +43,8 @@ pub struct PipelinesConfig {
     pub supersede: SupersedeConfig,
     /// `[mail]` (plan auto-intake-sprint WP-4).
     pub mail: MailPipeline,
+    /// `[intake_converge]` (plan intake-stage-jobs WP-5): the convergence sweep.
+    pub intake_converge: IntakeConvergeConfig,
 }
 
 impl PipelinesConfig {
@@ -56,6 +58,12 @@ impl PipelinesConfig {
         }
         if c.blogs.complete_percent > 100 {
             return Err("blogs.complete_percent must be at most 100".into());
+        }
+        if c.intake_converge.window_days == 0 {
+            return Err("intake_converge.window_days must be at least 1".into());
+        }
+        if c.intake_converge.attempt_cap == 0 {
+            return Err("intake_converge.attempt_cap must be at least 1".into());
         }
         if c.supersede.threshold_percent > 100 {
             return Err("supersede.threshold_percent must be at most 100".into());
@@ -220,6 +228,31 @@ impl Default for SupersedeConfig {
         Self {
             window_days: 21,
             threshold_percent: 80,
+        }
+    }
+}
+
+/// `[intake_converge]`: the intake convergence sweep (plan `intake-stage-jobs` WP-5).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct IntakeConvergeConfig {
+    /// The window, in days, dated by the note (its `created` value, else its day-folder date):
+    /// the sweep admits only notes inside it, and `cv intake pending` defaults to it (default 30).
+    pub window_days: u32,
+    /// The attempt cap a failed or unfinished stage is exhausted at (default 3); every stage
+    /// reader (the stage guard, admission, the sweep, the report) takes this value.
+    pub attempt_cap: u32,
+    /// Model-stage jobs (`image_describe`, `transcript_refine`, `intake_enrich`) a sweep may
+    /// insert, counting those its started stages admit until the next sweep (default 20).
+    pub model_budget: u32,
+}
+
+impl Default for IntakeConvergeConfig {
+    fn default() -> Self {
+        Self {
+            window_days: 30,
+            attempt_cap: 3,
+            model_budget: 20,
         }
     }
 }

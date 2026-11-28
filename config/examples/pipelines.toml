@@ -23,6 +23,12 @@ complete_percent = 80           # a probed post is complete when the feed delive
 window_days = 21               # content candidates are notes dated within this many days of the incoming item
 threshold_percent = 80          # containment percent at or above which a text counts as contained in another
 
+# plan intake-stage-jobs WP-5: the convergence sweep (`intake-converge`, schedules.toml).
+[intake_converge]
+window_days = 30               # intake notes dated (created, else day folder) within this many days; cv intake pending's default
+attempt_cap = 3                # a failed or unfinished stage is exhausted after this many attempts
+model_budget = 20              # model-stage jobs (describe, refine, enrich) one sweep and its started stages may insert
+
 [mail]
 enabled = false
 maildir = ""                    # Maildir root outside the vault (new/ and loose *.eml are scanned); empty = unset

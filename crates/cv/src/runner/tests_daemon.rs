@@ -512,6 +512,11 @@ fn example_config_files_load_cleanly() {
     // and at most one service key (the load-time check would have disarmed it otherwise).
     assert!(set.armed(cv_actions::MEDIA_CLEANUP_ACTION).is_some());
     assert_eq!(
+        set.armed("intake-converge")
+            .and_then(|a| a.steps.first().map(cv_actions::Step::kind)),
+        Some(cv_actions::StepKind::IntakeConverge)
+    );
+    assert_eq!(
         set.armed("file-as-kind").and_then(|a| a.stage.as_deref()),
         Some("auto_file")
     );

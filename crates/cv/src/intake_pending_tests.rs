@@ -4,11 +4,18 @@ use std::path::Path;
 use cv_state::{QueueConfig, StageOutcomeRow, StateDb};
 
 use super::*;
+use crate::note_facts::{DAY_MS, parse_created_ms};
 
-/// A synthetic vault: an enriched blog post, a mail note with an enrich miss, an unfiled clip.
+fn today() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+/// A synthetic vault: an enriched blog post, a mail note with an enrich miss, an unfiled clip,
+/// each created today (the window is dated by the note).
 fn vault(root: &Path) -> Sources {
     let v = root.join("vault");
     let w = |p: &str, s: &str| {
+        let s = s.replacen("---\n", &format!("---\ncreated: {}\n", today()), 1);
         let f = v.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, s).unwrap();
@@ -84,7 +91,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
     let now = crate::now_ms() + 1000;
 
     // No state.db at all: no outcomes, no image records; nothing is created.
-    let text = report(&src, now, 30, true).unwrap();
+    let text = report(&src, now, Some(30), true).unwrap();
     assert!(!src.state_db.exists() && !src.search_db.exists());
     assert!(
         text.contains("\nintake notes (last 30 days): 3 blog=1 mail=1 youtube=0 clip=1\n"),
@@ -108,7 +115,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         cv_state::migrate::create_at_version(&src.state_db, 21).unwrap();
     }
     let before = snapshot(dir.path());
-    assert_eq!(report(&src, now, 30, false).unwrap(), {
+    assert_eq!(report(&src, now, Some(30), false).unwrap(), {
         let mut t = text.clone();
         t.truncate(t.find("blog Blog/a.md").unwrap());
         t
@@ -134,7 +141,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         .unwrap();
     }
     let before = snapshot(dir.path());
-    let text = report(&src, now, 30, true).unwrap();
+    let text = report(&src, now, Some(30), true).unwrap();
     assert_unchanged(&before, &snapshot(dir.path()));
     assert_eq!(row(&text, "index"), [0, 3, 0, 0, 0, 0, 0]);
     assert!(
@@ -175,7 +182,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         })
         .unwrap();
         drop(s);
-        let text = report(&src, now, 30, true).unwrap();
+        let text = report(&src, now, Some(30), true).unwrap();
         assert_eq!(row(&text, "index"), want);
         assert!(
             text.contains(&format!("mail Mail/m.md: enrich=unfinished {line}\n")),
@@ -184,7 +191,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
     }
 
     // The window: a clock 31 days on sees nothing.
-    let later = report(&src, now + 31 * DAY_MS, 30, false).unwrap();
+    let later = report(&src, now + 31 * DAY_MS, Some(30), false).unwrap();
     assert!(
         later.contains("\nintake notes (last 30 days): 0 "),
         "{later}"
@@ -192,33 +199,64 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
     assert!(later.starts_with(&format!("vault: {}\n", src.vault.display())));
 }
 
+/// Plan intake-stage-jobs WP-5: the window is dated by the note, never by the file. A note with no
+/// `created` value and an old day-folder date, written just now, is outside; one with an in-window
+/// `created` and an older published date is inside; a note with neither date (or a junk one) is
+/// outside. The default window is `[intake_converge] window_days`; `--days` overrides it.
 #[test]
-fn window_uses_the_created_date_and_falls_back_to_ctime() {
+fn window_is_dated_by_the_note_and_defaults_to_window_days() {
     let dir = tempfile::tempdir().unwrap();
     let src = vault(dir.path());
-    let w = |p: &str, s: &str| std::fs::write(src.vault.join(p), s).unwrap();
+    let w = |p: &str, s: &str| {
+        let f = src.vault.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, s).unwrap();
+    };
     w(
-        "Blog/old.md",
-        "---\npost-id: https://b.example/old\ncreated: 2020-01-02\n---\nx\n",
+        "daily/day/2020-01-02/old.md",
+        "---\npost-id: https://b.example/old\n---\nx\n",
     );
     w(
         "Blog/new.md",
-        "---\npost-id: https://b.example/new\ncreated: 2026-11-26T08:00:00Z\n---\nx\n",
+        &format!(
+            "---\npost-id: https://b.example/new\ncreated: {}T08:00:00Z\npublished: 2019-05-05\n---\nx\n",
+            today()
+        ),
     );
     w(
         "Blog/junk.md",
         "---\npost-id: https://b.example/junk\ncreated: not a date\n---\nx\n",
     );
+    w(
+        "Blog/undated.md",
+        "---\npost-id: https://b.example/u\n---\nx\n",
+    );
     drop(cv_index::Index::create(&src.vault, &src.index_db).unwrap());
     let now = crate::now_ms() + 1000;
-    let text = report(&src, now, 30, true).unwrap();
-    // old: written just now but created in 2020 -> out; new and junk (ctime fallback) -> in.
-    assert!(text.contains("blog=3 "), "{text}");
+    let text = report(&src, now, Some(30), true).unwrap();
+    assert!(text.contains("blog=2 "), "{text}");
+    assert!(text.contains("Blog/new.md"), "{text}");
+    for out in ["old.md", "junk.md", "undated.md"] {
+        assert!(!text.contains(out), "{out}: {text}");
+    }
+    // The configured default, and `--days` over it (a 5000-day window reaches the 2020 day folder).
+    std::fs::create_dir_all(&src.config_dir).unwrap();
+    std::fs::write(
+        src.config_dir.join("pipelines.toml"),
+        "[intake_converge]\nwindow_days = 5000\n",
+    )
+    .unwrap();
+    let text = report(&src, now, None, true).unwrap();
     assert!(
-        text.contains("Blog/new.md") && text.contains("Blog/junk.md"),
+        text.contains("(last 5000 days)") && text.contains("blog=3 "),
         "{text}"
     );
-    assert!(!text.contains("Blog/old.md"), "{text}");
+    assert!(text.contains("daily/day/2020-01-02/old.md"), "{text}");
+    let text = report(&src, now, Some(30), false).unwrap();
+    assert!(
+        text.contains("(last 30 days)") && text.contains("blog=2 "),
+        "{text}"
+    );
     assert_eq!(parse_created_ms("2026-11-01"), Some(20_758 * DAY_MS));
     assert_eq!(
         parse_created_ms("2026-11-01T01:00:00+01:00"),

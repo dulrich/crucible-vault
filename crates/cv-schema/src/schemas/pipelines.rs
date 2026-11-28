@@ -151,6 +151,36 @@ pub static PIPE_SUPERSEDE: Record = Record {
     summary: None,
 };
 
+/// `[intake_converge]` (plan intake-stage-jobs WP-5).
+pub static PIPE_INTAKE_CONVERGE: Record = Record {
+    name: "intake_converge",
+    fields: &[
+        field(
+            "window_days",
+            "Window days",
+            "The sweep admits intake notes dated (by `created`, else the day folder) within this many days; `cv intake pending` defaults to it",
+            POS_U32,
+        )
+        .dflt(D::Int(30)),
+        field(
+            "attempt_cap",
+            "Attempt cap",
+            "A failed or unfinished stage is exhausted after this many attempts",
+            POS_U32,
+        )
+        .dflt(D::Int(3)),
+        field(
+            "model_budget",
+            "Model budget",
+            "Model-stage jobs one sweep may insert, with those its started stages admit until the next sweep",
+            U32,
+        )
+        .dflt(D::Int(20)),
+    ],
+    rules: &[],
+    summary: None,
+};
+
 /// `[image_describe]`.
 pub static PIPE_IMAGE_DESCRIBE: Record = Record {
     name: "image_describe",
@@ -345,6 +375,12 @@ pub static PIPELINES_FILE: Record = Record {
             "Supersede",
             "Intake dedup and supersede",
             Node::Record(&PIPE_SUPERSEDE),
+        ),
+        field(
+            "intake_converge",
+            "Intake convergence",
+            "The intake convergence sweep",
+            Node::Record(&PIPE_INTAKE_CONVERGE),
         ),
         field(
             "mail",

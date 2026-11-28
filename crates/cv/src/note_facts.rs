@@ -4,11 +4,11 @@
 //! later admission and the convergence sweep all read stage states through it; nothing here
 //! writes.
 //!
-//! - [`candidates`]: every intake note path in scope (the population the report and the sweep
-//!   iterate; the window is the caller's).
+//! - [`candidates`]: every intake note path in scope; [`windowed_candidates`]: those whose note
+//!   date ([`intake_date_ms`]: `created`, else the day-folder date, never a file time) is inside
+//!   the window (the one population the report and the convergence sweep iterate).
 //! - [`note_view`]: one note's kind, id, [`NoteFacts`] and recorded outcomes ([`NoteView`]);
-//!   [`NoteView::states`] judges them under an attempt cap ([`ATTEMPT_CAP`] until the cap's config
-//!   home lands).
+//!   [`NoteView::states`] judges them under an attempt cap ([`attempt_cap`], from config).
 //!
 //! **Facts**, per note: the remote image refs (`cv media audit`'s image embeds, as a set), the
 //! `_MD5` image embeds and their `image_descriptions` records (a `failed` record is attempted),
@@ -38,9 +38,12 @@ use cv_state::IntakeRead;
 use crate::steps::intake_kind::{self, Kind};
 use crate::steps::search::NotePrep;
 
-/// The attempt cap a failed or unfinished stage is exhausted at, until `[intake_converge]` in
-/// `pipelines.toml` holds it (plan `intake-stage-jobs` WP-5).
-pub const ATTEMPT_CAP: u32 = 3;
+/// The attempt cap a failed or unfinished stage is exhausted at: `pipelines.toml`
+/// `[intake_converge] attempt_cap` (plan `intake-stage-jobs` WP-5); every stage reader takes it.
+#[must_use]
+pub fn attempt_cap(config: &ConfigSet) -> u32 {
+    config.pipelines().intake_converge.attempt_cap
+}
 
 /// Where the facts are read from.
 pub struct FactEnv<'a> {
@@ -340,4 +343,120 @@ pub(crate) fn admissible_now(
         .map(|(s, _)| *s)
         .filter(|s| cv_ingest::stage::admissible(states, *s, &progress))
         .collect())
+}
+
+/// One day in milliseconds.
+pub(crate) const DAY_MS: i64 = 86_400_000;
+
+/// The frontmatter key holding a note's creation date (the `lint` step's `created_key` default).
+const CREATED_KEY: &str = "created";
+
+/// A note's intake date (plan `intake-stage-jobs` WP-5, "the window is dated by the note, never
+/// by the file"): its `created` value ([`parse_created_ms`]), else the date its day-folder path
+/// carries (`<day folder>/YYYY-MM-DD…/…`, the first segment under `config.day_folder()`); `None`
+/// when it has neither (outside every window). File times are never read.
+#[must_use]
+pub fn intake_date_ms(config: &ConfigSet, path: &str, props: &[cv_index::PropRow]) -> Option<i64> {
+    if let Some(ms) = text_prop(props, CREATED_KEY).and_then(|v| parse_created_ms(&v)) {
+        return Some(ms);
+    }
+    let day = config.day_folder();
+    let rest = path.strip_prefix(day.as_str())?.strip_prefix('/')?;
+    let (segment, _) = rest.split_once('/')?;
+    parse_created_ms(segment.get(..10)?)
+}
+
+/// The start of a `days`-day window ending at `now_ms`.
+#[must_use]
+pub fn window_start(now_ms: i64, days: u32) -> i64 {
+    now_ms.saturating_sub(i64::from(days).saturating_mul(DAY_MS))
+}
+
+/// [`candidates`] whose [`intake_date_ms`] is at or after `since_ms`, in path order: the one
+/// population `cv intake pending` and the convergence sweep iterate.
+pub fn windowed_candidates(
+    reader: &Reader,
+    config: &ConfigSet,
+    since_ms: i64,
+) -> Result<Vec<String>> {
+    let q = reader.query();
+    let mut out = Vec::new();
+    for path in candidates(reader)? {
+        let props = q.props(&path)?;
+        if intake_date_ms(config, &path, &props).is_some_and(|d| d >= since_ms) {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// A creation date as epoch milliseconds: `YYYY-MM-DD` (UTC midnight) optionally followed by
+/// `T`/space and `HH:MM[:SS[.fff]]` and `Z` or `±HH[:MM]` (no offset is UTC). `None` for anything
+/// else.
+pub(crate) fn parse_created_ms(v: &str) -> Option<i64> {
+    let v = v.trim().trim_matches(['"', '\'']);
+    let num = |s: &str, n: usize| -> Option<i64> {
+        (s.len() == n && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let date = v.get(..10)?;
+    let (y, m, d) = (
+        num(&date[..4], 4)?,
+        num(&date[5..7], 2)?,
+        num(&date[8..], 2)?,
+    );
+    if date.as_bytes()[4] != b'-'
+        || date.as_bytes()[7] != b'-'
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+    {
+        return None;
+    }
+    let mut ms = cv_text::days_from_civil(y, m, d) * DAY_MS;
+    let rest = &v[10..];
+    if rest.is_empty() {
+        return Some(ms);
+    }
+    let rest = rest.strip_prefix(['T', ' '])?;
+    let t = rest.get(..5)?;
+    let (hh, mm) = (num(&t[..2], 2)?, num(&t[3..], 2)?);
+    if t.as_bytes()[2] != b':' || hh > 23 || mm > 59 {
+        return None;
+    }
+    ms += (hh * 60 + mm) * 60_000;
+    let mut tail = &rest[5..];
+    if let Some(sec) = tail.strip_prefix(':') {
+        let s = num(sec.get(..2)?, 2)?;
+        if s > 60 {
+            return None;
+        }
+        ms += s * 1000;
+        tail = &sec[2..];
+        if let Some(frac) = tail.strip_prefix('.') {
+            let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            tail = &frac[digits..];
+        }
+    }
+    match tail {
+        "" | "Z" | "z" => Some(ms),
+        _ => {
+            let sign = match tail.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let off = &tail[1..];
+            let (oh, om) = match off.len() {
+                2 => (num(off, 2)?, 0),
+                4 => (num(&off[..2], 2)?, num(&off[2..], 2)?),
+                5 if off.as_bytes()[2] == b':' => (num(&off[..2], 2)?, num(&off[3..], 2)?),
+                _ => return None,
+            };
+            Some(ms - sign * (oh * 60 + om) * 60_000)
+        }
+    }
 }

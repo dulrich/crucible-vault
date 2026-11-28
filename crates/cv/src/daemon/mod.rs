@@ -267,7 +267,6 @@ impl Daemon {
         // precedes the listener's seed and none is ever dropped.
         let (read_tx, read_rx) = tokio::sync::mpsc::unbounded_channel();
         start_event_bridge(&shared, vault_events, read_tx)?;
-        drain_spool(&shared).await;
         let (stop_tx, stop_rx) = watch::channel(false);
         let writer_source: Arc<dyn crate::runner::WriterSource> = Arc::new(Arc::downgrade(&shared));
         let runner = Runner::new(RunnerDeps {
@@ -311,6 +310,10 @@ impl Daemon {
             runner.spawn_scheduler(stop_rx.clone()),
             mail_watch::spawn(runner.clone(), stop_rx.clone()),
         ];
+        // Plan intake-stage-jobs WP-5: the spool drains after the event starter subscribed (a
+        // spooled clip's `created` event starts its intake), then the one start-time sweep.
+        drain_spool(&shared).await;
+        runner.enqueue_startup_sweep();
         tasks.extend([
             tokio::spawn(generation_listener(Arc::clone(&shared), stop_rx.clone())),
             tokio::spawn(read_sync::read_sync_listener(

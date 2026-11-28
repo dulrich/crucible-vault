@@ -1243,3 +1243,39 @@ async fn propose_source_is_read_only_and_not_found_for_unknown_notes() {
     drop(c);
     d.shutdown().await.unwrap();
 }
+
+/// Plan intake-stage-jobs WP-5: the event starter subscribes before the spool drains, so a
+/// spooled clip written at start-up starts its event action (here a plain filing move).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spooled_clip_drained_at_start_is_filed() {
+    let env = Env::new();
+    let cfg = PathBuf::from(&env.vars["CV_CONFIG_DIR"]);
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("actions.toml"),
+        r#"
+[[action]]
+id = "clip-file"
+label = "File clip"
+starters = [{ type = "event", kinds = ["created"], origin = "any", selector = { folder = "Clippings" } }]
+[[action.steps]]
+type = "move"
+path = "{path}"
+to = "Filed"
+name = "clip.md"
+"#,
+    )
+    .unwrap();
+    let r = cv::cli::uri_command(
+        &env.config(),
+        "obsidian://new?vault=Synth&file=Clippings%2FSpooled&content=clipped",
+    )
+    .unwrap();
+    assert_eq!(r, UriResult::Spooled);
+    let d = start(&env).await;
+    let filed = env.vault().join("Filed/clip.md");
+    poll(|| filed.exists());
+    assert_eq!(std::fs::read_to_string(&filed).unwrap(), "clipped");
+    assert!(!env.vault().join("Clippings/Spooled.md").exists());
+    d.shutdown().await.unwrap();
+}

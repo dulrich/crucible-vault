@@ -44,14 +44,14 @@ fn parse_accepts_and_rejects() {
     assert_eq!(
         parse(&a(&["intake", "pending"])),
         Some(Command::IntakePending {
-            days: 30,
+            days: None,
             verbose: false
         })
     );
     assert_eq!(
         parse(&a(&["intake", "pending", "--verbose", "--days", "7"])),
         Some(Command::IntakePending {
-            days: 7,
+            days: Some(7),
             verbose: true
         })
     );

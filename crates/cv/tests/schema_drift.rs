@@ -238,6 +238,7 @@ const STEPS: &[(&str, &str)] = &[
     ("intake_frontmatter_backfill", "dry_run = true"),
     ("media_cleanup", ""),
     ("intake_admit", ""),
+    ("intake_converge", ""),
 ];
 
 const ACTION_FULL: &str = r#"
@@ -321,6 +322,11 @@ complete_percent = 75
 [supersede]
 window_days = 14
 threshold_percent = 70
+
+[intake_converge]
+window_days = 21
+attempt_cap = 4
+model_budget = 10
 
 [mail]
 enabled = true

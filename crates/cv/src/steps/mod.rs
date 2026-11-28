@@ -35,6 +35,7 @@
 //! | `IntakeFrontmatterBackfill` | [`intake_frontmatter_backfill`] | sources-publication-model WP-4 |
 //! | `MediaCleanup` | [`media_cleanup`] | intake-removals-sources-rescan WP-4 |
 //! | `IntakeAdmit` | [`intake_admit`] | intake-stage-jobs WP-4 |
+//! | `IntakeConverge` | [`intake_converge`] | intake-stage-jobs WP-5 |
 //!
 //! A module's `run` runs on a blocking thread inside a claimed job (I3 holds for the job's
 //! resource keys). It reads with [`StepCtx::read`] (content + hash) and mutates **only** through
@@ -75,6 +76,9 @@ pub mod image_describe;
 pub mod intake_admit;
 #[cfg(test)]
 mod intake_admit_tests;
+pub mod intake_converge;
+#[cfg(test)]
+mod intake_converge_tests;
 pub mod intake_enrich;
 #[cfg(test)]
 mod intake_enrich_tests;
@@ -413,6 +417,12 @@ pub trait StageAdmitter {
         note_path: &str,
         params: Map<String, Value>,
     ) -> Result<Admission, String>;
+
+    /// The runner's convergence-sweep budget (plan intake-stage-jobs WP-5); `None` outside a
+    /// runner (no budget: every admission is unbudgeted).
+    fn budget(&self) -> Option<&Mutex<intake_converge::SweepBudget>> {
+        None
+    }
 }
 
 /// Outside a runner: no admission.
@@ -810,6 +820,7 @@ step_modules! {
     IntakeFrontmatterBackfill => intake_frontmatter_backfill::IntakeFrontmatterBackfill,
     MediaCleanup => media_cleanup::MediaCleanup,
     IntakeAdmit => intake_admit::IntakeAdmit,
+    IntakeConverge => intake_converge::IntakeConverge,
     RunAction => RunActionStep,
 }
 

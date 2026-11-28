@@ -111,6 +111,10 @@ fn example_config_arms_the_nine_stage_actions() {
             );
         }
     }
+    // Plan intake-stage-jobs WP-5: the convergence sweep.
+    let sweep = c.armed("intake-converge").expect("intake-converge armed");
+    assert_eq!(sweep.steps.len(), 1);
+    assert_eq!(sweep.steps[0].kind(), cv_actions::StepKind::IntakeConverge);
     let file = c.armed("file-as-kind").unwrap();
     assert_eq!(file.stage.as_deref(), Some("auto_file"));
     assert_eq!(file.steps[0].kind(), cv_actions::StepKind::Move);

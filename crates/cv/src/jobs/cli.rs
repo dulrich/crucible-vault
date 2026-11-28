@@ -19,7 +19,8 @@ pub enum Command {
     },
     /// `cv intake pending [--days N] [--verbose]`: daemon-free (`crate::intake_pending`).
     IntakePending {
-        days: u32,
+        /// `--days`; `None` reads `[intake_converge] window_days`.
+        days: Option<u32>,
         verbose: bool,
     },
     /// `cv sources rescan [--dry-run]`: the sources-only reconcile.
@@ -152,12 +153,12 @@ pub fn parse(args: &[String]) -> Option<Command> {
             Some(Command::IntakeList(p))
         }
         ["intake", "pending", rest @ ..] => {
-            let (mut days, mut verbose) = (crate::intake_pending::DEFAULT_DAYS, false);
+            let (mut days, mut verbose) = (None, false);
             let mut it = rest.iter();
             while let Some(a) = it.next() {
                 match *a {
                     "--verbose" => verbose = true,
-                    "--days" => days = it.next()?.parse().ok().filter(|d| *d > 0)?,
+                    "--days" => days = Some(it.next()?.parse().ok().filter(|d| *d > 0)?),
                     _ => return None,
                 }
             }

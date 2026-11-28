@@ -147,7 +147,7 @@ impl Fx {
         let v = crate::note_facts::note_view(&fe, self.path)
             .unwrap()
             .unwrap();
-        v.states(crate::note_facts::ATTEMPT_CAP)
+        v.states(crate::note_facts::attempt_cap(&self.env.config))
     }
 
     fn open_breaker(&self, svc: &str) {

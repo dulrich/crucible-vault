@@ -9,7 +9,7 @@ use serde_json::json;
 use super::stage_record::{Env, Happened, LEFT_IN_PLACE, happened, record};
 use super::testkit::{StepEnv, active, config_of};
 use super::{DeferCause, StepError, StepOutcome};
-use crate::note_facts::{ATTEMPT_CAP, FactEnv, note_view};
+use crate::note_facts::{FactEnv, note_view};
 
 const P: &str = "Clips/v.md";
 
@@ -120,7 +120,7 @@ impl Fx {
             indexed: None,
         };
         let v = note_view(&fe, P).unwrap().unwrap();
-        v.states(ATTEMPT_CAP)
+        v.states(crate::note_facts::attempt_cap(&self.env.config))
             .into_iter()
             .find(|(s, _)| *s == stage)
             .unwrap()

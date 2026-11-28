@@ -518,6 +518,14 @@ pub static INTAKE_ADMIT: Record = Record {
     summary: None,
 };
 
+/// `intake_converge` — `crates/cv/src/steps/intake_converge.rs` (no step params; the convergence sweep: admits the stages of every in-window intake note, plan `intake-stage-jobs` WP-5).
+pub static INTAKE_CONVERGE: Record = Record {
+    name: "intake_converge",
+    fields: &[],
+    rules: &[],
+    summary: None,
+};
+
 /// `removals_review` — `crates/cv/src/steps/removals_review.rs` (`parse`; plan `round-23-daemon-memory-mail-enrich-fanfic` WP-6).
 pub static REMOVALS_REVIEW: Record = Record {
     name: "removals_review",
