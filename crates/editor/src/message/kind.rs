@@ -95,6 +95,8 @@ impl Message {
             Self::Tabs(m) => m.kind(),
             Self::Reading(m) => m.kind(),
             Self::Removals(m) => m.kind(),
+            Self::IntakeChip(crate::message::IntakeChipMsg::Retry) => MsgKind::Input,
+            Self::IntakeChip(_) => MsgKind::Completion,
             Self::Explorer(m) => m.kind(),
             Self::Palette(m) => m.kind(),
             Self::Panels(m) => m.kind(),

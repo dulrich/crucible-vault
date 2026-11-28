@@ -37,6 +37,7 @@ mod files;
 mod holds;
 mod identity;
 mod image_tab;
+pub mod intake_chip;
 mod menu;
 pub mod pdf_tab;
 mod removals;
@@ -595,6 +596,8 @@ pub struct App {
     opening: settle::Opening,
     /// Plan WP-R4: the last settle / open request number.
     req_seq: u64,
+    /// Plan intake-stage-jobs WP-7: the focused intake note's stage chip.
+    pub intake_chip: intake_chip::IntakeChip,
 }
 
 /// A quit in progress: the saves it waits on, and whether one failed.
@@ -733,6 +736,7 @@ impl App {
             deferred: Vec::new(),
             opening: settle::Opening::new(),
             req_seq: 0,
+            intake_chip: intake_chip::IntakeChip::default(),
         };
         // Plan round-17 WP-6: the restored section; a panel section makes the panels live.
         if let Some(s) = app.ui.side.0 {

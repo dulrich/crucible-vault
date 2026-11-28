@@ -67,6 +67,7 @@ mod holds;
 mod image_menu;
 mod image_pins;
 mod index_follow;
+mod intake_chip;
 mod link_typeahead;
 mod note_identity;
 mod reconnect;

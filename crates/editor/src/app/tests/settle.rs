@@ -107,7 +107,12 @@ fn reopening_before_the_first_open_completes_yields_one_bound_tab() {
     let _ = app.update(Message::Panes(PanesMsg::Close(target)));
     open_unpumped(&mut app, "r4r/b.md");
     let first = queued(&mut app);
-    assert_eq!(first.len(), 2, "two opens in flight");
+    // The pane close refocuses `a.md`, whose intake stage chip read (WP-7) also queues.
+    let opens = first
+        .iter()
+        .filter(|m| matches!(m, Message::NoteOpened { .. }))
+        .count();
+    assert_eq!(opens, 2, "two opens in flight");
     for m in first {
         let _ = app.send(m);
     }

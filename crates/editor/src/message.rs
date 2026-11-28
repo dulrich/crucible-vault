@@ -30,6 +30,8 @@ pub enum Message {
     Reading(ReadingMsg),
     /// Plan intake-removals-sources-rescan WP-6: the removal review commands and their answers.
     Removals(RemovalsMsg),
+    /// Plan intake-stage-jobs WP-7: the focused intake note's stage chip.
+    IntakeChip(IntakeChipMsg),
     Explorer(ExplorerMsg),
     Switcher(SwitcherMsg),
     Palette(PaletteMsg),
@@ -252,6 +254,25 @@ pub enum PdfTabMsg {
     },
     /// A click on an inline embed: open the PDF tab scrolled to 0-based `page`.
     EmbedOpen { path: String, page: usize },
+}
+
+/// Plan intake-stage-jobs WP-7: the intake stage chip (`app/intake_chip.rs`).
+#[derive(Debug, Clone)]
+pub enum IntakeChipMsg {
+    /// The `note_stages` answer for `path` (`Err`: no chip).
+    Loaded {
+        path: String,
+        result: Result<cv_protocol::NoteStagesResult, String>,
+    },
+    /// The chip's refresh tick (subscribed only while the chip shows).
+    Tick,
+    /// The chip's Retry click.
+    Retry,
+    /// The `intake_retry` answer for `path`.
+    Retried {
+        path: String,
+        result: Result<cv_protocol::IntakeRetryResult, String>,
+    },
 }
 
 /// Plan intake-removals-sources-rescan WP-6: removal review (palette commands, daemon answers).

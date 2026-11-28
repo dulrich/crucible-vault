@@ -1,0 +1,230 @@
+//! Plan intake-stage-jobs WP-7: the intake stage chip of the focused note — what an unfinished
+//! intake note's stages are doing (running, waiting for a service, failed with a retry, or
+//! quietly pending), read from the daemon's `note_stages` off the UI thread.
+//!
+//! Requests: one `note_stages` per change of the focused note (open, tab switch, pane focus),
+//! one after a retry, and a bounded refresh every [`REFRESH_EVERY`] only while the chip is
+//! showing. A finished, not-purchased (all skipped) or non-intake note shows nothing and costs
+//! the one request per focus; `NOT_FOUND` / an older daemon's `METHOD_NOT_FOUND` (any failed
+//! read) means "no chip", never a user-facing error.
+
+use cv_protocol::{NoteStagesResult, StageNow, StageStateWire};
+use iced::Task;
+use iced::widget::{button, container, row, text};
+use iced::{Element, Length};
+
+use super::App;
+use crate::message::{IntakeChipMsg, Message};
+use crate::theme::Tokens;
+
+/// The chip's refresh interval while it is showing (nothing ticks otherwise).
+pub const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the chip shows, one state at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChipState {
+    /// A stage's job is running.
+    Running(String),
+    /// A stage waits for `service`.
+    Waiting { stage: String, service: String },
+    /// A stage failed (or exhausted its attempts): offers retry.
+    Failed(String),
+    /// Some stage is still pending / queued (the quiet form).
+    Pending(String),
+}
+
+impl ChipState {
+    /// The chip's text (stage and service names from the wire, never a path).
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Running(s) => format!("{s}: running"),
+            Self::Waiting { stage, service } => format!("{stage}: waiting for {service}"),
+            Self::Failed(s) => format!("failed: {s}"),
+            Self::Pending(s) => format!("pending: {s}"),
+        }
+    }
+}
+
+/// The chip of a `note_stages` answer, by precedence running > waiting for a service >
+/// failed/exhausted > pending; `None` for a finished note (every stage done or skipped, which
+/// includes a not-purchased note).
+#[must_use]
+pub fn chip_state(r: &NoteStagesResult) -> Option<ChipState> {
+    let unsettled =
+        |s: &StageStateWire| !matches!(s, StageStateWire::Done | StageStateWire::Skipped { .. });
+    let first_unsettled = r.states.stages.iter().find(|s| unsettled(&s.state))?;
+    if let Some(a) = r.activity.iter().find(|a| a.now == StageNow::Running) {
+        return Some(ChipState::Running(a.stage.clone()));
+    }
+    if let Some((stage, service)) = r.activity.iter().find_map(|a| match &a.now {
+        StageNow::WaitingService { service } => Some((a.stage.clone(), service.clone())),
+        _ => None,
+    }) {
+        return Some(ChipState::Waiting { stage, service });
+    }
+    if let Some(s) = r.states.stages.iter().find(|s| {
+        matches!(
+            s.state,
+            StageStateWire::Failed { .. } | StageStateWire::Exhausted { .. }
+        )
+    }) {
+        return Some(ChipState::Failed(s.stage.clone()));
+    }
+    // Pending, unfinished, stuck, queued, waiting on a key or merely idle (the AutoFile stage
+    // reads idle while its `file-as-kind` job runs): the quiet pending form, never a failure.
+    Some(ChipState::Pending(first_unsettled.stage.clone()))
+}
+
+/// The chip's state: the focused note it follows and the last answer for it.
+#[derive(Debug, Default)]
+pub struct IntakeChip {
+    /// The focused note's path the chip follows (`None`: no note focused).
+    pub path: Option<String>,
+    /// The last `note_stages` answer for `path` (`None`: not intake, unknown or not yet read).
+    pub stages: Option<NoteStagesResult>,
+    /// A `note_stages` read is in flight.
+    pub loading: bool,
+    /// A retry is in flight.
+    pub retrying: bool,
+}
+
+impl IntakeChip {
+    /// What the chip shows now (`None`: no chip).
+    #[must_use]
+    pub fn state(&self) -> Option<ChipState> {
+        self.stages.as_ref().and_then(chip_state)
+    }
+}
+
+impl App {
+    /// The update post-pass: when the focused note changed, follow it and read its stages.
+    pub(super) fn intake_chip_follow(&mut self) -> Task<Message> {
+        let now = self.active_note().map(|t| t.path.to_owned());
+        if now == self.intake_chip.path {
+            return Task::none();
+        }
+        self.intake_chip = IntakeChip {
+            path: now,
+            ..IntakeChip::default()
+        };
+        self.intake_chip_fetch()
+    }
+
+    /// Reads the followed note's stages off the UI thread (nothing without a daemon).
+    fn intake_chip_fetch(&mut self) -> Task<Message> {
+        let Some(path) = self.intake_chip.path.clone() else {
+            return Task::none();
+        };
+        if self.daemon.is_none() || self.intake_chip.loading {
+            return Task::none();
+        }
+        self.intake_chip.loading = true;
+        let p = path.clone();
+        self.rpc(
+            move |d| d.note_stages(&p).map_err(|e| e.to_string()),
+            move |result| Message::IntakeChip(IntakeChipMsg::Loaded { path, result }),
+        )
+    }
+
+    pub(super) fn update_intake_chip(&mut self, m: IntakeChipMsg) -> Task<Message> {
+        match m {
+            IntakeChipMsg::Loaded { path, result } => {
+                if self.intake_chip.path.as_deref() != Some(path.as_str()) {
+                    return Task::none();
+                }
+                self.intake_chip.loading = false;
+                self.intake_chip.stages = match result {
+                    Ok(r) => Some(r),
+                    Err(e) => {
+                        tracing::debug!(error = %e, "note_stages: no chip");
+                        None
+                    }
+                };
+                Task::none()
+            }
+            IntakeChipMsg::Tick => {
+                if self.intake_chip.state().is_some() && !self.intake_chip.retrying {
+                    return self.intake_chip_fetch();
+                }
+                Task::none()
+            }
+            IntakeChipMsg::Retry => {
+                let Some(path) = self.intake_chip.path.clone() else {
+                    return Task::none();
+                };
+                if self.intake_chip.retrying || self.daemon.is_none() {
+                    return Task::none();
+                }
+                self.intake_chip.retrying = true;
+                let p = path.clone();
+                self.rpc(
+                    move |d| d.intake_retry(&p).map_err(|e| e.to_string()),
+                    move |result| Message::IntakeChip(IntakeChipMsg::Retried { path, result }),
+                )
+            }
+            IntakeChipMsg::Retried { path, result } => {
+                if self.intake_chip.path.as_deref() != Some(path.as_str()) {
+                    return Task::none();
+                }
+                self.intake_chip.retrying = false;
+                match result {
+                    Err(e) => self.status.set_error(format!("Retry failed: {e}")),
+                    Ok(r) if r.status == cv_protocol::JobState::Failed => {
+                        let msg = r.message.unwrap_or_else(|| "the retry job failed".into());
+                        self.status.set_error(format!("Retry failed: {msg}"));
+                    }
+                    Ok(_) => {}
+                }
+                self.intake_chip_fetch()
+            }
+        }
+    }
+
+    /// The chip's tick: only while the chip is showing.
+    pub(super) fn intake_chip_subscription(&self) -> iced::Subscription<Message> {
+        if self.intake_chip.state().is_some() {
+            iced::time::every(REFRESH_EVERY).map(|_| Message::IntakeChip(IntakeChipMsg::Tick))
+        } else {
+            iced::Subscription::none()
+        }
+    }
+
+    /// The chip for the focused pane (`None`: no chip).
+    pub(super) fn intake_chip_view<'a>(&self, t: Tokens) -> Option<Element<'a, Message>> {
+        let state = self.intake_chip.state()?;
+        let col = match state {
+            ChipState::Failed(_) => t.error_text,
+            ChipState::Pending(_) => t.text_faint,
+            _ => t.text_dim,
+        };
+        let mut bar = row![text(state.label()).size(12).color(col.to_color())]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
+        if matches!(state, ChipState::Failed(_)) {
+            let retry = if self.intake_chip.retrying {
+                button(text("Retrying…").size(12))
+            } else {
+                button(text("Retry").size(12)).on_press(Message::IntakeChip(IntakeChipMsg::Retry))
+            };
+            bar = bar.push(retry);
+        }
+        Some(
+            container(
+                container(bar)
+                    .padding([2, 8])
+                    .style(move |_| container::Style {
+                        background: Some(t.panel_2.to_color().into()),
+                        border: iced::Border {
+                            color: col.to_color(),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            )
+            .width(Length::Fill)
+            .into(),
+        )
+    }
+}

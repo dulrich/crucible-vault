@@ -26,6 +26,7 @@ impl App {
         let auto = self.schedule_settings_autosave();
         let restore = self.restore_places(&views_before);
         let persist = self.schedule_persist();
+        let chip = self.intake_chip_follow();
         // `Select` / `DragPress` set `strip_press`: a press on a visible tab must not move the
         // strip under the pointer.
         let strip = if std::mem::take(&mut self.strip_press) {
@@ -34,7 +35,7 @@ impl App {
             self.scroll_tabs_into_view(&views_before)
         };
         let deferred = Task::batch(std::mem::take(&mut self.deferred));
-        let extra: Vec<Task<Message>> = [deferred, flush, auto, restore, persist, strip]
+        let extra: Vec<Task<Message>> = [deferred, flush, auto, restore, persist, strip, chip]
             .into_iter()
             .filter(|t| t.units() > 0)
             .collect();
@@ -202,6 +203,7 @@ impl App {
                 return self.removals_click(note, op);
             }
             Message::Removals(m) => return self.update_removals(m),
+            Message::IntakeChip(m) => return self.update_intake_chip(m),
             Message::Reading(crate::message::ReadingMsg::ToggleTask { path, line }) => {
                 return self.toggle_task(&path, line);
             }
@@ -675,6 +677,8 @@ impl App {
                 None
             }),
             crate::palette::subscription(&self.palette, self.panels.visible),
+            // Plan intake-stage-jobs WP-7: the chip's refresh, only while it shows.
+            self.intake_chip_subscription(),
             // plan round-5 WP-3: a 1 s expiry tick while a notice is up (shares PaletteMsg::Tick).
             if self.status.notice.is_some() && self.palette.jobs.toast.is_none() {
                 iced::time::every(std::time::Duration::from_secs(1))

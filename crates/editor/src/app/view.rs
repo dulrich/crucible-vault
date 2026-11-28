@@ -553,6 +553,11 @@ impl App {
                     gone_pill(d.buffer.note_id(), reading, t)
                 },
             );
+        // Plan intake-stage-jobs WP-7: the intake stage chip's stable slot (focused pane only).
+        let chip: Element<'a, Message> = focused
+            .then(|| self.intake_chip_view(t))
+            .flatten()
+            .unwrap_or_else(|| Space::new().into());
         let body: Element<'a, Message> = match ps.active_tab() {
             Some(tab) => self.tab_body(tab),
             None => text("No file open").color(t.text_faint.to_color()).into(),
@@ -564,6 +569,7 @@ impl App {
             crate::find::view(pane, ps.find.as_ref(), t),
             nav_bar,
             gone_pill,
+            chip,
             body,
         ]
         .spacing(4);
