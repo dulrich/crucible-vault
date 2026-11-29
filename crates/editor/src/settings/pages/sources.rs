@@ -47,9 +47,8 @@ pub struct SourcesState {
     /// The last "Create Source from note" answer's notes and offer (plan
     /// sources-publication-model WP-7).
     pub from_note: Option<super::sources_propose::FromNote>,
-    /// The learned publication hosts `(host, publication)`, listed read-only (plan
-    /// intake-foundations WP-3).
-    pub learned: Vec<(String, String)>,
+    /// The learned publication hosts, listed read-only (plan intake-foundations WP-3).
+    pub learned: Vec<cv_state::LearnedHost>,
 }
 
 /// Sources page messages (wrapped in [`SettingsMsg::Sources`]).
@@ -429,15 +428,15 @@ fn badge<'a>(label: &'static str, t: theme::Tokens) -> Element<'a, Message> {
     text(label).size(11).color(t.text_faint.to_color()).into()
 }
 
-/// The learned hosts `(host, publication)` grouped per publication (publications and hosts
-/// sorted), for the read-only list (plan intake-foundations WP-3).
+/// The learned hosts grouped per publication (publications and hosts sorted), for the read-only
+/// list (plan intake-foundations WP-3).
 #[must_use]
-pub fn learned_by_publication(rows: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+pub fn learned_by_publication(rows: &[cv_state::LearnedHost]) -> Vec<(String, Vec<String>)> {
     let mut m: std::collections::BTreeMap<&str, Vec<String>> = std::collections::BTreeMap::new();
-    for (host, publication) in rows {
-        m.entry(publication.as_str())
+    for h in rows {
+        m.entry(h.publication.as_str())
             .or_default()
-            .push(host.clone());
+            .push(h.host.clone());
     }
     m.into_iter()
         .map(|(p, mut hosts)| {
@@ -449,7 +448,7 @@ pub fn learned_by_publication(rows: &[(String, String)]) -> Vec<(String, Vec<Str
 }
 
 /// The read-only "Learned hosts" list: one line per publication, no edit or delete control.
-fn learned_view<'a>(rows: &[(String, String)], t: theme::Tokens) -> Element<'a, Message> {
+fn learned_view<'a>(rows: &[cv_state::LearnedHost], t: theme::Tokens) -> Element<'a, Message> {
     let groups = learned_by_publication(rows);
     if groups.is_empty() {
         return Space::new().into();

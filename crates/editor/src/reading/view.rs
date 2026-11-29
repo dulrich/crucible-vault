@@ -12,6 +12,7 @@ use editor_model::visible::{Occurrence, VisRun, link_label};
 
 mod callout;
 mod embeds;
+mod table;
 
 use super::{Doc, ReadingStore};
 use crate::find::ReadingPaint;
@@ -459,29 +460,7 @@ fn block<'a>(cx: &Ctx<'a, '_>, b: &'a Block) -> Element<'a, Message> {
             header,
             rows,
             alignments,
-        } => {
-            let cell =
-                |c: &'a editor_model::render::Cell, i: usize, bold: bool| -> Element<'a, Message> {
-                    let align = match alignments.get(i) {
-                        Some(Align::Center) => iced::alignment::Horizontal::Center,
-                        Some(Align::Right) => iced::alignment::Horizontal::Right,
-                        _ => iced::alignment::Horizontal::Left,
-                    };
-                    container(cell_view(cx, c, bold))
-                        .padding(4)
-                        .width(Length::FillPortion(1))
-                        .align_x(align)
-                        .into()
-                };
-            let mut lines: Vec<Element<'a, Message>> = vec![
-                row(header.iter().enumerate().map(|(i, c)| cell(c, i, true))).into(),
-                rule::horizontal(1).into(),
-            ];
-            for r in rows {
-                lines.push(row(r.iter().enumerate().map(|(i, c)| cell(c, i, false))).into());
-            }
-            boxed(column(lines).into(), t, t.line)
-        }
+        } => table::table_view(cx, header, rows, alignments),
         Block::Callout {
             id,
             kind,
@@ -595,29 +574,6 @@ fn image_view<'a>(cx: &Ctx<'a, '_>, i: &'a editor_model::render::Image) -> Eleme
         Some(href) => linked_image(cx, img, href, &i.src, i.remote),
         None => img,
     }
-}
-
-/// Plan round-25 WP-2: a table cell's parts in source order — inline runs as text, images as
-/// the same element as a top-level [`Block::Image`] (one run slot each, as the visible walk
-/// assigns them). The cell's `FillPortion` width bounds each image: it shrinks to fit, and an
-/// explicit `|N` width is a maximum.
-fn cell_view<'a>(
-    cx: &Ctx<'a, '_>,
-    c: &'a editor_model::render::Cell,
-    bold: bool,
-) -> Element<'a, Message> {
-    if let [CellPart::Inlines(inlines)] = c.as_slice() {
-        return inlines_view(cx, inlines, 15.0, None, bold);
-    }
-    if c.is_empty() {
-        return inlines_view(cx, &[], 15.0, None, bold);
-    }
-    column(c.iter().map(|part| match part {
-        CellPart::Inlines(inlines) => inlines_view(cx, inlines, 15.0, None, bold),
-        CellPart::Image(img) => container(image_view(cx, img)).width(Length::Fill).into(),
-    }))
-    .spacing(4)
-    .into()
 }
 
 /// Whether a task's item text is struck through (Crucible theme.css ~616-621: `[-]` only).

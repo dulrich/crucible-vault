@@ -241,15 +241,6 @@ pub trait DaemonClient: Send + Sync {
     fn note_stages(&self, _id: NoteId) -> Result<cv_protocol::NoteStagesResult> {
         Err(method_not_found("note_stages"))
     }
-    /// Plan intake-foundations WP-3: the learned publication hosts as `(host, publication)`,
-    /// read-only from the local `state.db` (none before schema v22).
-    fn learned_hosts(&self) -> Result<Vec<(String, String)>> {
-        let r = cv_state::StateReader::open(self.state_db())?;
-        Ok(r.learned_hosts()?
-            .into_iter()
-            .map(|h| (h.host, h.publication))
-            .collect())
-    }
     /// Subscribes to `topics`; notifications arrive on the returned channel, which closes when
     /// the connection drops. A later call replaces the earlier receiver.
     fn subscribe(&self, topics: &[Topic]) -> Result<Receiver<Notification>>;
@@ -270,6 +261,13 @@ pub trait DaemonClient: Send + Sync {
         let hash = ContentHash::of(&bytes);
         Ok((bytes, hash))
     }
+}
+
+/// Plan intake-foundations WP-3: the learned publication hosts, read-only from the local
+/// `state.db` at `state_db` (none before schema v22). A local read, not an RPC, so it is a free
+/// function over the path rather than a [`DaemonClient`] method.
+pub fn learned_hosts(state_db: &Path) -> Result<Vec<cv_state::LearnedHost>> {
+    Ok(cv_state::StateReader::open(state_db)?.learned_hosts()?)
 }
 
 /// The daemon's "method not found" answer for `method` (what an older daemon sends).

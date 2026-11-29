@@ -118,7 +118,7 @@ pub(super) fn callout<'a>(
                 .into(),
         );
         // The per-group rows only while expanded.
-        for r in crate::reading::fold_controls::shown_rows(rows, collapsed) {
+        for r in rows.iter().filter(|_| !collapsed) {
             let label = r.kind.clone().unwrap_or_default();
             let info = if r.preview.is_empty() {
                 format!("{} lines", r.lines)

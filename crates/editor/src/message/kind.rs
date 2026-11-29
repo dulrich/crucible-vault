@@ -2,9 +2,18 @@
 //! completion / passive tracking message ([`MsgKind::Completion`]).
 
 use super::{
-    ExplorerMsg, FindMsg, Message, MsgKind, NavMsg, PaletteMsg, PanelsMsg, PanesMsg, ReadingMsg,
-    RemovalsMsg, SourceMsg, SwitcherMsg, TabsMsg, ViewsMsg,
+    ExplorerMsg, FindMsg, IntakeChipMsg, Message, MsgKind, NavMsg, PaletteMsg, PanelsMsg, PanesMsg,
+    ReadingMsg, RemovalsMsg, SourceMsg, SwitcherMsg, TabsMsg, ViewsMsg,
 };
+
+impl IntakeChipMsg {
+    pub fn kind(&self) -> MsgKind {
+        match self {
+            Self::Retry => MsgKind::Input,
+            Self::Loaded { .. } | Self::Tick | Self::Retried { .. } => MsgKind::Completion,
+        }
+    }
+}
 
 impl RemovalsMsg {
     pub fn kind(&self) -> MsgKind {
@@ -95,8 +104,7 @@ impl Message {
             Self::Tabs(m) => m.kind(),
             Self::Reading(m) => m.kind(),
             Self::Removals(m) => m.kind(),
-            Self::IntakeChip(crate::message::IntakeChipMsg::Retry) => MsgKind::Input,
-            Self::IntakeChip(_) => MsgKind::Completion,
+            Self::IntakeChip(m) => m.kind(),
             Self::Explorer(m) => m.kind(),
             Self::Palette(m) => m.kind(),
             Self::Panels(m) => m.kind(),

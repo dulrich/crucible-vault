@@ -83,10 +83,43 @@ pub struct IntakeChip {
     pub id: Option<NoteId>,
     /// The last `note_stages` answer for `id` (`None`: not intake, unknown or not yet read).
     pub stages: Option<NoteStagesResult>,
-    /// A `note_stages` read is in flight.
-    pub loading: bool,
-    /// A retry is in flight.
-    pub retrying: bool,
+    /// What is in flight (a read, a retry, both, or a read owed after a retry).
+    pub flight: Flight,
+}
+
+/// The chip's requests in flight, one state at a time (plan tn-review-2026-11-28-remediation
+/// WP-R11 D6: replaces two booleans, one combination of which dropped a refresh).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Flight {
+    /// Nothing in flight.
+    #[default]
+    Idle,
+    /// A `note_stages` read is out.
+    Reading,
+    /// A retry is out.
+    Retrying,
+    /// A read and a retry are both out.
+    ReadingAndRetrying,
+    /// A read is out and a retry was answered meanwhile: the read predates the retry's effect,
+    /// so another read follows it.
+    ReadingThenRefresh,
+}
+
+impl Flight {
+    /// A retry is out.
+    #[must_use]
+    pub fn retrying(self) -> bool {
+        matches!(self, Self::Retrying | Self::ReadingAndRetrying)
+    }
+
+    /// A read is out.
+    #[must_use]
+    pub fn reading(self) -> bool {
+        matches!(
+            self,
+            Self::Reading | Self::ReadingAndRetrying | Self::ReadingThenRefresh
+        )
+    }
 }
 
 impl IntakeChip {
@@ -116,10 +149,13 @@ impl App {
         let Some(id) = self.intake_chip.id else {
             return Task::none();
         };
-        if self.daemon.is_none() || self.intake_chip.loading {
+        if self.daemon.is_none() || self.intake_chip.flight.reading() {
             return Task::none();
         }
-        self.intake_chip.loading = true;
+        self.intake_chip.flight = match self.intake_chip.flight {
+            Flight::Retrying => Flight::ReadingAndRetrying,
+            _ => Flight::Reading,
+        };
         self.rpc(
             move |d| d.note_stages(id).map_err(|e| e.to_string()),
             move |result| Message::IntakeChip(IntakeChipMsg::Loaded { id, result }),
@@ -132,7 +168,11 @@ impl App {
                 if self.intake_chip.id != Some(id) {
                     return Task::none();
                 }
-                self.intake_chip.loading = false;
+                let flight = self.intake_chip.flight;
+                self.intake_chip.flight = match flight {
+                    Flight::ReadingAndRetrying => Flight::Retrying,
+                    _ => Flight::Idle,
+                };
                 self.intake_chip.stages = match result {
                     Ok(r) => Some(r),
                     Err(e) => {
@@ -140,10 +180,13 @@ impl App {
                         None
                     }
                 };
+                if flight == Flight::ReadingThenRefresh {
+                    return self.intake_chip_fetch();
+                }
                 Task::none()
             }
             IntakeChipMsg::Tick => {
-                if self.intake_chip.state().is_some() && !self.intake_chip.retrying {
+                if self.intake_chip.state().is_some() && !self.intake_chip.flight.retrying() {
                     return self.intake_chip_fetch();
                 }
                 Task::none()
@@ -152,10 +195,13 @@ impl App {
                 let Some(id) = self.intake_chip.id else {
                     return Task::none();
                 };
-                if self.intake_chip.retrying || self.daemon.is_none() {
+                if self.intake_chip.flight.retrying() || self.daemon.is_none() {
                     return Task::none();
                 }
-                self.intake_chip.retrying = true;
+                self.intake_chip.flight = match self.intake_chip.flight {
+                    Flight::Reading | Flight::ReadingThenRefresh => Flight::ReadingAndRetrying,
+                    _ => Flight::Retrying,
+                };
                 self.rpc(
                     move |d| d.intake_retry(id).map_err(|e| e.to_string()),
                     move |result| Message::IntakeChip(IntakeChipMsg::Retried { id, result }),
@@ -165,7 +211,10 @@ impl App {
                 if self.intake_chip.id != Some(id) {
                     return Task::none();
                 }
-                self.intake_chip.retrying = false;
+                self.intake_chip.flight = match self.intake_chip.flight {
+                    Flight::ReadingAndRetrying => Flight::ReadingThenRefresh,
+                    _ => Flight::Idle,
+                };
                 match result {
                     Err(e) => self.status.set_error(format!("Retry failed: {e}")),
                     Ok(r) if r.status == cv_protocol::JobState::Failed => {
@@ -200,7 +249,7 @@ impl App {
             .spacing(8)
             .align_y(iced::Alignment::Center);
         if matches!(state, ChipState::Failed(_)) {
-            let retry = if self.intake_chip.retrying {
+            let retry = if self.intake_chip.flight.retrying() {
                 button(text("Retrying…").size(12))
             } else {
                 button(text("Retry").size(12)).on_press(Message::IntakeChip(IntakeChipMsg::Retry))

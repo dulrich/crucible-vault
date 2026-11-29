@@ -35,7 +35,8 @@ pub(super) fn enumeration<'a>(
 ) -> Element<'a, Message> {
     let t = cx.t;
     let path = &h.path;
-    let shown = form::enum_shown(value.as_deref(), default);
+    // The selected choice: the stored value, else the schema default.
+    let shown = value.as_deref().or(default).map(str::to_owned);
     let control: Element<'a, Message> = if choices.len() <= 4 {
         let segs = choices.iter().map(|c| {
             let active = shown.as_deref() == Some(*c);
@@ -63,10 +64,11 @@ pub(super) fn enumeration<'a>(
             opts,
             shown,
             cx.edit_fn(move |c: String| {
-                if c == UNSET || (!required && default == Some(c.as_str())) {
+                if c == UNSET {
                     DocEdit::Remove(p.clone())
                 } else {
-                    DocEdit::Set(p.clone(), ScalarValue::Str(c))
+                    // `None` stored value: a dropdown re-pick is not a toggle.
+                    form::enum_pick(&p, None, required, default, &c)
                 }
             }),
         )

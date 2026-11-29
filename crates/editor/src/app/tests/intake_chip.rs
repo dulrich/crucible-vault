@@ -6,7 +6,8 @@ use cv_protocol::{
 };
 
 use super::support::{notice, setup};
-use crate::app::intake_chip::ChipState;
+use crate::app::RpcExec;
+use crate::app::intake_chip::{ChipState, Flight};
 use crate::daemon::{DaemonClient, FakeDaemon};
 use crate::message::{ExplorerMsg, IntakeChipMsg, Message};
 
@@ -167,9 +168,12 @@ fn retry_calls_intake_retry_then_reads_the_stages_again() {
     )
     .expect("script");
     let _ = app.update(Message::IntakeChip(IntakeChipMsg::Retry));
-    assert!(app.intake_chip.retrying, "retry shows it is in flight");
+    assert!(
+        app.intake_chip.flight.retrying(),
+        "retry shows it is in flight"
+    );
     app.pump();
-    assert!(!app.intake_chip.retrying);
+    assert_eq!(app.intake_chip.flight, Flight::Idle);
     assert_eq!(d.retry_calls().expect("calls"), [NOTE]);
     assert_eq!(d.stages_calls().expect("calls"), [OTHER, NOTE, NOTE]);
     assert_eq!(
@@ -211,4 +215,29 @@ fn a_failed_retry_surfaces_its_message() {
         2,
         "re-read after retry"
     );
+}
+
+#[test]
+fn a_retry_answered_while_a_read_is_out_schedules_a_follow_up_read() {
+    let (_tmp, d, mut app) = setup(&[]);
+    create(&d, &[NOTE]);
+    d.set_stages_reply(NOTE, Some(result(&[("image_describe", failed(1))], &[])))
+        .expect("script");
+    let _ = app.send(Message::Explorer(ExplorerMsg::Open(NOTE.into())));
+    assert_eq!(d.stages_calls().expect("calls"), [NOTE]);
+    // A tick read and a retry are both out; the retry's answer arrives first.
+    let _ = app.update(Message::IntakeChip(IntakeChipMsg::Tick));
+    let _ = app.update(Message::IntakeChip(IntakeChipMsg::Retry));
+    assert_eq!(app.intake_chip.flight, Flight::ReadingAndRetrying);
+    match &mut app.rpc_exec {
+        RpcExec::Queue(q) => q.swap(0, 1),
+        RpcExec::Pool => panic!("the test app queues its completions"),
+    }
+    app.pump();
+    assert_eq!(
+        d.stages_calls().expect("calls"),
+        [NOTE, NOTE, NOTE],
+        "the read that was out predates the retry, so another follows it"
+    );
+    assert_eq!(app.intake_chip.flight, Flight::Idle);
 }

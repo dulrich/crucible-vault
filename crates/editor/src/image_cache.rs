@@ -287,12 +287,13 @@ impl ImageCache {
 
     /// Owners pinning `key` (0 = absent).
     pub fn pins(&self, key: &str) -> usize {
+        // Distinct owners, counted at each owner's lowest instance (no per-call set; an entry
+        // has a handful of pins).
         self.entries.get(key).map_or(0, |e| {
             e.owners
                 .iter()
-                .map(|(o, _)| o)
-                .collect::<HashSet<_>>()
-                .len()
+                .filter(|(o, i)| !e.owners.iter().any(|(o2, i2)| o2 == o && i2 < i))
+                .count()
         })
     }
 
@@ -537,6 +538,7 @@ pub fn decode_width(display: f32) -> u32 {
 }
 
 /// Decodes `bytes`, downscaled to at most `max_width` (aspect kept), into an RGBA handle.
+#[cfg(test)]
 pub fn decode(bytes: &[u8], max_width: u32) -> Result<Decoded, DecodeError> {
     decode_image(image::load_from_memory(bytes)?, max_width)
 }

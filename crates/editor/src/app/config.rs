@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// How the Settings section now showing was entered (see [`App::section_entered`]).
+#[derive(Clone, Copy)]
+enum SectionEntry {
+    /// The Settings tab was opened or refocused.
+    Open,
+    /// The user switched to the section.
+    Switch,
+}
+
 impl App {
     pub(super) fn today(&self) -> NaiveDate {
         self.today
@@ -458,21 +467,49 @@ impl App {
             && !self.panels.search_modal
     }
 
+    /// The fetches and syncs for the section now showing, by how it was entered. Open (the tab
+    /// opened or refocused) refreshes the status; Switch (the section changed) restores the
+    /// section's scroll offset and runs its lookups and view-file sync. The two effect sets
+    /// differ on purpose (audit M11); plan tn-review-2026-11-28-remediation WP-R11 D4.
+    fn section_entered(&mut self, how: SectionEntry) -> Task<Message> {
+        use crate::settings::Section;
+        let section = self.settings.section;
+        match how {
+            SectionEntry::Open => match section {
+                Section::Hotkeys => self.fetch_actions(),
+                Section::Sources => {
+                    Task::batch([self.refresh_status_if_open(), self.fetch_learned_hosts()])
+                }
+                _ => self.refresh_status_if_open(),
+            },
+            SectionEntry::Switch => {
+                // Plan round-5 WP-1: the section's own body offset, re-applied explicitly.
+                let restore = self.settings.restore_scroll();
+                match section {
+                    Section::Views => {
+                        self.sync_view_files();
+                        Task::batch([restore, self.settings_lookups()])
+                    }
+                    Section::Hotkeys => {
+                        self.sync_view_files();
+                        Task::batch([restore, self.fetch_actions()])
+                    }
+                    Section::Status => Task::batch([restore, self.fetch_status()]),
+                    Section::Sources => {
+                        Task::batch([restore, self.settings_lookups(), self.fetch_learned_hosts()])
+                    }
+                    _ => Task::batch([restore, self.settings_lookups()]),
+                }
+            }
+        }
+    }
+
     pub(super) fn update_settings(&mut self, m: crate::settings::SettingsMsg) -> Task<Message> {
-        use crate::settings::{Section, SettingsMsg};
+        use crate::settings::SettingsMsg;
         match m {
             SettingsMsg::Open => {
                 self.open_singleton(TabKind::Settings, self.focus);
-                if self.settings.section == Section::Hotkeys {
-                    return self.fetch_actions();
-                }
-                if self.settings.section == Section::Sources {
-                    return Task::batch([
-                        self.refresh_status_if_open(),
-                        self.fetch_learned_hosts(),
-                    ]);
-                }
-                return self.refresh_status_if_open();
+                return self.section_entered(SectionEntry::Open);
             }
             SettingsMsg::Hotkey(m) => return self.update_hotkeys(m),
             SettingsMsg::Sources(m) => self.settings.sources_msg(m),
@@ -480,26 +517,7 @@ impl App {
                 self.settings.section = s;
                 self.settings.form.unpin_all();
                 self.settings.hotkeys.cancel();
-                // Plan round-5 WP-1: the section's own body offset, re-applied explicitly.
-                let restore = self.settings.restore_scroll();
-                if s == Section::Views {
-                    self.sync_view_files();
-                }
-                if s == Section::Hotkeys {
-                    self.sync_view_files();
-                    return Task::batch([restore, self.fetch_actions()]);
-                }
-                if s == Section::Status {
-                    return Task::batch([restore, self.fetch_status()]);
-                }
-                if s == Section::Sources {
-                    return Task::batch([
-                        restore,
-                        self.settings_lookups(),
-                        self.fetch_learned_hosts(),
-                    ]);
-                }
-                return Task::batch([restore, self.settings_lookups()]);
+                return self.section_entered(SectionEntry::Switch);
             }
             SettingsMsg::BodyScrolled(s, y) => {
                 self.settings.body_offsets.insert(s, y);
@@ -596,7 +614,7 @@ impl App {
     fn fetch_learned_hosts(&mut self) -> Task<Message> {
         use crate::settings::SettingsMsg;
         self.rpc(
-            |d| d.learned_hosts().map_err(|e| e.to_string()),
+            |d| crate::daemon::learned_hosts(d.state_db()).map_err(|e| e.to_string()),
             |r| Message::Settings(SettingsMsg::LearnedHostsLoaded(r)),
         )
     }

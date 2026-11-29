@@ -12,7 +12,9 @@
 
 mod accessors;
 pub mod fold_controls;
+mod folds;
 mod links;
+mod mode;
 mod place;
 pub mod resolver;
 pub mod selection;
@@ -42,7 +44,9 @@ use crate::message::{CopyFeedback, Message, ReadingMsg};
 use crate::source::SourceBuffer;
 use crate::theme::Tokens;
 use crate::widget::selectable::Selection;
+use folds::{fold_groups_of, walk_folds};
 use links::open_link;
+pub use mode::ViewMode;
 use resolver::ResolverCache;
 
 /// Recompute debounce: a change is rendered once `edit_seq` has been stable for one tick.
@@ -53,56 +57,6 @@ pub const RESTORE_GUARD: Duration = Duration::from_millis(1000);
 
 /// plan round-21 WP-2: how long a code block's copy button reads "Copied".
 pub const COPIED_FOR: Duration = Duration::from_millis(1500);
-
-/// A tab's display mode: source / reading / split (D9). New tabs open in Reading (plan
-/// editor-cutover-blockers). Persisted per path in `editor.json` (`ui_state::UiState::modes`)
-/// as `"source"` / `"reading"` / `"split"` (the spellings of the former `ui_state::Layout`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ViewMode {
-    Source,
-    #[default]
-    Reading,
-    /// Source left, reading right.
-    Split,
-}
-
-impl ViewMode {
-    /// Source → Reading → Split → Source.
-    pub fn next(self) -> Self {
-        match self {
-            Self::Source => Self::Reading,
-            Self::Reading => Self::Split,
-            Self::Split => Self::Source,
-        }
-    }
-
-    /// Ctrl+E (editor-usability-round WP-3): Source ↔ Reading; Split goes to Source.
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Source => Self::Reading,
-            Self::Reading | Self::Split => Self::Source,
-        }
-    }
-
-    pub fn shows_reading(self) -> bool {
-        self != Self::Source
-    }
-
-    /// The source buffer is on screen (Source or Split) and needs its shaped `Content`.
-    pub fn shows_source(self) -> bool {
-        self != Self::Reading
-    }
-}
-
-/// The fold groups of the note `text` (frontmatter removed first, as the daemon does). A note
-/// without the fold marker skips the parse.
-fn fold_groups_of(text: &str) -> Vec<cv_ingest::enrich::FoldGroup> {
-    if !text.contains(cv_ingest::enrich::FOLD_MARKER) {
-        return Vec::new();
-    }
-    cv_ingest::enrich::fold_groups(editor_model::body::of(text))
-}
 
 /// A rendered document.
 #[derive(Debug, Clone)]
@@ -143,21 +97,6 @@ pub struct Doc {
     /// Where the fold's Delete / Keep controls are drawn (the first top-level removed callout of
     /// a note with fold groups) and their rows; `None` without groups or such a callout.
     pub fold_controls: Option<fold_controls::FoldControls>,
-}
-
-/// WP-5: prunes `flipped` to the foldable callouts of `model`, then walks the visible runs under
-/// it; returns the surviving flip set (the Doc's copy) and the runs.
-fn walk_folds(
-    model: &RenderModel,
-    flipped: &mut std::collections::BTreeSet<usize>,
-) -> (std::collections::BTreeSet<usize>, Vec<VisRun>) {
-    let foldable: HashSet<usize> = editor_model::visible::callout_folds(model)
-        .into_iter()
-        .filter_map(|(id, f)| f.map(|_| id))
-        .collect();
-    flipped.retain(|id| foldable.contains(id));
-    let runs = editor_model::visible::visible_runs_with(model, flipped);
-    (flipped.clone(), runs)
 }
 
 /// One document's Reading state: everything per note path, owned by its [`OpenDoc`] — a close
@@ -494,41 +433,6 @@ impl ReadingStore {
             fold_groups,
             fold_controls,
         });
-    }
-
-    /// Plan abstract-removal-confidence-deletion WP-5: flips the fold state of callout `id` of
-    /// `od`'s current Doc and re-walks the runs. An id that is not a foldable callout of the
-    /// shown Doc (out of range, plain, no Doc) is ignored — no state change.
-    pub fn toggle_fold(&mut self, od: &mut OpenDoc, id: usize) {
-        let Some(doc) = od.reading.doc.as_ref() else {
-            return;
-        };
-        let foldable = editor_model::visible::callout_folds(&doc.model)
-            .iter()
-            .any(|&(i, f)| i == id && f.is_some());
-        if !foldable {
-            return;
-        }
-        if !od.reading.flipped.remove(&id) {
-            od.reading.flipped.insert(id);
-        }
-        Self::rewalk(od);
-    }
-
-    /// WP-R10 (review D3): re-walks the shown Doc's runs under the current flip set — no file
-    /// I/O, no re-lowering — and clears the selections only if the runs differ.
-    fn rewalk(od: &mut OpenDoc) {
-        let entry = &mut od.reading;
-        let Some(doc) = entry.doc.as_mut() else {
-            return;
-        };
-        let (flipped, runs) = walk_folds(&doc.model, &mut entry.flipped);
-        let changed = doc.runs != runs;
-        doc.flipped = flipped;
-        doc.runs = runs;
-        if changed {
-            entry.clear_selections();
-        }
     }
 
     /// Debounce: re-render `od` once its `edit_seq` held still for a tick (or the index moved).

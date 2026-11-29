@@ -249,7 +249,6 @@ fn record_form_reads_and_sets_tier_and_never_writes_the_default() {
         (value.as_deref(), required, default),
         (None, false, Some("free"))
     );
-    assert_eq!(form::enum_shown(None, default).as_deref(), Some("free"));
     // Picking the shown default on an absent key writes nothing.
     st.edit(
         SOURCES_PATH,

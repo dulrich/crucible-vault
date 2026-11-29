@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The socket protocol is now version 2: the `note_stages` and `intake_retry` requests address the note by its id, and `intake_list` items carry typed stage states. `cv`, the daemon and the editor must be upgraded together; a version-1 peer is refused at `hello`. The `cv intake` commands keep their arguments and output.
 
+### Fixed
+
+- The editor's intake chip now refreshes when a retry is answered while a stage read is still in flight; before, it kept showing the pre-retry state until the next five-second tick.
+
 ## 1.7.1 — 2026-11-28
 
 ### Fixed

@@ -312,11 +312,6 @@ fn dflt_text(d: Option<Dflt>) -> String {
     }
 }
 
-/// The choice a closed-choice row shows as selected: the stored value, else the schema default.
-pub fn enum_shown(value: Option<&str>, default: Option<&str>) -> Option<String> {
-    value.or(default).map(str::to_owned)
-}
-
 /// The edit for picking `choice` on a closed-choice row at `path`: picking the selected stored
 /// value of an optional field clears it, picking the schema default of an optional field removes
 /// the key (a default is never written), anything else sets it.

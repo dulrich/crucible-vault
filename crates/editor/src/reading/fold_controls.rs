@@ -83,14 +83,6 @@ pub fn controls(blocks: &[Block], groups: &[FoldGroup]) -> Option<FoldControls> 
     })
 }
 
-/// WP-5: the rows drawn for a fold that is `collapsed` (none: only the title, its line count and
-/// "Delete all" stay) or open (all). The rows — and the [`RemovalOp`]s they carry — are the same
-/// either way; only what is drawn differs.
-#[must_use]
-pub fn shown_rows(rows: &[FoldRow], collapsed: bool) -> &[FoldRow] {
-    if collapsed { &[] } else { rows }
-}
-
 /// WP-5: the line count a collapsed fold's title shows (every group's lines).
 #[must_use]
 pub fn line_count(rows: &[FoldRow]) -> usize {
@@ -196,8 +188,6 @@ mod tests {
         let groups = fold_groups(&format!("x\n\n{fold}"));
         let all = rows(&groups);
         assert!(!all.is_empty());
-        assert_eq!(shown_rows(&all, true), &[] as &[FoldRow]);
-        assert_eq!(shown_rows(&all, false), all.as_slice());
         assert_eq!(
             line_count(&all),
             groups.iter().map(|g| g.lines.len()).sum::<usize>()
