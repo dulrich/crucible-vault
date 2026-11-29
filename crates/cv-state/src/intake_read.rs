@@ -8,6 +8,7 @@ use crate::image_descriptions::ImageDescription;
 use crate::stage_outcomes::{LearnedHost, StageOutcomeRow};
 use crate::store::{StateDb, StateReader};
 use crate::tracker::{TrackerItem, rows_where, status_of};
+use cv_protocol::NoteId;
 use rusqlite::params;
 
 /// Read-only intake lookups (see each method's [`StateDb`] namesake).
@@ -32,9 +33,9 @@ pub trait IntakeRead {
     /// Stored image descriptions among `md5s`.
     fn image_descriptions_for(&self, md5s: &[String]) -> Result<Vec<ImageDescription>>;
     /// The stage outcome rows of `ids`.
-    fn stage_outcomes_for(&self, ids: &[i64]) -> Result<Vec<StageOutcomeRow>>;
+    fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>>;
     /// The live note id at `path`.
-    fn live_note_id(&self, path: &str) -> Result<Option<i64>>;
+    fn live_note_id(&self, path: &str) -> Result<Option<NoteId>>;
 }
 
 impl IntakeRead for StateDb {
@@ -64,11 +65,11 @@ impl IntakeRead for StateDb {
     fn image_descriptions_for(&self, md5s: &[String]) -> Result<Vec<ImageDescription>> {
         StateDb::image_descriptions_for(self, md5s)
     }
-    fn stage_outcomes_for(&self, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> {
+    fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
         StateDb::stage_outcomes_for(self, ids)
     }
-    fn live_note_id(&self, path: &str) -> Result<Option<i64>> {
-        Ok(StateDb::note_id_at(self, path)?.map(|id| i64::try_from(id.0).unwrap_or(i64::MAX)))
+    fn live_note_id(&self, path: &str) -> Result<Option<NoteId>> {
+        StateDb::note_id_at(self, path)
     }
 }
 
@@ -106,10 +107,10 @@ impl IntakeRead for StateReader {
     fn image_descriptions_for(&self, md5s: &[String]) -> Result<Vec<ImageDescription>> {
         StateReader::image_descriptions_for(self, md5s)
     }
-    fn stage_outcomes_for(&self, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> {
+    fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
         StateReader::stage_outcomes_for(self, ids)
     }
-    fn live_note_id(&self, path: &str) -> Result<Option<i64>> {
+    fn live_note_id(&self, path: &str) -> Result<Option<NoteId>> {
         StateReader::note_id_at(self, path)
     }
 }

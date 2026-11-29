@@ -8,7 +8,7 @@
 //! the one request per focus; `NOT_FOUND` / an older daemon's `METHOD_NOT_FOUND` (any failed
 //! read) means "no chip", never a user-facing error.
 
-use cv_protocol::{NoteStagesResult, Stage, StageNow, State};
+use cv_protocol::{NoteId, NoteStagesResult, Stage, StageNow, State};
 use iced::Task;
 use iced::widget::{button, container, row, text};
 use iced::{Element, Length};
@@ -78,9 +78,10 @@ pub fn chip_state(r: &NoteStagesResult) -> Option<ChipState> {
 /// The chip's state: the focused note it follows and the last answer for it.
 #[derive(Debug, Default)]
 pub struct IntakeChip {
-    /// The focused note's path the chip follows (`None`: no note focused).
-    pub path: Option<String>,
-    /// The last `note_stages` answer for `path` (`None`: not intake, unknown or not yet read).
+    /// The focused note's id the chip follows (`None`: no note focused, or an unbound tab), so
+    /// a rename keeps the chip on its note (plan tn-review-2026-11-28-remediation WP-R2).
+    pub id: Option<NoteId>,
+    /// The last `note_stages` answer for `id` (`None`: not intake, unknown or not yet read).
     pub stages: Option<NoteStagesResult>,
     /// A `note_stages` read is in flight.
     pub loading: bool,
@@ -99,12 +100,12 @@ impl IntakeChip {
 impl App {
     /// The update post-pass: when the focused note changed, follow it and read its stages.
     pub(super) fn intake_chip_follow(&mut self) -> Task<Message> {
-        let now = self.active_note().map(|t| t.path.to_owned());
-        if now == self.intake_chip.path {
+        let now = self.active_note().and_then(|t| t.note);
+        if now == self.intake_chip.id {
             return Task::none();
         }
         self.intake_chip = IntakeChip {
-            path: now,
+            id: now,
             ..IntakeChip::default()
         };
         self.intake_chip_fetch()
@@ -112,24 +113,23 @@ impl App {
 
     /// Reads the followed note's stages off the UI thread (nothing without a daemon).
     fn intake_chip_fetch(&mut self) -> Task<Message> {
-        let Some(path) = self.intake_chip.path.clone() else {
+        let Some(id) = self.intake_chip.id else {
             return Task::none();
         };
         if self.daemon.is_none() || self.intake_chip.loading {
             return Task::none();
         }
         self.intake_chip.loading = true;
-        let p = path.clone();
         self.rpc(
-            move |d| d.note_stages(&p).map_err(|e| e.to_string()),
-            move |result| Message::IntakeChip(IntakeChipMsg::Loaded { path, result }),
+            move |d| d.note_stages(id).map_err(|e| e.to_string()),
+            move |result| Message::IntakeChip(IntakeChipMsg::Loaded { id, result }),
         )
     }
 
     pub(super) fn update_intake_chip(&mut self, m: IntakeChipMsg) -> Task<Message> {
         match m {
-            IntakeChipMsg::Loaded { path, result } => {
-                if self.intake_chip.path.as_deref() != Some(path.as_str()) {
+            IntakeChipMsg::Loaded { id, result } => {
+                if self.intake_chip.id != Some(id) {
                     return Task::none();
                 }
                 self.intake_chip.loading = false;
@@ -149,21 +149,20 @@ impl App {
                 Task::none()
             }
             IntakeChipMsg::Retry => {
-                let Some(path) = self.intake_chip.path.clone() else {
+                let Some(id) = self.intake_chip.id else {
                     return Task::none();
                 };
                 if self.intake_chip.retrying || self.daemon.is_none() {
                     return Task::none();
                 }
                 self.intake_chip.retrying = true;
-                let p = path.clone();
                 self.rpc(
-                    move |d| d.intake_retry(&p).map_err(|e| e.to_string()),
-                    move |result| Message::IntakeChip(IntakeChipMsg::Retried { path, result }),
+                    move |d| d.intake_retry(id).map_err(|e| e.to_string()),
+                    move |result| Message::IntakeChip(IntakeChipMsg::Retried { id, result }),
                 )
             }
-            IntakeChipMsg::Retried { path, result } => {
-                if self.intake_chip.path.as_deref() != Some(path.as_str()) {
+            IntakeChipMsg::Retried { id, result } => {
+                if self.intake_chip.id != Some(id) {
                     return Task::none();
                 }
                 self.intake_chip.retrying = false;

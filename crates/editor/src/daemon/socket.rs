@@ -313,16 +313,12 @@ impl DaemonClient for SocketDaemon {
         self.call::<m::NextFoldNote>(p.clone())
     }
 
-    fn intake_retry(&self, path: &str) -> Result<cv_protocol::IntakeRetryResult> {
-        self.call::<m::IntakeRetry>(cv_protocol::IntakeRetryParams {
-            path: path.to_owned(),
-        })
+    fn intake_retry(&self, id: NoteId) -> Result<cv_protocol::IntakeRetryResult> {
+        self.call::<m::IntakeRetry>(cv_protocol::IntakeRetryParams { id })
     }
 
-    fn note_stages(&self, path: &str) -> Result<cv_protocol::NoteStagesResult> {
-        self.call::<m::NoteStages>(cv_protocol::NoteStagesParams {
-            path: path.to_owned(),
-        })
+    fn note_stages(&self, id: NoteId) -> Result<cv_protocol::NoteStagesResult> {
+        self.call::<m::NoteStages>(cv_protocol::NoteStagesParams { id })
     }
 
     fn subscribe(&self, topics: &[Topic]) -> Result<Receiver<Notification>> {

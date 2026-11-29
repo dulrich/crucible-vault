@@ -113,7 +113,7 @@ impl Shared {
                     .iter()
                     .map(|i| match &i.note_path {
                         Some(path) => Ok(crate::note_facts::note_view(env, path)?
-                            .map(|v| crate::intake_status::summary(&v.states(cap)))),
+                            .map(|v| crate::intake_status::states_wire(&v, &v.states(cap)))),
                         None => Ok(None),
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
@@ -199,20 +199,36 @@ impl Shared {
         f(&env, &state).map_err(internal)
     }
 
-    /// `note_stages`: the stage states of the intake note at `p.path` and what each unsettled
-    /// stage's job is doing; a path that is not a live intake note is `NOT_FOUND`.
+    /// The live path of note `id`; an id with no live note is `NOT_FOUND` (plan
+    /// tn-review-2026-11-28-remediation WP-R2: the stage requests are id-addressed).
+    fn live_path(&self, id: cv_protocol::NoteId) -> Result<String, RpcError> {
+        match lock(&self.state)
+            .note_id_locate(id)
+            .map_err(rpc_from_state)?
+        {
+            cv_protocol::NoteLocation::Live { path } => Ok(path),
+            _ => Err(rpc_err(
+                error_codes::NOT_FOUND,
+                format!("no live note with id {}", id.0),
+            )),
+        }
+    }
+
+    /// `note_stages`: the stage states of the intake note `p.id` and what each unsettled stage's
+    /// job is doing; an id that is not a live intake note is `NOT_FOUND`.
     pub(super) fn note_stages(
         &self,
         p: &cv_protocol::NoteStagesParams,
     ) -> Result<cv_protocol::NoteStagesResult, RpcError> {
+        let path = self.live_path(p.id)?;
         let found = self.with_fact_env(|env, state| {
             let jobs = state.job_activity(now_ms())?;
-            crate::intake_status::note_stages(env, &p.path, &jobs)
+            crate::intake_status::note_stages(env, &path, &jobs)
         })?;
         found.ok_or_else(|| {
             rpc_err(
                 error_codes::NOT_FOUND,
-                format!("not an intake note: {}", p.path),
+                format!("not an intake note: {path}"),
             )
         })
     }
@@ -333,10 +349,10 @@ impl Shared {
     }
 
     /// `intake_retry` (plan intake-stage-jobs WP-5): clears every stage outcome row of the
-    /// intake note at `p.path` (so an exhausted stage reads admissible again), then enqueues
+    /// intake note `p.id` (so an exhausted stage reads admissible again), then enqueues
     /// [`RETRY_ACTION`] on it, whose one `intake_admit` step admits the admissible stages through
     /// the stage seam, and waits (at most [`RETRY_WAIT`]) for that job. The retry runs no stage
-    /// body and ignores the sweep window. A path that is not an intake note is `NOT_FOUND` and
+    /// body and ignores the sweep window. An id that is not a live intake note is `NOT_FOUND` and
     /// clears nothing; so is a missing or disarmed admitting action, refused before any clear.
     pub(super) async fn intake_retry(
         &self,
@@ -349,15 +365,16 @@ impl Shared {
                 format!("action {RETRY_ACTION:?} is not armed"),
             ));
         }
+        let path = self.live_path(p.id)?;
         let cleared = {
             let reader = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
-            crate::steps::intake_admit::clear_for_retry(&mut lock(&self.state), &reader, &p.path)
+            crate::steps::intake_admit::clear_for_retry(&mut lock(&self.state), &reader, &path)
                 .map_err(internal)?
         };
         let Some(cleared) = cleared else {
             return Err(rpc_err(
                 error_codes::NOT_FOUND,
-                format!("not an intake note: {}", p.path),
+                format!("not an intake note: {path}"),
             ));
         };
         let started = crate::runner::run_action(
@@ -367,7 +384,8 @@ impl Shared {
                 action_id: RETRY_ACTION.into(),
                 params: serde_json::Map::new(),
                 context: cv_protocol::ActionContext {
-                    active_path: Some(p.path),
+                    active_path: Some(path),
+                    active_id: Some(p.id),
                     ..cv_protocol::ActionContext::default()
                 },
             },

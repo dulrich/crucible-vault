@@ -149,11 +149,29 @@ impl JobParams {
     }
 }
 
+/// The `note-id::` prefix of [`note_resource_key`].
+const NOTE_KEY_PREFIX: &str = "note-id::";
+
 /// The resource key every seam job of one note carries (follows the note across a rename,
 /// unlike a path key).
 #[must_use]
 pub fn note_resource_key(id: cv_protocol::NoteId) -> String {
-    format!("note-id::{}", id.0)
+    format!("{NOTE_KEY_PREFIX}{}", id.0)
+}
+
+/// The note id a [`note_resource_key`] names; `None` for any other key.
+#[must_use]
+pub fn note_of_resource_key(key: &str) -> Option<cv_protocol::NoteId> {
+    key.strip_prefix(NOTE_KEY_PREFIX)?
+        .parse()
+        .ok()
+        .map(cv_protocol::NoteId)
+}
+
+/// The queue job type of a run of action `id` (`action:<id>`).
+#[must_use]
+pub fn action_job_type(id: &str) -> String {
+    format!("action:{id}")
 }
 
 /// Whether a stage is still runnable for a note, asked on a seam job's first claim (no
@@ -670,7 +688,7 @@ impl Inner {
         let params =
             serde_json::to_value(&params).map_err(|e| EnqueueError::State(e.to_string()))?;
         let job = NewJob {
-            job_type: format!("action:{}", action.id),
+            job_type: action_job_type(&action.id),
             lane,
             dedupe_key: req.dedupe_key,
             params,
@@ -827,7 +845,7 @@ impl Inner {
             for status in [cv_state::JobStatus::Queued, cv_state::JobStatus::Running] {
                 let jobs = match db.list(&cv_state::ListQuery {
                     status: Some(status),
-                    job_type: Some(format!("action:{action}")),
+                    job_type: Some(action_job_type(action)),
                     ..cv_state::ListQuery::default()
                 }) {
                     Ok(j) => j,

@@ -2,6 +2,7 @@
 
 use cv_protocol::{
     BlockerMs, IntakeListResult, JobTimelineResult, JobsListResult, JobsStatsResult,
+    NoteStageStates, State,
 };
 
 use super::wire::enum_str;
@@ -13,6 +14,27 @@ pub(super) fn render_counts(counts: &serde_json::Map<String, serde_json::Value>)
     keys.into_iter()
         .map(|k| format!("{k}={}\n", counts[k]))
         .collect()
+}
+
+/// The compact stage summary `cv intake list` shows per linked note: settled over required, then
+/// the first open stage and its state (`4/7 enrich=failed(2)`), or `7/7 done`.
+pub(super) fn stage_summary(s: &NoteStageStates) -> String {
+    let settled = s.stages.iter().filter(|n| n.state.is_settled()).count();
+    let head = format!("{settled}/{}", s.stages.len());
+    match s.stages.iter().find(|n| !n.state.is_settled()) {
+        None => format!("{head} done"),
+        Some(n) => format!("{head} {}={}", n.stage.as_str(), describe(&n.state)),
+    }
+}
+
+/// A state's short text (the `cv intake pending` naming).
+fn describe(s: &State) -> String {
+    match s {
+        State::Skipped { reason: r } => format!("skipped({r})"),
+        State::Failed { attempts: n } => format!("failed({n})"),
+        State::Exhausted { attempts: n } => format!("exhausted({n})"),
+        other => other.as_str().to_owned(),
+    }
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -214,7 +236,7 @@ pub(super) fn render_intake(r: &IntakeListResult) -> String {
             extra.push_str(&format!("  note {p}"));
         }
         if let Some(s) = &i.stages {
-            extra.push_str(&format!("  stages {s}"));
+            extra.push_str(&format!("  stages {}", stage_summary(s)));
         }
         out.push_str(&format!(
             "{}  {:<7}  {}  {}  {}  {}{}{}\n",

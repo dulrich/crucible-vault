@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 
 use cv_actions::{ConfigSet, StepKind};
 use cv_ingest::stage::Stage;
+use cv_protocol::NoteId;
 use serde::Serialize;
 
 use super::intake_admit::{Facts, admit_with, decide};
@@ -52,7 +53,7 @@ pub(crate) fn is_model_stage(s: Stage) -> bool {
 pub struct SweepBudget {
     remaining: u32,
     /// Notes the sweeps inserted a job for: their stage jobs' model stages draw on the budget.
-    started: BTreeSet<i64>,
+    started: BTreeSet<NoteId>,
     /// Where the next sweep starts (the first note deferred for budget).
     resume_at: Option<String>,
 }
@@ -72,11 +73,11 @@ impl SweepBudget {
         self.remaining = self.remaining.saturating_sub(1);
     }
 
-    pub(crate) fn started(&self, note: i64) -> bool {
+    pub(crate) fn started(&self, note: NoteId) -> bool {
         self.started.contains(&note)
     }
 
-    pub(crate) fn start(&mut self, note: i64) {
+    pub(crate) fn start(&mut self, note: NoteId) {
         self.started.insert(note);
     }
 

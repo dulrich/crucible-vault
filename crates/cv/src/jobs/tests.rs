@@ -174,15 +174,21 @@ fn query_validation() {
 /// old layout.
 #[test]
 fn intake_list_golden() {
-    let item =
-        |id: &str, outcome: &str, note: Option<&str>, status: Option<&str>, st: Option<&str>| {
-            serde_json::from_value::<cv_protocol::IntakeItem>(serde_json::json!({
-                "source_kind": "blog", "source_key": "k", "item_id": id, "title": format!("T {id}"),
-                "url": format!("https://b.example/{id}"), "first_seen_ms": 1, "day": "2026-11-28",
-                "outcome": outcome, "note_path": note, "status": status, "stages": st,
-            }))
-            .unwrap()
-        };
+    // WP-R2 (B8): the wire carries typed stage states; the summary text is formatted here.
+    let st =
+        |states: serde_json::Value| Some(serde_json::json!({"kind": "blog", "stages": states}));
+    let item = |id: &str,
+                outcome: &str,
+                note: Option<&str>,
+                status: Option<&str>,
+                st: Option<serde_json::Value>| {
+        serde_json::from_value::<cv_protocol::IntakeItem>(serde_json::json!({
+            "source_kind": "blog", "source_key": "k", "item_id": id, "title": format!("T {id}"),
+            "url": format!("https://b.example/{id}"), "first_seen_ms": 1, "day": "2026-11-28",
+            "outcome": outcome, "note_path": note, "status": status, "stages": st,
+        }))
+        .unwrap()
+    };
     let r = cv_protocol::IntakeListResult {
         items: vec![
             item(
@@ -190,14 +196,26 @@ fn intake_list_golden() {
                 "note",
                 Some("Blog/p1.md"),
                 None,
-                Some("2/5 enrich=failed(1)"),
+                st(serde_json::json!([
+                    {"stage": "localize", "state": "done"},
+                    {"stage": "image_describe", "state": "skipped", "reason": "no images"},
+                    {"stage": "enrich", "state": "failed", "attempts": 1},
+                    {"stage": "finalize", "state": "pending"},
+                    {"stage": "index", "state": "pending"},
+                ])),
             ),
             item(
                 "p2",
                 "note",
                 Some("Blog/p2.md"),
                 Some("x"),
-                Some("5/5 done"),
+                st(serde_json::json!([
+                    {"stage": "localize", "state": "done"},
+                    {"stage": "image_describe", "state": "done"},
+                    {"stage": "enrich", "state": "done"},
+                    {"stage": "finalize", "state": "skipped", "reason": "x"},
+                    {"stage": "index", "state": "done"},
+                ])),
             ),
             item("p3", "line", None, None, None),
         ],

@@ -33,7 +33,7 @@ pub use stages::{
 };
 
 /// Protocol version exchanged in `hello`; a mismatch is refused, never degraded.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// JSON-RPC version string.
 pub const JSONRPC_VERSION: &str = "2.0";
 
@@ -195,14 +195,14 @@ pub enum Request {
     /// Runs the `intake-reconcile` action and waits (bounded) for it (plan auto-intake-sprint
     /// WP-6) → [`ReconcileIntakeResult`]. An unknown action is `NOT_FOUND`.
     ReconcileIntake(ReconcileIntakeParams),
-    /// Clears every recorded stage outcome of the intake note at `path`, then admits its
+    /// Clears every recorded stage outcome of the intake note `id`, then admits its
     /// admissible stages through the `clip-auto-file` action and waits (bounded) for that job
     /// (plan intake-stage-jobs WP-5) → [`IntakeRetryResult`]. The only way an exhausted stage is
-    /// retried. A path that is not a live intake note is `NOT_FOUND` and clears nothing.
+    /// retried. An id with no live intake note is `NOT_FOUND` and clears nothing.
     IntakeRetry(IntakeRetryParams),
-    /// The stage states of the intake note at `path` plus what each unsettled stage is doing
-    /// (plan intake-stage-jobs WP-7) → [`NoteStagesResult`]. Read-only. A path that is not a live
-    /// intake note is `NOT_FOUND`; an old daemon answers `METHOD_NOT_FOUND`.
+    /// The stage states of the intake note `id` plus what each unsettled stage is doing
+    /// (plan intake-stage-jobs WP-7) → [`NoteStagesResult`]. Read-only. An id with no live intake
+    /// note is `NOT_FOUND`; an old daemon answers `METHOD_NOT_FOUND`.
     NoteStages(NoteStagesParams),
     /// The id of the file now at `path` (plan note-identity D2), minted if it has none →
     /// [`BindNoteResult`]. Answered on the daemon's writer thread. A path with no file is

@@ -132,6 +132,19 @@ impl Inner {
     fn locate(&self, id: NoteId) -> Result<NoteLocation> {
         Ok(self.ids.note_id_locate(id)?)
     }
+
+    /// The live path of `id`, as the daemon resolves an id-addressed stage request (`NOT_FOUND`
+    /// when it has none).
+    fn live_path(&self, id: NoteId) -> Result<String> {
+        match self.locate(id)? {
+            NoteLocation::Live { path } => Ok(path),
+            _ => Err(DaemonError::Rpc(cv_protocol::RpcError {
+                code: cv_protocol::error_codes::NOT_FOUND,
+                message: format!("no live note with id {}", id.0),
+                data: None,
+            })),
+        }
+    }
 }
 
 struct Inner {
@@ -806,12 +819,16 @@ impl DaemonClient for FakeDaemon {
         self.lock()?.script.run_next_fold(p)
     }
 
-    fn intake_retry(&self, path: &str) -> Result<cv_protocol::IntakeRetryResult> {
-        Ok(self.lock()?.script.run_retry(path))
+    fn intake_retry(&self, id: NoteId) -> Result<cv_protocol::IntakeRetryResult> {
+        let mut g = self.lock()?;
+        let path = g.live_path(id)?;
+        Ok(g.script.run_retry(&path))
     }
 
-    fn note_stages(&self, path: &str) -> Result<cv_protocol::NoteStagesResult> {
-        self.lock()?.script.run_stages(path)
+    fn note_stages(&self, id: NoteId) -> Result<cv_protocol::NoteStagesResult> {
+        let mut g = self.lock()?;
+        let path = g.live_path(id)?;
+        g.script.run_stages(&path)
     }
 
     fn note_set_bool(&self, p: &cv_protocol::NoteSetBoolParams) -> Result<()> {

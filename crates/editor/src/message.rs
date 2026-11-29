@@ -259,18 +259,18 @@ pub enum PdfTabMsg {
 /// Plan intake-stage-jobs WP-7: the intake stage chip (`app/intake_chip.rs`).
 #[derive(Debug, Clone)]
 pub enum IntakeChipMsg {
-    /// The `note_stages` answer for `path` (`Err`: no chip).
+    /// The `note_stages` answer for note `id` (`Err`: no chip).
     Loaded {
-        path: String,
+        id: cv_protocol::NoteId,
         result: Result<cv_protocol::NoteStagesResult, String>,
     },
     /// The chip's refresh tick (subscribed only while the chip shows).
     Tick,
     /// The chip's Retry click.
     Retry,
-    /// The `intake_retry` answer for `path`.
+    /// The `intake_retry` answer for note `id`.
     Retried {
-        path: String,
+        id: cv_protocol::NoteId,
         result: Result<cv_protocol::IntakeRetryResult, String>,
     },
 }

@@ -847,7 +847,6 @@ fn stage_body_defers_on_a_connection_failure_and_other_runs_fold() {
         let plain = env.run(&step, "Clips/n.md");
         env.0.action.stage = Some(cv_ingest::stage::Stage::Localize);
         let staged = env.run(&step, "Clips/n.md");
-        let id = i64::try_from(id.0).unwrap();
         let rows = env.state.lock().unwrap().stage_outcomes(id).unwrap();
         (plain, staged, rows)
     });
@@ -904,7 +903,6 @@ fn stage_run(
         env.0.action.stage = Some(cv_ingest::stage::Stage::Localize);
         let step = env.step("timeout_secs = 5");
         let r = env.run_attempt(&step, "Clips/v.md", attempts);
-        let id = i64::try_from(id.0).unwrap();
         let row = env
             .state
             .lock()

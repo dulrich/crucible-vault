@@ -18,8 +18,9 @@
 //! migrated to v22) as holding no rows.
 
 use crate::error::Result;
+use crate::note_ids::{to_i64, to_id};
 use crate::store::{StateDb, StateReader};
-use cv_protocol::{OutcomeKind, Stage};
+use cv_protocol::{NoteId, OutcomeKind, Stage};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -27,7 +28,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StageOutcomeRow {
     /// Durable note id (`note_ids.id`).
-    pub note_id: i64,
+    pub note_id: NoteId,
     /// The stage (stored as [`Stage::as_str`]).
     pub stage: Stage,
     /// Skipped, failed or unfinished (stored as [`OutcomeKind::as_str`]).
@@ -68,7 +69,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StageOutcomeRow>> {
         return Ok(None);
     };
     Ok(Some(StageOutcomeRow {
-        note_id: r.get(0)?,
+        note_id: to_id(r.get(0)?),
         stage,
         outcome,
         reason: r.get(3)?,
@@ -79,7 +80,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StageOutcomeRow>> {
     }))
 }
 
-fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+pub(crate) fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -90,13 +91,13 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool> {
         .is_some())
 }
 
-fn outcomes_for(conn: &Connection, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> {
+fn outcomes_for(conn: &Connection, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM stage_outcomes WHERE note_id = ?1 ORDER BY stage"
     ))?;
     let mut out = Vec::new();
     for id in ids {
-        for r in stmt.query_map([id], row)? {
+        for r in stmt.query_map([to_i64(*id)], row)? {
             out.extend(r?);
         }
     }
@@ -119,12 +120,12 @@ fn learned(conn: &Connection) -> Result<Vec<LearnedHost>> {
 
 impl StateDb {
     /// The outcome rows of `note_id`, by stage.
-    pub fn stage_outcomes(&self, note_id: i64) -> Result<Vec<StageOutcomeRow>> {
+    pub fn stage_outcomes(&self, note_id: NoteId) -> Result<Vec<StageOutcomeRow>> {
         outcomes_for(self.conn(), &[note_id])
     }
 
     /// The outcome rows of every id in `ids` (in `ids` order, then by stage).
-    pub fn stage_outcomes_for(&self, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> {
+    pub fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
         outcomes_for(self.conn(), ids)
     }
 
@@ -139,7 +140,7 @@ impl StateDb {
                      fingerprint = excluded.fingerprint, updated_ms = excluded.updated_ms"
             ),
             params![
-                r.note_id,
+                to_i64(r.note_id),
                 r.stage.as_str(),
                 r.outcome.as_str(),
                 r.reason,
@@ -154,10 +155,10 @@ impl StateDb {
 
     /// Deletes `note_id`'s row for `stage`, or every row of the note when `stage` is `None`;
     /// returns how many went.
-    pub fn clear_stage_outcomes(&mut self, note_id: i64, stage: Option<Stage>) -> Result<usize> {
+    pub fn clear_stage_outcomes(&mut self, note_id: NoteId, stage: Option<Stage>) -> Result<usize> {
         Ok(self.conn().execute(
             "DELETE FROM stage_outcomes WHERE note_id = ?1 AND (?2 IS NULL OR stage = ?2)",
-            params![note_id, stage.map(Stage::as_str)],
+            params![to_i64(note_id), stage.map(Stage::as_str)],
         )?)
     }
 
@@ -198,7 +199,7 @@ impl StateDb {
 
 impl StateReader {
     /// The outcome rows of every id in `ids`; none when the database predates v22.
-    pub fn stage_outcomes_for(&self, ids: &[i64]) -> Result<Vec<StageOutcomeRow>> {
+    pub fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
         if !has_table(&self.conn, "stage_outcomes")? {
             return Ok(Vec::new());
         }
@@ -212,21 +213,6 @@ impl StateReader {
         }
         learned(&self.conn)
     }
-
-    /// The live note id at `path`, if any; `None` when the database has no `note_ids` table.
-    pub fn note_id_at(&self, path: &str) -> Result<Option<i64>> {
-        if !has_table(&self.conn, "note_ids")? {
-            return Ok(None);
-        }
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id FROM note_ids WHERE path = ?1 AND retired_ms IS NULL",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
 }
 
 #[cfg(test)]
@@ -234,7 +220,7 @@ mod tests {
     use super::*;
     use crate::QueueConfig;
 
-    fn row(note_id: i64, stage: &str, outcome: &str, at: i64) -> StageOutcomeRow {
+    fn row(note_id: NoteId, stage: &str, outcome: &str, at: i64) -> StageOutcomeRow {
         StageOutcomeRow {
             note_id,
             stage: Stage::parse(stage).unwrap(),
@@ -251,8 +237,8 @@ mod tests {
     fn upsert_read_clear_and_retirement_drops_rows() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
-        let a = i64::try_from(s.note_id_bind("a.md").unwrap().0).unwrap();
-        let b = i64::try_from(s.note_id_bind("b.md").unwrap().0).unwrap();
+        let a = s.note_id_bind("a.md").unwrap();
+        let b = s.note_id_bind("b.md").unwrap();
         s.upsert_stage_outcome(&row(a, "enrich", "skipped", 5))
             .unwrap();
         let mut again = row(a, "enrich", "failed", 9);
@@ -283,7 +269,7 @@ mod tests {
         s.note_id_retire("b.md", None, 11).unwrap();
         assert!(s.stage_outcomes(b).unwrap().is_empty());
         // A stale binding retired by a move loses its rows too.
-        let c = i64::try_from(s.note_id_bind("c.md").unwrap().0).unwrap();
+        let c = s.note_id_bind("c.md").unwrap();
         s.upsert_stage_outcome(&row(c, "enrich", "failed", 12))
             .unwrap();
         s.note_id_bind("d.md").unwrap();
@@ -298,7 +284,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let mut s = StateDb::open(&path, 1, QueueConfig::default()).unwrap();
-        let a = i64::try_from(s.note_id_bind("a.md").unwrap().0).unwrap();
+        let a = s.note_id_bind("a.md").unwrap();
         let mut r = row(a, "enrich", "unfinished", 5);
         r.attempts = 2;
         s.upsert_stage_outcome(&r).unwrap();
@@ -344,7 +330,7 @@ mod tests {
             c.pragma_update(None, "user_version", 21).unwrap();
         }
         let r = StateReader::open(&p).unwrap();
-        assert!(r.stage_outcomes_for(&[1]).unwrap().is_empty());
+        assert!(r.stage_outcomes_for(&[NoteId(1)]).unwrap().is_empty());
         assert!(r.learned_hosts().unwrap().is_empty());
     }
 }

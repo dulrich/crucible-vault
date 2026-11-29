@@ -1104,7 +1104,7 @@ fn a_failed_filing_after_the_move_is_retried_to_the_end() {
         &words("r", 0, 30),
     );
     let e = world(&[(p.as_str(), clip)]);
-    let id = i64::try_from(e.state.lock().unwrap().note_id_bind(&p).unwrap().0).unwrap();
+    let id = e.state.lock().unwrap().note_id_bind(&p).unwrap();
     let env = Env {
         state: &e.state,
         vault: &e.fx.vault,

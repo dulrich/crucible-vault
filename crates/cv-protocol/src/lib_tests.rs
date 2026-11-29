@@ -21,7 +21,7 @@ fn hello_request_wire_shape() {
     let v = round_trip(&req);
     assert_eq!(
         v,
-        json!({"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol_version":1,"client":"cv"}})
+        json!({"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol_version":2,"client":"cv"}})
     );
 }
 
@@ -462,7 +462,14 @@ fn results_round_trip() {
             full_body: Some(true),
             note_path: Some("Blog/i.md".into()),
             status: Some("x".into()),
-            stages: Some("5/5 done".into()),
+            stages: Some(NoteStageStates {
+                id: Some(NoteId(4)),
+                kind: IntakeKind::Blog,
+                stages: vec![NoteStage {
+                    stage: Stage::Enrich,
+                    state: State::Done,
+                }],
+            }),
         }],
     });
     round_trip(&ViewsListResult { view_ids: vec![] });
@@ -755,18 +762,8 @@ fn method_markers_match_the_wire() {
         },
         s,
     );
-    check::<m::IntakeRetry>(
-        IntakeRetryParams {
-            path: "Blog/p.md".into(),
-        },
-        s,
-    );
-    check::<m::NoteStages>(
-        NoteStagesParams {
-            path: "Blog/p.md".into(),
-        },
-        s,
-    );
+    check::<m::IntakeRetry>(IntakeRetryParams { id: NoteId(7) }, s);
+    check::<m::NoteStages>(NoteStagesParams { id: NoteId(7) }, s);
     check::<m::BindNote>(
         BindNoteParams {
             path: "a.md".into(),
@@ -1271,12 +1268,14 @@ fn note_stage_states_round_trip() {
 fn intake_retry_round_trips() {
     let v = round_trip(&RpcRequest::new(
         RpcId::Num(3),
-        Request::IntakeRetry(IntakeRetryParams {
-            path: "Blog/p.md".into(),
-        }),
+        Request::IntakeRetry(IntakeRetryParams { id: NoteId(7) }),
     ));
     assert_eq!(v["method"], "intake_retry");
-    assert_eq!(v["params"], json!({"path": "Blog/p.md"}));
+    assert_eq!(
+        v["params"],
+        json!({"id": 7}),
+        "id-addressed since protocol 2"
+    );
     let r = IntakeRetryResult {
         cleared: 2,
         job_id: "j1".into(),
@@ -1307,12 +1306,14 @@ fn note_stages_and_additive_status_fields_round_trip() {
     );
     let v = round_trip(&RpcRequest::new(
         RpcId::Num(4),
-        Request::NoteStages(NoteStagesParams {
-            path: "Blog/p.md".into(),
-        }),
+        Request::NoteStages(NoteStagesParams { id: NoteId(7) }),
     ));
     assert_eq!(v["method"], "note_stages");
-    assert_eq!(v["params"], json!({"path": "Blog/p.md"}));
+    assert_eq!(
+        v["params"],
+        json!({"id": 7}),
+        "id-addressed since protocol 2"
+    );
     let r = NoteStagesResult {
         states: NoteStageStates {
             id: Some(NoteId(9)),
@@ -1384,4 +1385,16 @@ fn note_stages_and_additive_status_fields_round_trip() {
         (item.note_path, item.status, item.stages),
         (None, None, None)
     );
+    // WP-R2 (B8): a linked item carries the typed stage states, not a rendered summary.
+    let item: IntakeItem = serde_json::from_value(json!({
+        "source_kind": "blog", "source_key": "k", "item_id": "i", "title": "t", "url": "u",
+        "first_seen_ms": 1, "day": "2026-11-28", "outcome": "note",
+        "stages": {"id": 3, "kind": "blog", "stages": [
+            {"stage": "enrich", "state": "failed", "attempts": 2}
+        ]}
+    }))
+    .unwrap();
+    let st = item.stages.expect("typed stages");
+    assert_eq!((st.id, st.kind), (Some(NoteId(3)), IntakeKind::Blog));
+    assert_eq!(st.stages[0].state, State::Failed { attempts: 2 });
 }

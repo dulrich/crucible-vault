@@ -1,6 +1,7 @@
 //! The read side of the intake stage model on the wire (plan `intake-stage-jobs` WP-7): one
-//! note's stage states and what each unsettled stage's job is doing (`note_stages`), the compact
-//! stage summary `cv intake list` shows per linked note, and the `cv status` intake aggregates.
+//! note's stage states and what each unsettled stage's job is doing (`note_stages`), the typed
+//! stage states `cv intake list` carries per linked note (rendered by `jobs::render`), and the
+//! `cv status` intake aggregates.
 //!
 //! Stage states come from [`crate::note_facts`] under [`note_facts::attempt_cap`] (the one stage
 //! decision); the job activity is `state.db`'s own read-only claim verdict
@@ -23,7 +24,7 @@ use crate::note_facts::{self, FactEnv, NoteView};
 #[must_use]
 pub fn states_wire(view: &NoteView, states: &[(Stage, State)]) -> NoteStageStates {
     NoteStageStates {
-        id: view.note_id.and_then(|i| u64::try_from(i).ok()).map(NoteId),
+        id: view.note_id,
         kind: view.kind(),
         stages: states
             .iter()
@@ -37,12 +38,12 @@ pub fn states_wire(view: &NoteView, states: &[(Stage, State)]) -> NoteStageState
 
 /// What `stage`'s job for note `note_id` is doing, from the queue's activity snapshot.
 #[must_use]
-pub fn stage_now(stage: Stage, note_id: Option<i64>, jobs: &[JobActivity]) -> StageNow {
+pub fn stage_now(stage: Stage, note_id: Option<NoteId>, jobs: &[JobActivity]) -> StageNow {
     let Some(id) = note_id else {
         return StageNow::Idle;
     };
-    let job_type = format!("action:{}", stage.action_id());
-    let key = format!("note-id::{id}");
+    let job_type = crate::runner::action_job_type(stage.action_id());
+    let key = crate::runner::note_resource_key(id);
     let mine = jobs
         .iter()
         .filter(|j| j.job_type == job_type && j.resource_keys.contains(&key));
@@ -69,7 +70,7 @@ pub fn stage_now(stage: Stage, note_id: Option<i64>, jobs: &[JobActivity]) -> St
 #[must_use]
 pub fn activity(
     states: &[(Stage, State)],
-    note_id: Option<i64>,
+    note_id: Option<NoteId>,
     jobs: &[JobActivity],
 ) -> Vec<StageActivity> {
     states
@@ -98,33 +99,11 @@ pub fn note_stages(
     }))
 }
 
-/// The compact summary `cv intake list` shows: settled over required, then the first open stage
-/// and its state (`4/7 enrich=failed(2)`), or `7/7 done`.
-#[must_use]
-pub fn summary(states: &[(Stage, State)]) -> String {
-    let settled = states.iter().filter(|(_, s)| s.is_settled()).count();
-    let head = format!("{settled}/{}", states.len());
-    match states.iter().find(|(_, s)| !s.is_settled()) {
-        None => format!("{head} done"),
-        Some((stage, s)) => format!("{head} {}={}", stage.as_str(), describe(s)),
-    }
-}
-
-/// A state's short text (the `cv intake pending` naming).
-fn describe(s: &State) -> String {
-    match s {
-        State::Skipped { reason: r } => format!("skipped({r})"),
-        State::Failed { attempts: n } => format!("failed({n})"),
-        State::Exhausted { attempts: n } => format!("exhausted({n})"),
-        other => other.as_str().to_owned(),
-    }
-}
-
 /// One unfinished note in the window: its id and every stage state (finished notes are dropped).
 #[derive(Debug, Clone)]
 pub struct OpenNote {
     /// The live note id.
-    pub note_id: Option<i64>,
+    pub note_id: Option<NoteId>,
     /// Its stage states.
     pub states: Vec<(Stage, State)>,
 }
@@ -234,17 +213,17 @@ mod tests {
     use super::*;
     use cv_ingest::stage::NOT_PURCHASED;
 
-    fn job(stage: Stage, note: i64, activity: Activity) -> JobActivity {
+    fn job(stage: Stage, note: u64, activity: Activity) -> JobActivity {
         JobActivity {
-            job_type: format!("action:{}", stage.action_id()),
-            resource_keys: vec![format!("note-id::{note}")],
+            job_type: crate::runner::action_job_type(stage.action_id()),
+            resource_keys: vec![crate::runner::note_resource_key(NoteId(note))],
             activity,
         }
     }
 
-    fn note(id: i64, states: &[(Stage, State)]) -> OpenNote {
+    fn note(id: u64, states: &[(Stage, State)]) -> OpenNote {
         OpenNote {
-            note_id: Some(id),
+            note_id: Some(NoteId(id)),
             states: states.to_vec(),
         }
     }
@@ -308,7 +287,7 @@ mod tests {
     }
 
     /// A note closed as not purchased (every stage skipped "not purchased" or done) is finished:
-    /// its summary reads done, it is no open note, and it counts nowhere.
+    /// it is no open note, and it counts nowhere.
     #[test]
     fn not_purchased_note_counts_as_finished() {
         let closed = vec![
@@ -327,8 +306,7 @@ mod tests {
             ),
         ];
         assert!(is_finished(&closed));
-        assert_eq!(summary(&closed), "3/3 done");
-        assert!(activity(&closed, Some(1), &[]).is_empty());
+        assert!(activity(&closed, Some(NoteId(1)), &[]).is_empty());
         let s = aggregate(&[note(1, &closed)], &[], 7);
         assert_eq!(
             render_line(Some(&s)).unwrap(),
@@ -340,11 +318,10 @@ mod tests {
             (Stage::Index, State::Pending),
         ];
         assert!(!is_finished(&open));
-        assert_eq!(summary(&open), "1/3 enrich=failed(2)");
         assert_eq!(
             stage_now(
                 Stage::Enrich,
-                Some(1),
+                Some(NoteId(1)),
                 &[job(Stage::Enrich, 1, Activity::Running)]
             ),
             StageNow::Running

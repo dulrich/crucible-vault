@@ -95,6 +95,21 @@ fn rpc_code(r: Result<Value, ClientError>) -> i64 {
     }
 }
 
+/// The id of the file at `path`, polled until the daemon's writer binds it.
+fn bind_polled(c: &Client, path: &str) -> cv_protocol::NoteId {
+    let mut id = None;
+    poll(|| {
+        id = c
+            .request(Request::BindNote(cv_protocol::BindNoteParams {
+                path: path.into(),
+            }))
+            .ok()
+            .and_then(|v| serde_json::from_value::<cv_protocol::BindNoteResult>(v).ok());
+        id.is_some()
+    });
+    id.expect("bound").id
+}
+
 fn hash_of(p: &Path) -> String {
     ContentHash::of(&std::fs::read(p).unwrap())
         .as_str()
@@ -135,9 +150,17 @@ async fn handshake_rules() {
         .unwrap();
     assert_eq!(r["error"]["code"], error_codes::HANDSHAKE_REQUIRED);
     let r = raw
-        .raw(r#"{"jsonrpc":"2.0","id":2,"method":"hello","params":{"protocol_version":99,"client":"t"}}"#)
+        .raw(r#"{"jsonrpc":"2.0","id":2,"method":"hello","params":{"protocol_version":1,"client":"t"}}"#)
         .unwrap();
+    // Plan tn-review-2026-11-28-remediation Decision 3: a version-1 peer (path-addressed stage
+    // requests, rendered intake summaries) is refused at `hello`, never degraded.
     assert_eq!(r["error"]["code"], error_codes::VERSION_MISMATCH);
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("protocol_version 1 is not the daemon's 2")),
+        "{r}"
+    );
     let r = raw
         .raw(r#"{"jsonrpc":"2.0","id":3,"method":"status"}"#)
         .unwrap();
@@ -146,7 +169,7 @@ async fn handshake_rules() {
     assert_eq!(r["error"]["code"], error_codes::PARSE_ERROR);
     assert_eq!(r["id"], Value::Null);
     let r = raw
-        .raw(r#"{"jsonrpc":"2.0","id":4,"method":"hello","params":{"protocol_version":1,"client":"t"}}"#)
+        .raw(r#"{"jsonrpc":"2.0","id":4,"method":"hello","params":{"protocol_version":2,"client":"t"}}"#)
         .unwrap();
     assert_eq!(r["result"]["index_schema"], cv_index::SCHEMA_VERSION);
     assert!(r["result"].get("mode").is_none());
@@ -1286,7 +1309,7 @@ name = "clip.md"
     d.shutdown().await.unwrap();
 }
 
-/// Plan intake-stage-jobs WP-5: `intake_retry` through a real daemon. A path that is not an
+/// Plan intake-stage-jobs WP-5: `intake_retry` through a real daemon. An id that is not a live
 /// intake note is `NOT_FOUND` and enqueues nothing; an intake note with nothing recorded clears
 /// nothing, and its admitting `clip-auto-file` job completes (no stage action is configured, so
 /// nothing is admissible to insert).
@@ -1306,6 +1329,7 @@ async fn intake_retry_refuses_non_intake_notes_and_admits_through_clip_auto_file
         "---\npost-id: https://b.example/1\n---\nA post.\n",
     )
     .unwrap();
+    std::fs::write(env.vault().join("a.md"), "plain\n").unwrap();
     let d = start(&env).await;
     let c = client(&env);
     let jobs = |c: &Client| {
@@ -1314,24 +1338,17 @@ async fn intake_retry_refuses_non_intake_notes_and_admits_through_clip_auto_file
             .as_array()
             .map_or(0, Vec::len)
     };
-    let retry = |c: &Client, path: &str| {
-        c.request(Request::IntakeRetry(cv_protocol::IntakeRetryParams {
-            path: path.into(),
-        }))
+    let retry = |c: &Client, id: cv_protocol::NoteId| {
+        c.request(Request::IntakeRetry(cv_protocol::IntakeRetryParams { id }))
     };
     let before = jobs(&c);
-    for p in ["a.md", "Blog/missing.md"] {
-        assert_eq!(rpc_code(retry(&c, p)), error_codes::NOT_FOUND, "{p}");
+    let plain = bind_polled(&c, "a.md");
+    for id in [plain, cv_protocol::NoteId(999_999)] {
+        assert_eq!(rpc_code(retry(&c, id)), error_codes::NOT_FOUND, "{id:?}");
     }
     assert_eq!(jobs(&c), before, "nothing enqueued");
-    poll(|| {
-        c.request(Request::BindNote(cv_protocol::BindNoteParams {
-            path: "Blog/p.md".into(),
-        }))
-        .is_ok()
-    });
-    let r: cv_protocol::IntakeRetryResult =
-        serde_json::from_value(retry(&c, "Blog/p.md").unwrap()).unwrap();
+    let id = bind_polled(&c, "Blog/p.md");
+    let r: cv_protocol::IntakeRetryResult = serde_json::from_value(retry(&c, id).unwrap()).unwrap();
     assert_eq!(r.cleared, 0);
     assert_eq!(r.status, cv_protocol::JobState::Done, "{r:?}");
     assert_eq!(r.admitted, 0);
@@ -1340,7 +1357,64 @@ async fn intake_retry_refuses_non_intake_notes_and_admits_through_clip_auto_file
     d.shutdown().await.unwrap();
 }
 
-/// Plan intake-stage-jobs WP-7: `note_stages` through a real daemon. A path that is not a live
+/// Plan tn-review-2026-11-28-remediation WP-R2 (audit M3): `cv intake retry <path>` binds an
+/// intake note that has no id yet, then retries it by id and admits, printing what it printed
+/// when the request was path-addressed; a path with no file still reads `not an intake note`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_intake_retry_binds_an_unbound_note_then_admits() {
+    let env = Env::new();
+    let cfg = PathBuf::from(&env.vars["CV_CONFIG_DIR"]);
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("actions.toml"),
+        "[[action]]\nid = \"clip-auto-file\"\nfast = true\nlabel = \"Admit\"\nneeds = [\"active_path\"]\n[[action.steps]]\ntype = \"intake_admit\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.vault().join("Blog")).unwrap();
+    std::fs::write(
+        env.vault().join("Blog/p.md"),
+        "---\npost-id: https://b.example/1\n---\nA post.\n",
+    )
+    .unwrap();
+    let d = start(&env).await;
+    let state = PathBuf::from(&env.vars["CV_STATE_DB"]);
+    let unbound = cv_state::StateReader::open(&state)
+        .unwrap()
+        .note_id_at("Blog/p.md")
+        .unwrap();
+    assert_eq!(unbound, None, "the note has no id before the retry");
+    let config = env.config();
+    let run =
+        move |path: &str| cv::jobs::call(&config, &cv::jobs::Command::IntakeRetry(path.into()));
+    let out = tokio::task::spawn_blocking({
+        let run = run.clone();
+        move || run("Blog/p.md")
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert_eq!((lines[0], lines[2]), ("cleared=0", "admitted=0"));
+    assert!(lines[1].starts_with("job "), "{out}");
+    let bound = cv_state::StateReader::open(&state)
+        .unwrap()
+        .note_id_at("Blog/p.md")
+        .unwrap();
+    assert!(bound.is_some(), "the retry bound the note");
+    let err = tokio::task::spawn_blocking(move || run("Blog/missing.md"))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .ends_with("not an intake note: Blog/missing.md"),
+        "{err}"
+    );
+    d.shutdown().await.unwrap();
+}
+
+/// Plan intake-stage-jobs WP-7: `note_stages` through a real daemon. An id that is not a live
 /// intake note is `NOT_FOUND`; an intake note answers its kind's stages in order, every unsettled
 /// one with nothing queued (no stage action is configured); `status` carries the intake line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1355,17 +1429,17 @@ async fn note_stages_refuses_non_intake_notes_and_reports_stages() {
     std::fs::write(env.vault().join("a.md"), "plain\n").unwrap();
     let d = start(&env).await;
     let c = client(&env);
-    let ask = |c: &Client, path: &str| {
-        c.request(Request::NoteStages(cv_protocol::NoteStagesParams {
-            path: path.into(),
-        }))
+    let ask = |c: &Client, id: cv_protocol::NoteId| {
+        c.request(Request::NoteStages(cv_protocol::NoteStagesParams { id }))
     };
-    poll(|| ask(&c, "Blog/p.md").is_ok());
-    for p in ["a.md", "Blog/missing.md"] {
-        assert_eq!(rpc_code(ask(&c, p)), error_codes::NOT_FOUND, "{p}");
+    let id = bind_polled(&c, "Blog/p.md");
+    poll(|| ask(&c, id).is_ok());
+    let plain = bind_polled(&c, "a.md");
+    for id in [plain, cv_protocol::NoteId(999_999)] {
+        assert_eq!(rpc_code(ask(&c, id)), error_codes::NOT_FOUND, "{id:?}");
     }
-    let r: cv_protocol::NoteStagesResult =
-        serde_json::from_value(ask(&c, "Blog/p.md").unwrap()).unwrap();
+    let r: cv_protocol::NoteStagesResult = serde_json::from_value(ask(&c, id).unwrap()).unwrap();
+    assert_eq!(r.states.id, Some(id));
     assert_eq!(r.states.kind, cv_protocol::IntakeKind::Blog);
     let names: Vec<&str> = r.states.stages.iter().map(|s| s.stage.as_str()).collect();
     assert_eq!(

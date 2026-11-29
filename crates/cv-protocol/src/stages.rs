@@ -349,10 +349,10 @@ pub struct StageActivity {
 }
 
 /// `note_stages` params.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteStagesParams {
-    /// The intake note's vault path.
-    pub path: String,
+    /// The intake note's durable id (plan tn-review-2026-11-28-remediation WP-R2: id-addressed).
+    pub id: NoteId,
 }
 
 /// `note_stages` result: the note's stage states plus, per unsettled stage, its activity.
@@ -389,10 +389,10 @@ pub struct IntakeStatus {
 }
 
 /// `intake_retry` params.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntakeRetryParams {
-    /// The intake note's vault path.
-    pub path: String,
+    /// The intake note's durable id (`cv intake retry <path>` binds the path first).
+    pub id: NoteId,
 }
 
 /// `intake_retry` result (aggregates only, never note text).
@@ -451,10 +451,10 @@ pub struct IntakeItem {
     /// The row's task status (`x` done, `-` cancelled; absent = open; additive, WP-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    /// A linked note's stage summary: settled stages over required ones and the first open
-    /// stage with its state, e.g. `4/7 enrich=failed` (additive, WP-7).
+    /// A linked note's stage states (additive, WP-7; typed since protocol 2). `cv intake list`
+    /// renders them as a summary, e.g. `4/7 enrich=failed(2)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stages: Option<String>,
+    pub stages: Option<NoteStageStates>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

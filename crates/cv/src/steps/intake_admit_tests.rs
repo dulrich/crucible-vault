@@ -283,7 +283,7 @@ fn a_retry_clear_refuses_non_intake_notes_and_clears_nothing_unrecorded() {
     let id = {
         let mut db = env.state.lock().unwrap();
         db.note_id_bind(YT).unwrap();
-        let id = i64::try_from(db.note_id_bind(note).unwrap().0).unwrap();
+        let id = db.note_id_bind(note).unwrap();
         db.upsert_stage_outcome(&cv_state::StageOutcomeRow {
             note_id: id,
             stage: Stage::Enrich,

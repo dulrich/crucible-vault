@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use cv_actions::{ConfigSet, StepKind};
 use cv_ingest::stage::Stage;
+use cv_protocol::NoteId;
 use cv_state::{JobStatus, ListQuery, StateDb};
 use serde::Serialize;
 
@@ -172,7 +173,7 @@ pub(crate) struct Facts {
     /// The sweep's one snapshot of the active stage jobs (`(stage action, note id)` of every
     /// queued job and every running job not of the action running the step); `None` lists per
     /// note.
-    active: Option<BTreeSet<(String, i64)>>,
+    active: Option<BTreeSet<(String, NoteId)>>,
 }
 
 impl Facts {
@@ -206,7 +207,7 @@ impl Facts {
                     continue;
                 }
                 for k in &j.resource_keys {
-                    if let Some(id) = k.strip_prefix("note-id::").and_then(|n| n.parse().ok()) {
+                    if let Some(id) = crate::runner::note_of_resource_key(k) {
                         set.insert((action.to_owned(), id));
                     }
                 }
@@ -225,7 +226,7 @@ impl Facts {
 #[derive(Debug, Clone)]
 pub(crate) struct Decision {
     /// The note's bound id (`None`: not bound yet; nothing is decided for it).
-    pub(crate) note_id: Option<i64>,
+    pub(crate) note_id: Option<NoteId>,
     /// The stages to admit (empty when unbound).
     pub(crate) stages: Vec<Stage>,
 }
@@ -277,11 +278,10 @@ pub(crate) fn decide(
 fn active_stages(
     db: &StateDb,
     states: &[(Stage, cv_ingest::stage::State)],
-    note_id: i64,
+    note_id: NoteId,
     running_action: &str,
 ) -> Result<Vec<Stage>, StepError> {
-    // `crate::runner::note_resource_key` over the stored (signed) id.
-    let key = format!("note-id::{note_id}");
+    let key = crate::runner::note_resource_key(note_id);
     let mut active = Vec::new();
     for (stage, _) in states {
         let action = stage.action_id();
@@ -292,7 +292,7 @@ fn active_stages(
             }
             let jobs = db.list(&ListQuery {
                 status: Some(status),
-                job_type: Some(format!("action:{action}")),
+                job_type: Some(crate::runner::action_job_type(action)),
                 ..ListQuery::default()
             })?;
             if jobs.iter().any(|j| j.resource_keys.contains(&key)) {

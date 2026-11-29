@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- The socket protocol is now version 2: the `note_stages` and `intake_retry` requests address the note by its id, and `intake_list` items carry typed stage states. `cv`, the daemon and the editor must be upgraded together; a version-1 peer is refused at `hello`. The `cv intake` commands keep their arguments and output.
+
 ## 1.7.1 — 2026-11-28
 
 ### Fixed

@@ -50,7 +50,7 @@ fn note(remote: Option<&str>, done: bool) -> String {
 
 struct Fx {
     env: StepEnv,
-    id: i64,
+    id: cv_protocol::NoteId,
 }
 
 fn fx(text: &str) -> Fx {
@@ -61,7 +61,7 @@ fn fx(text: &str) -> Fx {
         config,
         action,
     );
-    let id = i64::try_from(env.state.lock().unwrap().note_id_bind(P).unwrap().0).unwrap();
+    let id = env.state.lock().unwrap().note_id_bind(P).unwrap();
     Fx { env, id }
 }
 

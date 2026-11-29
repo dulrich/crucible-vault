@@ -746,7 +746,7 @@ async fn a_seam_failure_outside_the_stage_body_is_recorded_at_settle() {
         )
         .unwrap();
         drop(cv_index::Index::create(f.dir.path(), &f.dir.path().join("index.db")).unwrap());
-        let id = i64::try_from(f.bind("Blog/todo.md").0).unwrap();
+        let id = f.bind("Blog/todo.md");
         let job = id_of(&f.admit("stage-x", "Blog/todo.md"));
         assert_eq!(f.claim_run().await.as_deref(), Some(job.as_str()));
         assert_eq!(f.job(&job).status, DbStatus::Failed);

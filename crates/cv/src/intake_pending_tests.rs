@@ -127,7 +127,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
     // (plan intake-stage-jobs WP-2 (c): a stale fingerprint reads pending).
     {
         let mut s = StateDb::open(&src.state_db, 1, QueueConfig::default()).unwrap();
-        let id = i64::try_from(s.note_id_bind("Mail/m.md").unwrap().0).unwrap();
+        let id = s.note_id_bind("Mail/m.md").unwrap();
         s.upsert_stage_outcome(&StageOutcomeRow {
             note_id: id,
             stage: Stage::Index,
@@ -169,7 +169,7 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         (3, [0, 2, 0, 0, 0, 1, 0], "index=exhausted(3)"),
     ] {
         let mut s = StateDb::open(&src.state_db, 1, QueueConfig::default()).unwrap();
-        let id = i64::try_from(s.note_id_bind("Mail/m.md").unwrap().0).unwrap();
+        let id = s.note_id_bind("Mail/m.md").unwrap();
         s.upsert_stage_outcome(&StageOutcomeRow {
             note_id: id,
             stage: Stage::Index,

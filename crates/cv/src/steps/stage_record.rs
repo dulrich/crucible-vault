@@ -187,7 +187,10 @@ fn now_ms() -> i64 {
 }
 
 /// The note's current path and id: by the context's id when bound, else its active path.
-fn locate(db: &StateDb, context: &ActionContext) -> anyhow::Result<Option<(String, i64)>> {
+fn locate(
+    db: &StateDb,
+    context: &ActionContext,
+) -> anyhow::Result<Option<(String, cv_protocol::NoteId)>> {
     let path = match context.active_id {
         Some(id) => match db.note_id_locate(id)? {
             NoteLocation::Live { path } => Some(path),

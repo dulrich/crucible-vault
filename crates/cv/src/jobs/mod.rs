@@ -76,7 +76,8 @@ pub fn execute(config: &Config, cmd: &Command) -> i32 {
     }
 }
 
-fn call(config: &Config, cmd: &Command) -> Result<String> {
+/// Runs `cmd` against the daemon and returns its text output (what [`execute`] prints).
+pub fn call(config: &Config, cmd: &Command) -> Result<String> {
     let client = match Client::connect(&config.socket, "cv-jobs", cv_index::SCHEMA_VERSION) {
         Ok(c) => c,
         Err(ClientError::Io(e)) => {
@@ -180,14 +181,28 @@ fn reconcile(client: &Client, dry_run: bool, sources_only: bool) -> Result<Strin
 /// `cv intake retry <note>` through the daemon (plan intake-stage-jobs WP-5): prints the cleared
 /// row count, the admitting job and the stage jobs it admitted; an admitting job that did not
 /// complete is an error (exit 1).
+///
+/// The request is id-addressed (plan tn-review-2026-11-28-remediation WP-R2): the path is bound
+/// first through `bind_note`, so an indexed intake note with no id yet is still retried. A path
+/// with no file reads as it did when the retry was path-addressed.
 fn retry(client: &Client, path: &str) -> Result<String> {
+    let id = match client.call::<methods::BindNote>(cv_protocol::BindNoteParams {
+        path: path.to_owned(),
+    }) {
+        Ok(b) => b.id,
+        Err(ClientError::Rpc(e)) if e.code == cv_protocol::error_codes::NOT_FOUND => {
+            return Err(anyhow!(
+                "{}",
+                ClientError::Rpc(cv_protocol::RpcError {
+                    message: format!("not an intake note: {path}"),
+                    ..e
+                })
+            ));
+        }
+        Err(e) => return Err(anyhow!("{e}")),
+    };
     let r = client
-        .call_within::<methods::IntakeRetry>(
-            cv_protocol::IntakeRetryParams {
-                path: path.to_owned(),
-            },
-            RETRY_CALL_WAIT,
-        )
+        .call_within::<methods::IntakeRetry>(cv_protocol::IntakeRetryParams { id }, RETRY_CALL_WAIT)
         .map_err(|e| anyhow!("{e}"))?;
     if r.status != JobState::Done {
         return Err(anyhow!(

@@ -10,29 +10,37 @@
 //! a pruned id answers [`NoteLocation::Unknown`].
 
 use crate::error::Result;
-use crate::store::StateDb;
+use crate::stage_outcomes::has_table;
+use crate::store::{StateDb, StateReader};
 use cv_protocol::{NoteId, NoteLocation};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Tombstone retention: retired ids older than this are pruned (≥ 30 days required by D1).
 pub const NOTE_ID_RETENTION_MS: i64 = 90 * 86_400_000;
 
-fn to_id(v: i64) -> NoteId {
+pub(crate) fn to_id(v: i64) -> NoteId {
     NoteId(u64::try_from(v).unwrap_or(0))
 }
 
-fn to_i64(v: NoteId) -> i64 {
+pub(crate) fn to_i64(v: NoteId) -> i64 {
     i64::try_from(v.0).unwrap_or(i64::MAX)
 }
 
-fn live_at(tx: &Transaction<'_>, path: &str) -> Result<Option<i64>> {
-    Ok(tx
+/// The live id at `path` over either handle's connection (no mint): the one lookup
+/// [`StateDb::note_id_at`] and [`StateReader::note_id_at`] share.
+pub(crate) fn note_id_at(conn: &Connection, path: &str) -> Result<Option<NoteId>> {
+    let v: Option<i64> = conn
         .query_row(
             "SELECT id FROM note_ids WHERE path = ?1 AND retired_ms IS NULL",
             params![path],
             |r| r.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(v.map(to_id))
+}
+
+fn live_at(tx: &Transaction<'_>, path: &str) -> Result<Option<i64>> {
+    Ok(note_id_at(tx, path)?.map(to_i64))
 }
 
 fn mint(tx: &Transaction<'_>, path: &str) -> Result<i64> {
@@ -50,18 +58,20 @@ fn retire_row(tx: &Transaction<'_>, id: i64, by: Option<i64>, now: i64) -> Resul
     Ok(())
 }
 
+impl StateReader {
+    /// The live note id at `path`, if any; `None` when the database has no `note_ids` table.
+    pub fn note_id_at(&self, path: &str) -> Result<Option<NoteId>> {
+        if !has_table(&self.conn, "note_ids")? {
+            return Ok(None);
+        }
+        note_id_at(&self.conn, path)
+    }
+}
+
 impl StateDb {
     /// The live id at `path`, if any (no mint).
     pub fn note_id_at(&self, path: &str) -> Result<Option<NoteId>> {
-        let v: Option<i64> = self
-            .conn()
-            .query_row(
-                "SELECT id FROM note_ids WHERE path = ?1 AND retired_ms IS NULL",
-                params![path],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(v.map(to_id))
+        note_id_at(self.conn(), path)
     }
 
     /// Every live row's path (the daemon's startup repair checks each against the vault).

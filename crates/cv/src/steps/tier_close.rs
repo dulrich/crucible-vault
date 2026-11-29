@@ -24,7 +24,7 @@ use cv_actions::SourcesConfig;
 use cv_actions::sources::Tier;
 use cv_ingest::access::{Access, stored_above_tier};
 use cv_ingest::stage::{NOT_PURCHASED, OutcomeKind, Stage};
-use cv_protocol::TrackerOutcome;
+use cv_protocol::{NoteId, TrackerOutcome};
 use cv_state::{IntakeRead, StageOutcomeRow, StateDb, TrackerItem};
 use serde::Serialize;
 
@@ -87,7 +87,7 @@ pub(crate) struct Closed {
 }
 
 /// Records the not-purchased skip of every stage for note `note_id`.
-fn record_skips(db: &mut StateDb, note_id: i64) -> Result<(), StepError> {
+fn record_skips(db: &mut StateDb, note_id: NoteId) -> Result<(), StepError> {
     let now = crate::now_ms();
     for stage in Stage::ALL {
         db.upsert_stage_outcome(&StageOutcomeRow {

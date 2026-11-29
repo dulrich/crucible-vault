@@ -64,7 +64,7 @@ pub struct NoteView {
     /// The note's path.
     pub path: String,
     /// Its live note id, when bound.
-    pub note_id: Option<i64>,
+    pub note_id: Option<cv_protocol::NoteId>,
     /// The facts.
     pub facts: NoteFacts,
     /// Its recorded stage outcomes.
