@@ -985,35 +985,6 @@ fn a_checkpointed_file_as_kind_job_resumes_into_admission() {
     );
 }
 
-/// WP-5b no-event-loop proof: `file-as-kind`'s daemon move arrives as `Renamed` (WP-5a:
-/// `crates/cv-vault/src/watcher.rs` move-echo classification, bridge `file_changes`), so the
-/// `["created"]` tag starter does not re-fire `clip-images` for the filed note, while a genuine
-/// create still does.
-#[test]
-fn clip_images_tag_starter_ignores_the_daemon_move_that_files_the_clip() {
-    use cv_protocol::{ChangeKind, Origin};
-    let f = fixture();
-    index_notes(
-        &f,
-        &[(
-            "daily/day/2026-10-21/f.md",
-            "---\ntags:\n  - clippings\n  - fanfic\n---\nbody\n",
-        )],
-    );
-    let r = runner(
-        &f,
-        Arc::new(ProductionExecutor),
-        Arc::new(SystemClock),
-        1,
-        EVENTED,
-    );
-    load_examples(&r);
-    let p = "daily/day/2026-10-21/f.md";
-    assert!(events::on_change(&r, p, ChangeKind::Renamed, Origin::Daemon).is_empty());
-    assert!(events::on_change(&r, p, ChangeKind::Deleted, Origin::Daemon).is_empty());
-    assert!(!events::on_change(&r, p, ChangeKind::Created, Origin::Daemon).is_empty());
-}
-
 mod clips;
 mod holds;
 mod sources;

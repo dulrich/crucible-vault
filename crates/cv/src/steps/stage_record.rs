@@ -20,7 +20,7 @@
 //! failure records at whichever step fails. The same step under any other action records nothing.
 //! The one call site is [`super::execute`] (one wrapper around step dispatch, not one per step);
 //! the runner's settle site records a seam job's failure its steps did not see
-//! ([`record_settle_failure`]).
+//! (`runner::SeamJob::record`).
 //!
 //! The fingerprint is [`fingerprint`] of the note's facts read after the step's work through
 //! [`crate::note_facts::note_view`] (the one facts builder).
@@ -75,12 +75,6 @@ fn note_scoped(step: &Step) -> bool {
 pub(crate) fn body_stage(action: &Action, step: &Step) -> Option<Stage> {
     let stage = action.stage?;
     (kind_stage(step.kind) == Some(stage) && note_scoped(step)).then_some(stage)
-}
-
-/// Whether the step context runs as the body of `stage` (the action marks `stage`).
-#[must_use]
-pub(crate) fn runs_as(ctx: &StepCtx<'_>, stage: Stage) -> bool {
-    ctx.action.stage == Some(stage)
 }
 
 /// What a stage body's run left.
@@ -166,19 +160,6 @@ pub(crate) fn after_step(step: &Step, ctx: &StepCtx<'_>, r: &Result<StepOutcome,
     };
     if let Err(e) = record(&env, ctx.context, stage, &what) {
         tracing::warn!(error = %e, stage = stage.as_str(), "stage outcome not recorded");
-    }
-}
-
-/// Settle-site recording (runner): a seam job of `stage` that failed terminally outside its
-/// steps' own recording records `failed` against the stage.
-pub(crate) fn record_settle_failure(
-    env: &Env<'_>,
-    context: &ActionContext,
-    stage: Stage,
-    error: &str,
-) {
-    if let Err(e) = record(env, context, stage, &Happened::Failed(error.to_owned())) {
-        tracing::warn!(error = %e, stage = stage.as_str(), "stage outcome not recorded at settle");
     }
 }
 

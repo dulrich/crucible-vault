@@ -83,6 +83,14 @@ pub(crate) struct TranscriptRefine;
 impl StepModule for TranscriptRefine {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        t: &toml::Table,
+        config: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        service_key(t, config).map(Some)
+    }
+
     fn parse(_: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         parse(t)
     }

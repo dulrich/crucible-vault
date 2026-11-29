@@ -190,6 +190,14 @@ pub(crate) struct IntakeEnrich;
 impl StepModule for IntakeEnrich {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        t: &toml::Table,
+        config: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        service_key(t, config)
+    }
+
     fn parse(_: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         parse(t)
     }

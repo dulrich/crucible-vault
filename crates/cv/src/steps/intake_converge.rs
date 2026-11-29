@@ -32,7 +32,7 @@ use cv_ingest::stage::Stage;
 use cv_protocol::NoteId;
 use serde::Serialize;
 
-use super::intake_admit::{Facts, admit_with, decide};
+use super::intake_admit::{Decision, Facts, admit_with, decide};
 use super::{StepCtx, StepError, StepModule, StepOutcome};
 use crate::note_facts::{window_start, windowed_candidates};
 
@@ -52,16 +52,19 @@ pub(crate) fn is_model_stage(s: Stage) -> bool {
 #[derive(Debug, Default)]
 pub struct SweepBudget {
     remaining: u32,
-    /// Notes the sweeps inserted a job for: their stage jobs' model stages draw on the budget.
+    /// Notes the current sweep inserted a job for: their stage jobs' model stages draw on the
+    /// budget until the next sweep begins.
     started: BTreeSet<NoteId>,
     /// Where the next sweep starts (the first note deferred for budget).
     resume_at: Option<String>,
 }
 
 impl SweepBudget {
-    /// A new sweep: `limit` units, and the previous sweep's resume point (taken).
+    /// A new sweep: `limit` units, no sweep-started note (D40 Decision 5: a note draws on the
+    /// budget "until the next sweep"), and the previous sweep's resume point (taken).
     pub(crate) fn begin(&mut self, limit: u32) -> Option<String> {
         self.remaining = limit;
+        self.started.clear();
         self.resume_at.take()
     }
 
@@ -101,14 +104,21 @@ struct Swept {
 impl StepModule for IntakeConverge {
     type Params = ();
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<(), String> {
         super::no_params(kind, t)
     }
 
     fn run((): (), ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
         let cfg = ctx.config.pipelines().intake_converge.clone();
-        let mut facts = Facts::open(ctx)?;
-        facts.snapshot_active(ctx)?;
+        let facts = Facts::open(ctx)?;
         let since = window_start(crate::now_ms(), cfg.window_days);
         let mut paths = windowed_candidates(facts.reader(), ctx.config, since)
             .map_err(|e| StepError::failed(format!("candidates: {e}")))?;
@@ -131,7 +141,7 @@ impl StepModule for IntakeConverge {
                     continue;
                 }
             };
-            if decided.note_id.is_some() && decided.stages.is_empty() {
+            if matches!(&decided, Decision::Bound { stages, .. } if stages.is_empty()) {
                 continue;
             }
             match admit_with(ctx, path, Some(decided), true) {

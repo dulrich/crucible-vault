@@ -117,6 +117,9 @@ pub(super) fn execute_steps(
 ) -> (JobResult, RunSummary) {
     let mut summary = RunSummary::default();
     let retry = attempts > 1;
+    // A step run in this claim reported a real provider attempt (replayed checkpoints never
+    // count); carried into the exit that settles `Done`.
+    let mut attempted = false;
     let mut vars = Map::new();
     let checkpoints = match lock(&inner.state).checkpoints(job_id) {
         Ok(c) => c,
@@ -269,15 +272,16 @@ pub(super) fn execute_steps(
                         summary,
                     );
                 }
-                summary.attempted |= o.attempted;
+                attempted |= o.attempted;
                 absorb(&o, &mut summary, &mut vars);
                 if o.stop {
                     break;
                 }
             }
             Err(StepError::Failed { message, reason }) => {
-                summary.stage_recorded =
-                    crate::steps::stage_record::body_stage(action, step).is_some();
+                if crate::steps::stage_record::body_stage(action, step).is_some() {
+                    summary.exit = StageExit::BodyFailed;
+                }
                 return (
                     JobResult::Failed {
                         error: format!("step {} ({}): {message}", i + 1, step.kind().as_str()),
@@ -292,6 +296,7 @@ pub(super) fn execute_steps(
                 // note-path-continuity D4); a first attempt still fails.
                 if retry {
                     tracing::info!(job = job_id, step = i + 1, "note deleted; job skipped");
+                    summary.exit = StageExit::NoteGone { attempted };
                     return (JobResult::Done, summary);
                 }
                 return (
@@ -322,7 +327,7 @@ pub(super) fn execute_steps(
             }
         }
     }
-    summary.completed = true;
+    summary.exit = StageExit::Completed { attempted };
     (JobResult::Done, summary)
 }
 

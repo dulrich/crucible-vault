@@ -524,6 +524,8 @@ starters = []
 resources = { note = true }
 [[action.steps]]
 type = "localize"
+# defer_unreachable = true   # the default under stage = "localize": a run whose every download
+#                            # failed to connect defers on the breaker instead of counting unfinished
 [[action.steps]]
 type = "intake_admit"
 
@@ -553,6 +555,8 @@ resources = { note = true }
 type = "yt_metadata"
 [[action.steps]]
 type = "yt_channel_enrich"   # same key; no-op unless pipelines.toml [youtube] channel_enrich = true
+# linked_channel = true      # the default under stage = "yt_metadata": enrich the linked channel
+#                            # even when this run did not create the metadata note
 [[action.steps]]
 type = "intake_admit"
 

@@ -161,6 +161,12 @@ pub static YT_CHANNEL_ENRICH: Record = Record {
             POS_INT,
         )
         .dflt(D::Int(30)),
+        field(
+            "linked_channel",
+            "Linked channel",
+            "Act on the channel of the note's linked metadata note, created this run or not; unset: on when the action's stage is yt_metadata",
+            Node::Bool,
+        ),
     ],
     rules: &[],
     summary: None,

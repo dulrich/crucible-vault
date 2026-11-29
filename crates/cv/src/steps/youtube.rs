@@ -60,6 +60,10 @@ pub(crate) enum Params {
         channel_id: Option<String>,
         force: bool,
         max_age_days: i64,
+        /// `linked_channel` (plan tn-review-2026-11-28-remediation WP-R6, A12): act on the
+        /// channel the run's note links, whether or not this run created its metadata note.
+        /// Absent: on exactly when the running action's stage marker is `yt_metadata`.
+        linked_channel: Option<bool>,
     },
 }
 
@@ -69,6 +73,14 @@ pub(crate) struct Youtube;
 impl StepModule for Youtube {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        Ok(Some(cv_providers::web::youtube::SERVICE.to_owned()))
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         check_keys(t, kind, kind.as_str())?;
         Ok(if kind == StepKind::YtChannelEnrich {
@@ -76,6 +88,7 @@ impl StepModule for Youtube {
                 channel_id: templated(t, "channel_id")?,
                 force: get_bool(t, "force")?.unwrap_or(false),
                 max_age_days: max_age(t)?,
+                linked_channel: get_bool(t, "linked_channel")?,
             }
         } else {
             Params::Metadata {
@@ -90,8 +103,33 @@ impl StepModule for Youtube {
                 channel_id,
                 force,
                 max_age_days,
-            } => channel_enrich(channel_id.as_deref(), force, max_age_days, ctx),
+                linked_channel,
+            } => {
+                let linked = follows_linked_channel(linked_channel, ctx.action);
+                channel_enrich(channel_id.as_deref(), force, max_age_days, linked, ctx)
+            }
             Params::Metadata { video_id } => metadata(video_id.as_deref(), ctx),
+        }
+    }
+}
+
+/// `yt_channel_enrich`'s `linked_channel`, resolved for `action`: the param, else whether
+/// `action` runs as the `yt_metadata` stage body (its stage marker; today's rule, so a config
+/// without the param keeps its behaviour).
+pub(crate) fn follows_linked_channel(param: Option<bool>, action: &cv_actions::Action) -> bool {
+    param.unwrap_or(action.stage == Some(cv_ingest::stage::Stage::YtMetadata))
+}
+
+impl Params {
+    /// The resolved `linked_channel` of a `yt_channel_enrich` step under `action` (`false` for
+    /// `yt_metadata`).
+    #[cfg(test)]
+    pub(crate) fn follows_linked_channel(&self, action: &cv_actions::Action) -> bool {
+        match self {
+            Params::ChannelEnrich { linked_channel, .. } => {
+                follows_linked_channel(*linked_channel, action)
+            }
+            Params::Metadata { .. } => false,
         }
     }
 }
@@ -143,19 +181,24 @@ fn channel_folder(ctx: &StepCtx<'_>, channel_id: &str, title: &str) -> String {
         .unwrap_or_else(|| "unknown-channel".to_owned())
 }
 
-/// Ensures the metadata note for `id` exists (`extra` = the created video's channel id).
-fn ensure_metadata_note(
-    ctx: &mut StepCtx<'_>,
-    id: &str,
-    called: &std::cell::Cell<bool>,
-) -> Result<Ensured<Option<String>>, StepError> {
+/// What [`ensure_metadata_note`] adds to its [`Ensured`]: the created video's channel id, and
+/// whether the YouTube API answered (a real attempt, plan intake-stage-jobs WP-3's breaker
+/// credit).
+#[derive(Default)]
+struct Fetched {
+    channel: Option<String>,
+    attempted: bool,
+}
+
+/// Ensures the metadata note for `id` exists.
+fn ensure_metadata_note(ctx: &mut StepCtx<'_>, id: &str) -> Result<Ensured<Fetched>, StepError> {
     if let Some((path, tombstone)) = find_metadata_note(ctx, id)? {
         return Ok(Ensured {
             path,
             created: false,
             tombstone,
             output: tombstone,
-            extra: None,
+            extra: Fetched::default(),
         });
     }
     let key = secret(API_KEY_SECRET).ok_or_else(no_key)?;
@@ -163,25 +206,26 @@ fn ensure_metadata_note(
     let r = block_on(youtube().videos(c, &key, &[id]))?;
     let video = match r {
         Ok(items) => {
-            called.set(true);
             record_usage(ctx, api::SERVICE, 1);
             items.into_iter().next()
         }
         Err(FetchError::NotFound { .. }) => {
-            called.set(true);
             record_usage(ctx, api::SERVICE, 1);
             None
         }
         Err(e) => return Err(StepError::from_fetch(&e)),
     };
-    let (path, created, tombstone, extra) = write_metadata_note(ctx, id, video, None)?;
+    let (path, created, tombstone, channel) = write_metadata_note(ctx, id, video, None)?;
     let output = created || tombstone;
     Ok(Ensured {
         path,
         created,
         tombstone,
         output,
-        extra,
+        extra: Fetched {
+            channel,
+            attempted: true,
+        },
     })
 }
 
@@ -268,13 +312,13 @@ fn metadata(video_id: Option<&str>, ctx: &mut StepCtx<'_>) -> Result<StepOutcome
         };
         (id, ())
     };
-    let called = std::cell::Cell::new(false);
-    let channel = link_metadata(&KIND, ctx, &mut out, resolve, |ctx, id, ()| {
-        ensure_metadata_note(ctx, id, &called)
-    })?;
+    let fetched = link_metadata(&KIND, ctx, &mut out, resolve, |ctx, id, ()| {
+        ensure_metadata_note(ctx, id)
+    })?
+    .unwrap_or_default();
     // A YouTube API answer: a real attempt (plan intake-stage-jobs WP-3, the breaker credit).
-    out.attempted = called.get();
-    if let Some(c) = channel.flatten() {
+    out.attempted = fetched.attempted;
+    if let Some(c) = fetched.channel {
         out.vars.insert("channel_id".to_owned(), c.into());
     }
     fill_clip_publication(ctx, &mut out)?;
@@ -349,6 +393,7 @@ fn channel_enrich(
     channel_id: Option<&str>,
     force: bool,
     max_age_days: i64,
+    linked: bool,
     ctx: &mut StepCtx<'_>,
 ) -> Result<StepOutcome, StepError> {
     let mut out = StepOutcome::default();
@@ -357,10 +402,11 @@ fn channel_enrich(
         about_path: None,
     });
     let created = ctx.vars.get("created") == Some(&Value::Bool(true));
-    // Plan intake-stage-jobs WP-3: as the `yt_metadata` stage body the step acts whenever the
-    // stage's channel fact ([`channel_step_pending`]) can say pending — the channel resolved from
-    // the linked metadata note, whether or not this run created it. Elsewhere: today's trigger.
-    let stage_channel = if super::stage_record::runs_as(ctx, cv_ingest::stage::Stage::YtMetadata) {
+    // Plan intake-stage-jobs WP-3: with `linked` (the `yt_metadata` stage body's default) the step
+    // acts whenever the stage's channel fact ([`channel_step_pending`]) can say pending — the
+    // channel resolved from the linked metadata note, whether or not this run created it.
+    // Without it: the created-note trigger.
+    let stage_channel = if linked {
         stage_linked_channel(ctx)?
     } else {
         None

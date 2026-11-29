@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - The editor's intake chip now refreshes when a retry is answered while a stage read is still in flight; before, it kept showing the pre-retry state until the next five-second tick.
+- A convergence sweep's model-stage budget now applies only to the notes that sweep started: a note started by an earlier sweep no longer draws on the next sweep's budget unless that sweep starts it again, as D40 specifies ("until the next sweep").
 
 ## 1.7.1 — 2026-11-28
 

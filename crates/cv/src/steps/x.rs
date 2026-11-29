@@ -62,6 +62,14 @@ pub(crate) struct X;
 impl StepModule for X {
     type Params = Params;
 
+    fn service_key(
+        kind: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_static_service(kind)
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         check_keys(t, kind, kind.as_str())?;
         Ok(match kind {

@@ -157,7 +157,7 @@ const STEPS: &[(&str, &str)] = &[
     ),
     (
         "localize",
-        "path = \"{path}\"\nmode = \"repair\"\nfolder_template = \"{{folder}}/_att\"\nname_template = \"{{md5}}.{{ext}}\"\nimages = \"localize\"\naudio = \"localize\"\nvideo = \"link\"\npdf = \"localize\"\nimages_whitelist = [\"png\"]\naudio_whitelist = [\"mp3\"]\nvideo_whitelist = [\"mp4\"]\npdf_whitelist = [\"pdf\"]\nconvert_images = true\nimage_format = \"jpeg\"\nimage_quality = 80\ntimeout_secs = 10\nmax_bytes = 1000",
+        "path = \"{path}\"\nmode = \"repair\"\nfolder_template = \"{{folder}}/_att\"\nname_template = \"{{md5}}.{{ext}}\"\nimages = \"localize\"\naudio = \"localize\"\nvideo = \"link\"\npdf = \"localize\"\nimages_whitelist = [\"png\"]\naudio_whitelist = [\"mp3\"]\nvideo_whitelist = [\"mp4\"]\npdf_whitelist = [\"pdf\"]\nconvert_images = true\nimage_format = \"jpeg\"\nimage_quality = 80\ntimeout_secs = 10\nmax_bytes = 1000\ndefer_unreachable = false",
     ),
     (
         "localize",
@@ -188,7 +188,7 @@ const STEPS: &[(&str, &str)] = &[
     ("yt_channel_enrich", ""),
     (
         "yt_channel_enrich",
-        "channel_id = \"{vars.channel_id}\"\nforce = true\nmax_age_days = 7",
+        "channel_id = \"{vars.channel_id}\"\nforce = true\nmax_age_days = 7\nlinked_channel = false",
     ),
     ("x_discover", ""),
     ("x_discover", "limit = 10"),

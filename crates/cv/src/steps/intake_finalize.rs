@@ -50,6 +50,14 @@ pub(crate) struct IntakeFinalize;
 impl StepModule for IntakeFinalize {
     type Params = Option<String>;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Self::Params, String> {
         check_keys(t, kind, "intake_finalize")?;
         let path = get_str(t, "path")?;

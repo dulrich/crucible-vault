@@ -95,6 +95,14 @@ pub(crate) struct Tidy;
 impl StepModule for Tidy {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(_: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         parse(t)
     }

@@ -18,6 +18,7 @@ mod holds;
 mod rematch;
 mod rpc;
 mod schedule;
+mod seam;
 mod stage_guard;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -50,6 +51,8 @@ use execute::execute_steps;
 pub use holds::HoldsView;
 use holds::{Running, RunningJob};
 pub use rpc::{actions_list, run_action};
+pub use seam::{AlwaysRun, StageExit, StageGuard, note_of_resource_key, note_resource_key};
+pub(crate) use seam::{CONVERGE_ACTION, SeamJob};
 pub use stage_guard::ModelGuard;
 
 /// Maximum `run_action` nesting (pin 10).
@@ -149,64 +152,11 @@ impl JobParams {
     }
 }
 
-/// The `note-id::` prefix of [`note_resource_key`].
-const NOTE_KEY_PREFIX: &str = "note-id::";
-
-/// The resource key every seam job of one note carries (follows the note across a rename,
-/// unlike a path key).
-#[must_use]
-pub fn note_resource_key(id: cv_protocol::NoteId) -> String {
-    format!("{NOTE_KEY_PREFIX}{}", id.0)
-}
-
-/// The note id a [`note_resource_key`] names; `None` for any other key.
-#[must_use]
-pub fn note_of_resource_key(key: &str) -> Option<cv_protocol::NoteId> {
-    key.strip_prefix(NOTE_KEY_PREFIX)?
-        .parse()
-        .ok()
-        .map(cv_protocol::NoteId)
-}
-
 /// The queue job type of a run of action `id` (`action:<id>`).
 #[must_use]
 pub fn action_job_type(id: &str) -> String {
     format!("action:{id}")
 }
-
-/// Whether a stage is still runnable for a note, asked on a seam job's first claim (no
-/// checkpoint yet). The daemon installs the stage model's [`ModelGuard`] through
-/// [`Runner::set_stage_guard`]; a bare runner (tests) keeps [`AlwaysRun`].
-pub trait StageGuard: Send + Sync {
-    /// `stage` for the job's note; `false` settles the
-    /// job Done with no attempt.
-    fn runnable(
-        &self,
-        stage: cv_protocol::Stage,
-        context: &ActionContext,
-        config: &ConfigSet,
-    ) -> bool;
-}
-
-/// The stub guard: every stage is runnable.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AlwaysRun;
-
-impl StageGuard for AlwaysRun {
-    fn runnable(&self, _: cv_protocol::Stage, _: &ActionContext, _: &ConfigSet) -> bool {
-        true
-    }
-}
-
-/// The legacy enrich actions whose automatic jobs are retired at start (plan intake-stage-jobs
-/// WP-4); their definitions stay for the manual backfill.
-pub(crate) const RETIRED_ACTIONS: [&str; 2] = ["clip-enrich", "intake-enrich"];
-
-/// The convergence sweep's action (plan intake-stage-jobs WP-5).
-pub(crate) const CONVERGE_ACTION: &str = "intake-converge";
-
-/// The manual backfill whose children are kept by the retirement.
-pub(crate) const BACKFILL_ACTION: &str = "intake-enrich-backfill";
 
 /// Job params of `action:<id>` jobs: `{action_id, params, context, trigger, chain}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -344,14 +294,8 @@ pub struct RunSummary {
     pub output_paths: Vec<String>,
     /// Why the run deferred (set only when the result is `Deferred`).
     pub defer_cause: Option<DeferCause>,
-    /// A step run in this claim reported a real provider attempt (replayed checkpoints never
-    /// count; plan intake-stage-jobs WP-1).
-    pub attempted: bool,
-    /// The step that failed the run is a stage body of the action's stage, so it recorded the
-    /// failure itself (plan intake-stage-jobs WP-3; the settle site does not record it again).
-    pub stage_recorded: bool,
-    /// The step loop ran to its end (a `stop` included); a guard settle never sets it.
-    pub completed: bool,
+    /// How the run left its step loop, as the stage seam reads it.
+    pub exit: StageExit,
 }
 
 /// Runner construction parameters.
@@ -698,109 +642,6 @@ impl Inner {
         Ok(job)
     }
 
-    /// The stage seam (plan intake-stage-jobs WP-1): one chain-free background job of a
-    /// stage-marked `action_id` on the note at `path`, deduped on `{action}::{note id}`, its
-    /// `service` set at enqueue ([`steps::action_service_key`]) and keyed by the note id.
-    pub(crate) fn admit_stage(
-        &self,
-        config: &ConfigSet,
-        action_id: &str,
-        path: &str,
-        params: Map<String, Value>,
-    ) -> Result<Admission, EnqueueError> {
-        let refuse = |m: String| Err(EnqueueError::Admission(m));
-        let Some(action) = config.armed(action_id) else {
-            return refuse(format!(
-                "action {action_id:?} is not armed: {}",
-                config.disarm_reason(action_id).unwrap_or("unknown action")
-            ));
-        };
-        if action.stage.is_none() {
-            return refuse(format!("action {action_id:?} has no stage marker"));
-        }
-        let id = match lock(&self.state).note_id_at(path) {
-            Ok(Some(id)) => id,
-            Ok(None) => return refuse("the note has no bound id; bind it and retry".into()),
-            Err(e) => return Err(EnqueueError::State(e.to_string())),
-        };
-        let service = steps::action_service_key(action, config).map_err(EnqueueError::Admission)?;
-        let context = ActionContext {
-            active_path: Some(path.to_owned()),
-            active_id: Some(id),
-            ..ActionContext::default()
-        };
-        let mut req = RunRequest::background(
-            action,
-            Trigger::Stage { note: id },
-            context,
-            &id.0.to_string(),
-        );
-        // The run params: the caller's over the defaults (as a child run's), required ones present.
-        req.params.extend(params);
-        for spec in &action.params {
-            let missing = match req.params.get(&spec.name) {
-                None | Some(Value::Null) => true,
-                Some(Value::String(s)) => s.is_empty(),
-                Some(_) => false,
-            };
-            if spec.required && missing {
-                return refuse(format!("action {action_id:?} needs param {:?}", spec.name));
-            }
-        }
-        let mut job = self.new_job(action, req)?;
-        job.resource_keys.push(note_resource_key(id));
-        job.resource_keys.sort();
-        job.resource_keys.dedup();
-        job.service = service;
-        let out = lock(&self.state)
-            .enqueue(job, self.clock.now_ms())
-            .map_err(|e| EnqueueError::State(e.to_string()))?;
-        let admission = match &out {
-            EnqueueOutcome::Enqueued(id) => Admission::Inserted(id.clone()),
-            EnqueueOutcome::Duplicate(id) => Admission::Duplicate(id.clone()),
-        };
-        self.enqueued(out)?;
-        Ok(admission)
-    }
-
-    /// The tag a seam job of `jp` should carry under `config` (`Err`: the action is gone,
-    /// unmarked or unresolvable; the job is left as it is and fails at claim as today).
-    pub(crate) fn stage_tag(config: &ConfigSet, jp: &JobParams) -> Result<Option<String>, String> {
-        let action = config
-            .armed(&jp.action_id)
-            .ok_or_else(|| format!("action {:?} is not armed", jp.action_id))?;
-        steps::action_service_key(action, config)
-    }
-
-    /// Reload re-tag: every queued seam job's `service` is re-resolved under the current config.
-    fn retag_queued_stage_jobs(&self) {
-        let config = Arc::clone(&read(&self.config));
-        let mut db = lock(&self.state);
-        let queued = match db.queued_jobs() {
-            Ok(q) => q,
-            Err(e) => {
-                tracing::warn!(error = %e, "re-tag: listing queued jobs failed");
-                return;
-            }
-        };
-        for job in queued {
-            let Ok(jp) = serde_json::from_value::<JobParams>(job.params.clone()) else {
-                continue;
-            };
-            if !jp.is_stage() {
-                continue;
-            }
-            let Ok(tag) = Self::stage_tag(&config, &jp) else {
-                continue;
-            };
-            if tag != job.service
-                && let Err(e) = db.retag_queued(&job.id, tag.as_deref())
-            {
-                tracing::warn!(job_id = %job.id, error = %e, "re-tag failed");
-            }
-        }
-    }
-
     /// [`Self::enqueue`] for a scheduled run: the job and `action`'s `schedule_runs` row commit in
     /// one transaction (SR10).
     fn enqueue_scheduled(&self, action: &Action, req: RunRequest) -> Result<String, EnqueueError> {
@@ -833,51 +674,6 @@ impl Inner {
         let foreign = lock(&self.state).recover_foreign_leases();
         tracing::info!(?foreign, "runner recovered leases");
         self.retire_legacy(&retire);
-    }
-
-    /// The queued or interrupted (left `running` by the previous process) jobs of
-    /// [`RETIRED_ACTIONS`] whose provenance is automatic. Manual, and kept: a direct command, or
-    /// a chain through [`BACKFILL_ACTION`] (the backfill starts its notes as children).
-    pub(crate) fn legacy_automatic_jobs(&self) -> Vec<String> {
-        let db = lock(&self.state);
-        let mut ids = Vec::new();
-        for action in RETIRED_ACTIONS {
-            for status in [cv_state::JobStatus::Queued, cv_state::JobStatus::Running] {
-                let jobs = match db.list(&cv_state::ListQuery {
-                    status: Some(status),
-                    job_type: Some(action_job_type(action)),
-                    ..cv_state::ListQuery::default()
-                }) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "legacy job retirement: list failed");
-                        continue;
-                    }
-                };
-                for job in jobs {
-                    let Ok(jp) = serde_json::from_value::<JobParams>(job.params.clone()) else {
-                        continue;
-                    };
-                    let manual = jp.trigger == Trigger::Command
-                        || jp.chain.iter().any(|a| a == BACKFILL_ACTION);
-                    if !manual {
-                        ids.push(job.id);
-                    }
-                }
-            }
-        }
-        ids
-    }
-
-    /// Cancels `ids` (queued by now: called after the requeue and before the first claim);
-    /// idempotent, a job no longer queued or running is skipped. Logs the count only.
-    pub(crate) fn retire_legacy(&self, ids: &[String]) {
-        let now = self.clock.now_ms();
-        let mut db = lock(&self.state);
-        let cancelled = ids.iter().filter(|id| db.cancel(id, now).is_ok()).count();
-        if cancelled > 0 {
-            tracing::info!(cancelled, "retired automatic legacy enrich jobs");
-        }
     }
 
     /// Periodic queue maintenance from the claim loop: stale-lease recovery every

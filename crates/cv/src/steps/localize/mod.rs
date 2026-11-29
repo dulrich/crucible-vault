@@ -71,6 +71,14 @@ pub(crate) struct Localize;
 impl StepModule for Localize {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        Ok(Some(SERVICE.to_owned()))
+    }
+
     fn parse(_: StepKind, t: &toml::Table, config: &ConfigSet) -> Result<Params, String> {
         parse_params(t, &config.vault().remote_media)
     }
@@ -128,16 +136,16 @@ pub(crate) fn run(p: &Params, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, Step
     if let Some(e) = &vars.throttle {
         return Err(StepError::from_fetch(e));
     }
-    // Plan intake-stage-jobs WP-4 (the dead-host rule, replacing WP-3's): as the `localize` stage
-    // body, the step defers under the download key only when every remote download of the run
+    // Plan intake-stage-jobs WP-4 (the dead-host rule, replacing WP-3's): with
+    // `defer_unreachable` (absent: on as the `localize` stage body), the step defers under the download key only when every remote download of the run
     // failed to connect (an outage: no outcome row, never counted toward the cap) and the job is
     // still under the transient-attempt limit. A run where some downloads got a response, or a job
     // past the limit (a host that stays dead), returns Ok with the refs left, which the recorder
-    // counts as unfinished, so the stage ends exhausted instead of cycling the breaker. Every other
-    // caller keeps the fold-and-return behaviour below.
+    // counts as unfinished, so the stage ends exhausted instead of cycling the breaker. Without it
+    // the step keeps the fold-and-return behaviour below.
     if vars.all_unreachable
         && ctx.attempts < super::TRANSIENT_MAX_ATTEMPTS
-        && super::stage_record::runs_as(ctx, cv_ingest::stage::Stage::Localize)
+        && p.defers_unreachable(ctx.action)
     {
         return Err(StepError::Deferred {
             retry_after_ms: super::TRANSIENT_BASE_MS,

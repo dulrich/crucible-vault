@@ -29,6 +29,14 @@ pub(crate) struct IntakeAdmit;
 impl StepModule for IntakeAdmit {
     type Params = ();
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<(), String> {
         super::no_params(kind, t)
     }
@@ -55,9 +63,10 @@ pub(crate) fn admit_for(ctx: &StepCtx<'_>, path: &str) -> Result<Admitted, StepE
     admit_with(ctx, path, None, false)
 }
 
-/// [`admit_for`] with `decided` (a decision already made on the same facts for a bound note, so
-/// the sweep does not decide twice) and `sweep` (the convergence sweep itself admits: its model
-/// stages draw on the budget and an insertion marks the note sweep-started).
+/// [`admit_for`] with `decided` (a decision already made on the same facts, so the sweep does not
+/// decide a bound note twice; an [`Decision::Unbound`] one is bound and decided here) and `sweep`
+/// (the convergence sweep itself admits: its model stages draw on the budget and an insertion
+/// marks the note sweep-started).
 pub(crate) fn admit_with(
     ctx: &StepCtx<'_>,
     path: &str,
@@ -66,8 +75,8 @@ pub(crate) fn admit_with(
 ) -> Result<Admitted, StepError> {
     let mut vars = Admitted::default();
     let decision = match decided {
-        Some(d) if d.note_id.is_some() => d,
-        _ => {
+        Some(d @ Decision::Bound { .. }) => d,
+        Some(Decision::Unbound) | None => {
             if let Some(w) = &ctx.writer
                 && let Err(e) = w.bind_note(path)
             {
@@ -81,11 +90,11 @@ pub(crate) fn admit_with(
             }
         }
     };
-    let Some(note_id) = decision.note_id else {
+    let Decision::Bound { note_id, stages } = decision else {
         return Ok(vars);
     };
     let budget = ctx.admitter.budget();
-    for stage in decision.stages {
+    for stage in stages {
         let admit = || {
             ctx.admitter
                 .admit_stage(stage.action_id(), path, serde_json::Map::new())
@@ -170,10 +179,9 @@ pub(crate) fn clear_for_retry(
 pub(crate) struct Facts {
     /// The fact source (the index, `search.db` when it opens, the pass's channel lookup).
     source: FactSource,
-    /// The sweep's one snapshot of the active stage jobs (`(stage action, note id)` of every
-    /// queued job and every running job not of the action running the step); `None` lists per
-    /// note.
-    active: Option<BTreeSet<(String, NoteId)>>,
+    /// The one snapshot of the active stage jobs (`(stage action, note id)` of every queued job
+    /// and every running job not of the action running the step), taken at open.
+    active: BTreeSet<(String, NoteId)>,
 }
 
 impl Facts {
@@ -184,38 +192,8 @@ impl Facts {
                 ctx.search
                     .and_then(|s| cv_search::IndexedHashes::open_read_only(s.path()).ok()),
             ),
-            active: None,
+            active: snapshot_active(ctx)?,
         })
-    }
-
-    /// Takes the one per-sweep snapshot of the active stage jobs (two queue listings in place of
-    /// two per stage and note; plan intake-stage-jobs WP-5 scope 6). A job that starts or ends
-    /// during the sweep is judged by the snapshot; the next sweep sees it.
-    pub(crate) fn snapshot_active(&mut self, ctx: &StepCtx<'_>) -> Result<(), StepError> {
-        let db = ctx.state();
-        let mut set = BTreeSet::new();
-        for status in [JobStatus::Queued, JobStatus::Running] {
-            for j in db.list(&ListQuery {
-                status: Some(status),
-                ..ListQuery::default()
-            })? {
-                let Some(action) = j.job_type.strip_prefix("action:") else {
-                    continue;
-                };
-                if !Stage::ALL.iter().any(|s| s.action_id() == action)
-                    || (status == JobStatus::Running && action == ctx.action.id)
-                {
-                    continue;
-                }
-                for k in &j.resource_keys {
-                    if let Some(id) = crate::runner::note_of_resource_key(k) {
-                        set.insert((action.to_owned(), id));
-                    }
-                }
-            }
-        }
-        self.active = Some(set);
-        Ok(())
     }
 
     pub(crate) fn reader(&self) -> &cv_index::Reader {
@@ -223,13 +201,42 @@ impl Facts {
     }
 }
 
-/// One note's admission decision.
+/// The one snapshot of the active stage jobs (two queue listings, whatever the number of notes
+/// and stages; plan intake-stage-jobs WP-5 scope 6, A11). A job that starts or ends after it is
+/// judged by the snapshot; the next decision sees it.
+fn snapshot_active(ctx: &StepCtx<'_>) -> Result<BTreeSet<(String, NoteId)>, StepError> {
+    let db = ctx.state();
+    let mut set = BTreeSet::new();
+    for status in [JobStatus::Queued, JobStatus::Running] {
+        for j in db.list(&ListQuery {
+            status: Some(status),
+            ..ListQuery::default()
+        })? {
+            let Some(action) = j.job_type.strip_prefix("action:") else {
+                continue;
+            };
+            if !Stage::ALL.iter().any(|s| s.action_id() == action)
+                || (status == JobStatus::Running && action == ctx.action.id)
+            {
+                continue;
+            }
+            for k in &j.resource_keys {
+                if let Some(id) = crate::runner::note_of_resource_key(k) {
+                    set.insert((action.to_owned(), id));
+                }
+            }
+        }
+    }
+    Ok(set)
+}
+
+/// One intake note's admission decision.
 #[derive(Debug, Clone)]
-pub(crate) struct Decision {
-    /// The note's bound id (`None`: not bound yet; nothing is decided for it).
-    pub(crate) note_id: Option<NoteId>,
-    /// The stages to admit (empty when unbound).
-    pub(crate) stages: Vec<Stage>,
+pub(crate) enum Decision {
+    /// The note has no bound id yet: nothing is decided for it (the admit loop binds it first).
+    Unbound,
+    /// The note's bound id and the stages to admit for it now.
+    Bound { note_id: NoteId, stages: Vec<Stage> },
 }
 
 /// The decision for the note at `path` (`None`: not an intake note). The state lock is released
@@ -246,60 +253,17 @@ pub(crate) fn decide(
         return Ok(None);
     };
     let Some(note_id) = view.note_id else {
-        return Ok(Some(Decision {
-            note_id: None,
-            stages: Vec::new(),
-        }));
+        return Ok(Some(Decision::Unbound));
     };
     let states = view.states(attempt_cap(ctx.config));
-    let active = match &facts.active {
-        Some(set) => states
-            .iter()
-            .map(|(s, _)| *s)
-            .filter(|s| set.contains(&(s.action_id().to_owned(), note_id)))
-            .collect(),
-        None => active_stages(&db, &states, note_id, &ctx.action.id)?,
-    };
+    let active: Vec<Stage> = states
+        .iter()
+        .map(|(s, _)| *s)
+        .filter(|s| facts.active.contains(&(s.action_id().to_owned(), note_id)))
+        .collect();
     let stages = admissible_now(&states, ctx.config, &db, &active)
         .map_err(|e| StepError::failed(format!("admission: {e}")))?;
-    Ok(Some(Decision {
-        note_id: Some(note_id),
-        stages,
-    }))
-}
-
-/// The stages of `states` whose stage job for note `note_id` is queued or running; a running job
-/// of `running_action` (the job running this step) is not counted.
-fn active_stages(
-    db: &StateDb,
-    states: &[(Stage, cv_ingest::stage::State)],
-    note_id: NoteId,
-    running_action: &str,
-) -> Result<Vec<Stage>, StepError> {
-    let key = crate::runner::note_resource_key(note_id);
-    let mut active = Vec::new();
-    for (stage, _) in states {
-        let action = stage.action_id();
-        let mut found = false;
-        for status in [JobStatus::Queued, JobStatus::Running] {
-            if status == JobStatus::Running && action == running_action {
-                continue;
-            }
-            let jobs = db.list(&ListQuery {
-                status: Some(status),
-                job_type: Some(crate::runner::action_job_type(action)),
-                ..ListQuery::default()
-            })?;
-            if jobs.iter().any(|j| j.resource_keys.contains(&key)) {
-                found = true;
-                break;
-            }
-        }
-        if found {
-            active.push(*stage);
-        }
-    }
-    Ok(active)
+    Ok(Some(Decision::Bound { note_id, stages }))
 }
 
 /// `intake_admit` outcome vars (also [`admit_for`]'s count).

@@ -450,6 +450,12 @@ pub static LOCALIZE: Record = Record {
         field("timeout_secs", "Timeout (s)", "Per download", POS_INT).dflt(D::Int(30)),
         field("max_bytes", "Max bytes", "Per download", POS_INT).dflt(D::Int(50 * 1024 * 1024)),
         field(
+            "defer_unreachable",
+            "Defer when unreachable",
+            "Defer under the download key when every remote download failed to connect; unset: on when the action's stage is localize",
+            Node::Bool,
+        ),
+        field(
             "scope",
             "Scope",
             "folder: backfill every note under `folder` with remote media; vault: every note outside _custom/ and the dot-dirs",

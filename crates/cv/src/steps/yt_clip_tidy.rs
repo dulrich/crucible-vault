@@ -64,6 +64,14 @@ pub(crate) struct YtClipTidy;
 impl StepModule for YtClipTidy {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         check_keys(t, kind, "yt_clip_tidy")?;
         let scope = get_scope(t, "yt_clip_tidy")?;

@@ -74,6 +74,16 @@ pub struct BreakerFailure {
     pub retry_after_ms: Option<i64>,
 }
 
+/// Whether a settled `Done` counts as its service's breaker success
+/// ([`StateDb::settle_with_breaker`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoneCredit {
+    /// A `Done` reports success (every ordinary job; a stage job that made a real attempt).
+    Success,
+    /// A `Done` is not a success: a stage job whose claim made no real provider attempt.
+    Withheld,
+}
+
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Read-write handle on `state.db`. One per daemon process (I2's single writer).
@@ -356,28 +366,17 @@ impl StateDb {
     /// [`Self::settle`] plus the job's service-breaker update, committed in one transaction (so
     /// a crash never leaves a settled job with a stale breaker, or the reverse). `failure` is
     /// a service failure the runner classified for this run (reported first). Then, for a job
-    /// with a `service`: `Done` reports success, and a breaker that was not closed requeues
-    /// service failures (their count is returned); any other result returns a held half-open
-    /// probe. Unknown services are never recorded on success/release.
+    /// with a `service`: a `Done` under [`DoneCredit::Success`] reports success, and a breaker
+    /// that was not closed requeues service failures (their count is returned); any other result,
+    /// and a `Done` under [`DoneCredit::Withheld`] (plan intake-stage-jobs WP-1: a stage job that
+    /// made no real provider attempt in this claim), returns a held half-open probe without
+    /// closing the breaker. Unknown services are never recorded on success/release.
     pub fn settle_with_breaker(
         &mut self,
         id: &str,
         result: &JobResult,
         failure: Option<&BreakerFailure>,
-        now_ms: i64,
-    ) -> Result<Option<i64>> {
-        self.settle_with_breaker_credit(id, result, failure, true, now_ms)
-    }
-
-    /// [`Self::settle_with_breaker`] where a `Done` reports success only when `credit` holds
-    /// (plan intake-stage-jobs WP-1: a stage job made a real provider attempt in this claim).
-    /// An uncredited `Done` returns a held half-open probe without closing the breaker.
-    pub fn settle_with_breaker_credit(
-        &mut self,
-        id: &str,
-        result: &JobResult,
-        failure: Option<&BreakerFailure>,
-        credit: bool,
+        credit: DoneCredit,
         now_ms: i64,
     ) -> Result<Option<i64>> {
         let tx = self
@@ -394,7 +393,7 @@ impl StateDb {
         if let Some(svc) = service
             && let Some(mut h) = health::load(&tx, &svc)?
         {
-            if credit && matches!(result, JobResult::Done) {
+            if credit == DoneCredit::Success && matches!(result, JobResult::Done) {
                 let was_closed = h.state == BreakerState::Closed;
                 h.report_success();
                 health::store(&tx, &h)?;

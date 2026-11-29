@@ -347,3 +347,52 @@ fn a_retry_clears_exhausted_stages_and_admission_takes_them_again() {
         seam.admitted(Stage::Enrich)
     );
 }
+
+/// Plan tn-review-2026-11-28-remediation WP-R6 (D40 Decision 5, audit M12): a note started in
+/// sweep one draws on the budget only until sweep two begins; sweep two's budget is drawn on by
+/// the notes sweep two starts (re-started ones included), never by one it did not start.
+#[test]
+fn a_note_started_in_one_sweep_does_not_draw_on_the_next_unless_restarted() {
+    let f = fx(
+        (1..=3).map(blog).collect(),
+        "[intake_converge]\nmodel_budget = 2\n",
+    );
+    let seam = Seam::default();
+    f.sweep(&seam);
+    assert_eq!(seam.admitted(Stage::Enrich), [blog(1).0, blog(2).0]);
+    seam.settle();
+    // Sweep two resumes at the deferred note: it starts blog 3 and re-starts blog 1; blog 2,
+    // started by sweep one only, is deferred for budget.
+    let seam2 = Seam {
+        budget: Mutex::new(std::mem::take(&mut *seam.budget.lock().unwrap())),
+        ..Seam::default()
+    };
+    let out = f.sweep(&seam2);
+    assert_eq!(seam2.admitted(Stage::Enrich), [blog(3).0, blog(1).0]);
+    assert_eq!((var(&out, "admitted"), var(&out, "deferred")), (2, 1));
+    seam2.settle();
+    // Sweep two's budget is spent: the re-started note's stage job is deferred ...
+    let out = f.run("intake_admit", Some(&blog(1).0), &seam2);
+    assert_eq!((var(&out, "admitted"), var(&out, "deferred")), (0, 1));
+    // ... while the note only sweep one started no longer draws on it.
+    let out = f.run("intake_admit", Some(&blog(2).0), &seam2);
+    assert_eq!((var(&out, "admitted"), var(&out, "deferred")), (1, 0));
+}
+
+/// D40 Decision 5: an event-path admission (`intake_admit` run for a note no sweep started, as
+/// `file-as-kind` runs it) is never budgeted: a spent budget neither defers it nor is spent by it.
+#[test]
+fn an_event_path_admission_is_never_budgeted() {
+    let f = fx(
+        (1..=2).map(blog).collect(),
+        "[intake_converge]\nmodel_budget = 1\n",
+    );
+    let seam = Seam::default();
+    let out = f.sweep(&seam);
+    assert_eq!((var(&out, "admitted"), var(&out, "deferred")), (1, 1));
+    assert!(!seam.budget.lock().unwrap().has_room());
+    // Blog 2 was deferred, so no sweep started it: its event-path admission goes through.
+    let out = f.run("intake_admit", Some(&blog(2).0), &seam);
+    assert_eq!((var(&out, "admitted"), var(&out, "deferred")), (1, 0));
+    assert_eq!(seam.admitted(Stage::Enrich), [blog(1).0, blog(2).0]);
+}

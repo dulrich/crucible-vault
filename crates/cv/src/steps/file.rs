@@ -184,6 +184,14 @@ pub(crate) struct File;
 impl StepModule for File {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, config: &ConfigSet) -> Result<Params, String> {
         parse(kind, t, config)
     }

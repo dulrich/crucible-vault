@@ -50,6 +50,10 @@ pub(crate) struct Params {
     pub(super) ytimg_base: String,
     /// oEmbed host base (`https://vimeo.com`); never a param.
     pub(super) vimeo_base: String,
+    /// `defer_unreachable` (plan tn-review-2026-11-28-remediation WP-R6, A12): defer under the
+    /// download key when every remote download of a note run failed to connect. Absent: on
+    /// exactly when the running action's stage marker is `localize` ([`Self::defers_unreachable`]).
+    pub(super) defer_unreachable: Option<bool>,
 }
 
 #[cfg(test)]
@@ -216,10 +220,23 @@ pub(super) fn parse_params(t: &toml::Table, rm: &RemoteMediaConfig) -> Result<Pa
         image_quality,
         timeout: Duration::from_secs(u("timeout_secs", rm.timeout_secs)?),
         max_bytes: u("max_bytes", rm.max_bytes)?,
+        defer_unreachable: match t.get("defer_unreachable") {
+            None => None,
+            Some(toml::Value::Boolean(v)) => Some(*v),
+            Some(_) => return Err("localize: defer_unreachable must be a bool".into()),
+        },
     })
 }
 
 impl Params {
+    /// Whether an all-unreachable note run defers: the `defer_unreachable` param, else whether
+    /// `action` runs as the `localize` stage body (its stage marker; today's rule, so a config
+    /// without the param keeps its behaviour).
+    pub(crate) fn defers_unreachable(&self, action: &cv_actions::Action) -> bool {
+        self.defer_unreachable
+            .unwrap_or(action.stage == Some(cv_ingest::stage::Stage::Localize))
+    }
+
     /// Crucible `isEligibleAttached`.
     pub(super) fn eligible(&self, ext: &str) -> bool {
         let Some(m) = classify_media(ext) else {

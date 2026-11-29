@@ -126,6 +126,14 @@ pub(crate) struct ImageDescribe;
 impl StepModule for ImageDescribe {
     type Params = Params;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        config: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        service_key(config)
+    }
+
     fn parse(_: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         parse(t)
     }

@@ -60,6 +60,14 @@ pub(crate) struct TrackYoutube;
 impl StepModule for TrackYoutube {
     type Params = u32;
 
+    fn service_key(
+        kind: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_static_service(kind)
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<u32, String> {
         check_keys(t, kind, "track_youtube")?;
         limit(t)

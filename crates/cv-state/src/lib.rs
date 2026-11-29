@@ -46,8 +46,8 @@ pub use removal_labels::{PublicationLabels, RemovalLabel};
 pub use runner_state::StepCheckpoint;
 pub use stage_outcomes::StageOutcomeRow;
 pub use store::{
-    BreakerFailure, ChangeHook, DEFAULT_RETENTION_MS, DEFAULT_STALE_LEASE_MS, QueueConfig,
-    RequeueBreakdown, RetryOutcome, StateDb, StateReader,
+    BreakerFailure, ChangeHook, DEFAULT_RETENTION_MS, DEFAULT_STALE_LEASE_MS, DoneCredit,
+    QueueConfig, RequeueBreakdown, RetryOutcome, StateDb, StateReader,
 };
 pub use telemetry::{
     AttemptTime, BucketSplit, JobTelemetry, Pcts, PoolView, StepTime, TypeStats, WaitCause,

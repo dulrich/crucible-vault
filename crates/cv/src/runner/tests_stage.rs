@@ -558,9 +558,14 @@ async fn seam_job_past_the_transient_limit_stays_deferred_and_probes() {
         service_unhealthy: Some(LOC.into()),
     };
     let cause = Some(DeferCause::Transient(ServiceFailureKind::Timeout));
-    let (r, _) = Inner::apply_service_policy(&ordinary, false, deferred(), cause);
+    let (r, _) = Inner::apply_service_policy(&ordinary, None, deferred(), cause);
     assert!(matches!(r, JobResult::Failed { .. }));
-    let (r, _) = Inner::apply_service_policy(&ordinary, true, deferred(), cause);
+    let seam = SeamJob {
+        action_id: "localize".into(),
+        context: ActionContext::default(),
+        stage: Some(cv_protocol::Stage::Localize),
+    };
+    let (r, _) = Inner::apply_service_policy(&ordinary, Some(&seam), deferred(), cause);
     assert!(matches!(r, JobResult::Deferred { .. }));
 }
 

@@ -3,166 +3,18 @@
 use super::*;
 
 impl Inner {
-    /// Breaker feeding + bounded transient retry (plan WP-2), run after the steps. Pure: returns
-    /// the final result plus the service failure to report; both are committed together with the
-    /// settle by [`Self::settle`] (SR10).
-    ///
-    /// A seam job (`stage`, plan intake-stage-jobs WP-1) is never failed at the transient-attempt
-    /// limit: it stays deferred and breaker-eligible, so a half-open breaker always has a job to
-    /// probe with. Ordinary jobs keep the limit (and the bulk requeue on breaker close).
-    pub(crate) fn apply_service_policy(
-        job: &cv_state::Job,
-        stage: bool,
-        result: JobResult,
-        cause: Option<DeferCause>,
-    ) -> (JobResult, Option<BreakerFailure>) {
-        match (result, cause) {
-            (
-                JobResult::Deferred {
-                    retry_after_ms,
-                    service_unhealthy: Some(svc),
-                },
-                Some(DeferCause::Transient(kind)),
-            ) => {
-                // Transient: the breaker computes its own doubling window (no retry_after).
-                let failure = BreakerFailure {
-                    service: svc.clone(),
-                    kind,
-                    reason: format!("transient {kind:?} (attempt {})", job.attempts),
-                    retry_after_ms: None,
-                };
-                let result = if job.attempts >= TRANSIENT_MAX_ATTEMPTS && !stage {
-                    JobResult::Failed {
-                        error: format!(
-                            "service {svc} still failing after {} attempts",
-                            job.attempts
-                        ),
-                        reason: Some(cv_state::FailureReason::ServiceOutage),
-                    }
-                } else {
-                    let shift = u32::try_from((job.attempts - 1).clamp(0, 20)).unwrap_or(20);
-                    let backoff = TRANSIENT_BASE_MS
-                        .saturating_mul(1_i64 << shift)
-                        .min(TRANSIENT_CAP_MS);
-                    JobResult::Deferred {
-                        retry_after_ms: retry_after_ms.max(backoff),
-                        service_unhealthy: Some(svc),
-                    }
-                };
-                (result, Some(failure))
-            }
-            (
-                JobResult::Deferred {
-                    retry_after_ms,
-                    service_unhealthy: Some(svc),
-                },
-                Some(DeferCause::Quota),
-            ) => {
-                let failure = BreakerFailure {
-                    service: svc.clone(),
-                    kind: cv_state::ServiceFailureKind::RateLimited,
-                    reason: "quota exhausted".into(),
-                    retry_after_ms: Some(retry_after_ms),
-                };
-                (
-                    JobResult::Deferred {
-                        retry_after_ms,
-                        service_unhealthy: Some(svc),
-                    },
-                    Some(failure),
-                )
-            }
-            (r, _) => (r, None),
-        }
-    }
-
-    /// Settle-site recording (plan intake-stage-jobs WP-3): a seam job that failed terminally
-    /// outside its steps' own recording (bad params, a disarmed action, a panic, a failing step
-    /// that is not a body of the stage) records `failed` against the job's stage. Never for a
-    /// deferral, a cancel, a service outage, or a failure its stage body already recorded.
-    fn record_seam_failure(
-        &self,
-        config: &ConfigSet,
-        action_id: &str,
-        context: &ActionContext,
-        result: &JobResult,
-        summary: &RunSummary,
-    ) {
-        let JobResult::Failed { error, reason } = result else {
-            return;
-        };
-        if summary.stage_recorded || matches!(reason, Some(cv_state::FailureReason::ServiceOutage))
-        {
-            return;
-        }
-        // A stage's admission target always carries its own marker (checked at config load).
-        let Some(stage) = config.action(action_id).and_then(|a| a.stage) else {
-            return;
-        };
-        let env = crate::steps::stage_record::Env {
-            state: &self.state,
-            vault: &self.vault_root,
-            index_db: &self.index_db,
-            search_db: Some(self.search.path()),
-            config,
-        };
-        crate::steps::stage_record::record_settle_failure(&env, context, stage, error);
-    }
-
-    /// Settle-site success (plan intake-stage-jobs WP-4): a seam job of a stage action that holds
-    /// no body step of its own stage (`file-as-kind`, stage `auto_file`) and ran to its end records
-    /// an Ok against the stage, so a filing retried after a recorded failure clears that row once
-    /// the note reads filed (and counts unfinished otherwise).
-    fn record_seam_success(
-        &self,
-        config: &ConfigSet,
-        action_id: &str,
-        context: &ActionContext,
-        result: &JobResult,
-        summary: &RunSummary,
-    ) {
-        if !matches!(result, JobResult::Done) || !summary.completed {
-            return;
-        }
-        let Some(action) = config.action(action_id) else {
-            return;
-        };
-        let Some(stage) = action.stage else {
-            return;
-        };
-        if action
-            .steps
-            .iter()
-            .any(|s| crate::steps::stage_record::body_stage(action, s).is_some())
-        {
-            return;
-        }
-        let env = crate::steps::stage_record::Env {
-            state: &self.state,
-            vault: &self.vault_root,
-            index_db: &self.index_db,
-            search_db: Some(self.search.path()),
-            config,
-        };
-        let ok = crate::steps::stage_record::Happened::Ok { skip: None };
-        if let Err(e) = crate::steps::stage_record::record(&env, context, stage, &ok) {
-            tracing::warn!(error = %e, stage = stage.as_str(), "stage outcome not recorded at settle");
-        }
-    }
-
-    /// Settles `job` with `result` and its breaker update in one state.db transaction.
-    /// `credit` = a `Done` may count as a breaker success (always for an ordinary job; for a seam
-    /// job only when a step made a real attempt in this claim).
+    /// Settles `job` with `result` and its breaker update in one state.db transaction. A `Done`
+    /// counts as a breaker success under `credit` (always for an ordinary job; for a seam job
+    /// [`SeamJob::credit`]).
     fn settle(
         &self,
         job: &cv_state::Job,
         result: &JobResult,
         failure: Option<&BreakerFailure>,
-        credit: bool,
+        credit: cv_state::DoneCredit,
     ) {
         let now = self.clock.now_ms();
-        let settled =
-            lock(&self.state).settle_with_breaker_credit(&job.id, result, failure, credit, now);
+        let settled = lock(&self.state).settle_with_breaker(&job.id, result, failure, credit, now);
         match settled {
             Ok(Some(requeued)) => tracing::info!(
                 service = job.service.as_deref().unwrap_or_default(),
@@ -321,30 +173,15 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
     let id = job.id.clone();
     let config = Arc::clone(&read(&inner.config));
     let parsed: Result<JobParams, _> = serde_json::from_value(job.params.clone());
-    let stage = parsed.as_ref().is_ok_and(JobParams::is_stage);
-    // Plan intake-stage-jobs WP-1: a claimed seam job whose tag differs from the current
-    // resolution is re-tagged and requeued without running (its old half-open probe retired), so
-    // claim, execution and breaker settlement use one key.
-    if let Ok(jp) = &parsed
-        && stage
-        && let Ok(tag) = Inner::stage_tag(&config, jp)
-        && tag != job.service
+    // Plan intake-stage-jobs WP-1/WP-3: the one seam value of this job (`None`: ordinary).
+    let seam = parsed.as_ref().ok().and_then(|jp| SeamJob::of(jp, &config));
+    if seam
+        .as_ref()
+        .is_some_and(|s| s.requeue_if_retagged(&inner, &job, &config))
     {
-        let now = inner.clock.now_ms();
-        if let Err(e) = lock(&inner.state).requeue_retagged(&id, tag.as_deref(), now) {
-            tracing::error!(job_id = %id, error = %e, "re-tag requeue failed");
-        }
-        lock(&inner.running).remove(&id);
-        inner.publish(&id, JobState::Pending, None, Vec::new(), None, None);
         return;
     }
-    // Plan intake-stage-jobs WP-3: a seam job's action and note, for settle-site recording.
     let seam_config = Arc::clone(&config);
-    let seam = parsed
-        .as_ref()
-        .ok()
-        .filter(|_| stage)
-        .map(|jp| (jp.action_id.clone(), jp.context.clone()));
     let (result, summary) = match parsed {
         Err(e) => (
             failed(format!("bad job params: {e}")),
@@ -382,12 +219,16 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
             }
         },
     };
-    let (result, failure) = Inner::apply_service_policy(&job, stage, result, summary.defer_cause);
-    if let Some((action_id, context)) = &seam {
-        inner.record_seam_failure(&seam_config, action_id, context, &result, &summary);
-        inner.record_seam_success(&seam_config, action_id, context, &result, &summary);
-    }
-    inner.settle(&job, &result, failure.as_ref(), !stage || summary.attempted);
+    let (result, failure) =
+        Inner::apply_service_policy(&job, seam.as_ref(), result, summary.defer_cause);
+    let credit = match &seam {
+        Some(s) => {
+            s.record(&inner, &seam_config, &result, summary.exit);
+            s.credit(summary.exit)
+        }
+        None => cv_state::DoneCredit::Success,
+    };
+    inner.settle(&job, &result, failure.as_ref(), credit);
     // Dropping the entry releases its permit.
     let hold = lock(&inner.running).remove(&id).and_then(|j| j.hold);
     let (state, message) = match &result {

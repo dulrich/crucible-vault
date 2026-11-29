@@ -83,6 +83,17 @@ pub(crate) struct Search;
 impl StepModule for Search {
     type Params = Params;
 
+    fn service_key(
+        kind: cv_actions::StepKind,
+        t: &toml::Table,
+        config: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        match kind {
+            cv_actions::StepKind::SearchUpsert => service_key(kind, t, config),
+            _ => crate::steps::no_service(),
+        }
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Params, String> {
         parse(kind, t)
     }

@@ -125,3 +125,90 @@ fn example_config_arms_the_nine_stage_actions() {
         cv_actions::StepKind::IntakeAdmit
     );
 }
+
+/// Plan tn-review-2026-11-28-remediation WP-R6 (A12, audit M7): the migration-0045-shaped
+/// `stage-localize` and `stage-yt-metadata` blocks, which carry neither `defer_unreachable` nor
+/// `linked_channel`, load clean and keep today's behaviour: the stage bodies defer an unreachable
+/// run and follow the linked channel, the same steps under an unmarked action do neither, and an
+/// explicit param overrides the marker.
+#[test]
+fn migration_0045_shaped_stage_bodies_default_their_params_from_the_marker() {
+    use std::collections::BTreeMap;
+
+    use super::StepModule;
+    let text = r#"
+[[action]]
+id = "stage-localize"
+stage = "localize"
+label = "Intake stage: localize images"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "localize"
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "stage-yt-metadata"
+stage = "yt_metadata"
+label = "Intake stage: YouTube metadata"
+group = "Ingest"
+lane = "background"
+starters = []
+resources = { note = true }
+[[action.steps]]
+type = "yt_metadata"
+[[action.steps]]
+type = "yt_channel_enrich"   # same key; no-op unless pipelines.toml [youtube] channel_enrich = true
+[[action.steps]]
+type = "intake_admit"
+
+[[action]]
+id = "plain"
+resources = { note = true }
+[[action.steps]]
+type = "localize"
+[[action.steps]]
+type = "yt_channel_enrich"
+
+[[action]]
+id = "plain-overridden"
+resources = { note = true }
+[[action.steps]]
+type = "localize"
+defer_unreachable = true
+[[action.steps]]
+type = "yt_channel_enrich"
+linked_channel = true
+"#;
+    let files: BTreeMap<String, Option<String>> =
+        BTreeMap::from([("actions.toml".to_owned(), Some(text.to_owned()))]);
+    let mut c = ConfigSet::new();
+    c.reload(&files, &super::validate);
+    assert!(c.errors().is_empty(), "{:?}", c.errors());
+    let resolved = |id: &str| {
+        let a = c.armed(id).unwrap_or_else(|| panic!("{id} armed"));
+        let mut defer = None;
+        let mut linked = None;
+        for s in &a.steps {
+            match s.kind() {
+                cv_actions::StepKind::Localize => {
+                    let p = super::localize::Localize::parse(s.kind(), &s.params, &c).unwrap();
+                    defer = Some(p.defers_unreachable(a));
+                }
+                cv_actions::StepKind::YtChannelEnrich => {
+                    let p = super::youtube::Youtube::parse(s.kind(), &s.params, &c).unwrap();
+                    linked = Some(p.follows_linked_channel(a));
+                }
+                _ => {}
+            }
+        }
+        (defer, linked)
+    };
+    assert_eq!(resolved("stage-localize"), (Some(true), None));
+    assert_eq!(resolved("stage-yt-metadata"), (None, Some(true)));
+    assert_eq!(resolved("plain"), (Some(false), Some(false)));
+    assert_eq!(resolved("plain-overridden"), (Some(true), Some(true)));
+}

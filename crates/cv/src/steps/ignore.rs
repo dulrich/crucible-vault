@@ -50,6 +50,14 @@ pub(crate) struct IgnoreVideo;
 impl StepModule for IgnoreVideo {
     type Params = Mode;
 
+    fn service_key(
+        _: cv_actions::StepKind,
+        _: &toml::Table,
+        _: &cv_actions::ConfigSet,
+    ) -> crate::steps::ServiceKey {
+        crate::steps::no_service()
+    }
+
     fn parse(kind: StepKind, t: &toml::Table, _config: &ConfigSet) -> Result<Mode, String> {
         check_keys(t, kind, "ignore_video")?;
         mode(t)
