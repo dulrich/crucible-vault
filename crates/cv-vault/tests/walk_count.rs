@@ -53,8 +53,11 @@ fn start_up_walks_the_vault_once() {
     assert_eq!(cv_index::walk_count(vault.path()), 1);
 }
 
-/// Several folders appearing in one debounce window are expanded from one discovery in their
-/// flush, and every file in them is reported.
+/// Several folders appearing in one burst are expanded from one discovery per flush, and every
+/// file in them is reported. The debounce is per path, so the folders' hints (microseconds
+/// apart) may fall due on either side of one wake-up: the first flush walks once, and every
+/// folder still pending is due by the next tick (the first flush outlasts the creation spread),
+/// so a burst flushes at most twice. Three walks for three folders is the per-folder regression.
 #[test]
 fn a_burst_of_new_folders_walks_the_vault_once() {
     let (vault, idx) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -63,8 +66,12 @@ fn a_burst_of_new_folders_walks_the_vault_once() {
     wh.call(|_| ()).unwrap();
     let before = cv_index::walk_count(vault.path());
     let mut want = std::collections::BTreeSet::new();
-    for d in ["d1", "d2", "d3"] {
+    let dirs = ["d1", "d2", "d3"];
+    // Folders back to back, so their hints land closer together than one flush takes.
+    for d in dirs {
         std::fs::create_dir(vault.path().join(d)).unwrap();
+    }
+    for d in dirs {
         for f in ["x.md", "y.md"] {
             std::fs::write(vault.path().join(d).join(f), f).unwrap();
             want.insert(format!("{d}/{f}"));
@@ -79,7 +86,12 @@ fn a_burst_of_new_folders_walks_the_vault_once() {
             want.remove(&e.path);
         }
     }
-    assert_eq!(cv_index::walk_count(vault.path()) - before, 1);
+    let walks = cv_index::walk_count(vault.path()) - before;
+    assert!(
+        (1..dirs.len()).contains(&walks),
+        "{walks} walks for {} folders",
+        dirs.len()
+    );
 }
 
 #[test]
