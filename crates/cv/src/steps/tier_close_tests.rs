@@ -120,13 +120,8 @@ fn phase(env: &StepEnv, dry: bool) -> Counts {
 fn states(env: &StepEnv) -> Vec<(Stage, State)> {
     let reader = cv_index::Reader::open_current(&env.fx.index_db).unwrap();
     let db = env.state.lock().unwrap();
-    let fe = crate::note_facts::FactEnv {
-        vault: &env.fx.vault,
-        config: &env.config,
-        reader: &reader,
-        state: Some(&*db),
-        indexed: None,
-    };
+    let source = crate::note_facts::FactSource::new(reader, None);
+    let fe = source.env(&env.fx.vault, &env.config, Some(&*db));
     crate::note_facts::note_view(&fe, NOTE)
         .unwrap()
         .unwrap()

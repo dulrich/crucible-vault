@@ -52,6 +52,55 @@ fn migrations_reach_latest_and_reopen_is_idempotent() {
     );
 }
 
+/// Plan tn-review-2026-11-28-remediation WP-R5 (A15): the joined listing carries each row's
+/// status (a set one and an open one) in `list`'s order.
+#[test]
+fn list_with_status_reads_each_rows_status_in_list_order() {
+    let (_d, mut s) = db();
+    for (id, seen) in [("a", 1), ("b", 2)] {
+        let item = TrackerItem {
+            source_kind: "blog".into(),
+            source_key: "f".into(),
+            item_id: id.into(),
+            title: "T".into(),
+            url: format!("u/{id}"),
+            first_seen_ms: seen,
+            day: "2026-10-17".into(),
+            outcome: TrackerOutcome::Note,
+            score: None,
+            full_body: None,
+            note_path: None,
+            source_name: None,
+            duration_s: None,
+            word_count: None,
+            access: None,
+            complete: None,
+            full_word_count: None,
+        };
+        assert!(s.insert_tracker_item(&item).unwrap());
+    }
+    assert!(
+        s.set_tracker_item_status("blog", "f", "a", Some('x'))
+            .unwrap()
+    );
+    let q = crate::tracker::IntakeQuery::default();
+    let plain: Vec<String> = crate::tracker::list(s.conn(), &q)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.item_id)
+        .collect();
+    let joined: Vec<(String, Option<char>)> = crate::tracker::list_with_status(s.conn(), &q)
+        .unwrap()
+        .into_iter()
+        .map(|(t, st)| (t.item_id, st))
+        .collect();
+    assert_eq!(plain, ["b", "a"]);
+    assert_eq!(
+        joined,
+        [("b".to_owned(), None), ("a".to_owned(), Some('x'))]
+    );
+}
+
 /// WP-R1 / D-a: the finalize op ticks only NULL rows and only when `tick` is set; evidence
 /// always writes.
 #[test]

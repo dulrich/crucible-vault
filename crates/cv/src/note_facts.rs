@@ -36,6 +36,7 @@ use cv_state::IntakeRead;
 
 use crate::steps::intake_kind::{self, Kind};
 use crate::steps::search::NotePrep;
+use crate::steps::youtube::ChannelAbouts;
 
 /// The attempt cap a failed or unfinished stage is exhausted at: `pipelines.toml`
 /// `[intake_converge] attempt_cap` (plan `intake-stage-jobs` WP-5); every stage reader takes it.
@@ -44,7 +45,63 @@ pub fn attempt_cap(config: &ConfigSet) -> u32 {
     config.pipelines().intake_converge.attempt_cap
 }
 
-/// Where the facts are read from.
+/// The one fact source (plan tn-review-2026-11-28-remediation WP-R5, A1/A3): the derived read
+/// handles a fact pass opens once (the index, current generation; `search.db`'s indexed hashes
+/// when the caller wants the index fact) and the pass's channel-to-about lookup. The stage guard,
+/// the stage recorder, `intake_admit`, the daemon's reads and `cv intake pending` all read notes
+/// through it; [`FactSource::env`] adds the vault, the config and `state.db`, which the caller
+/// holds only for the read.
+///
+/// **Error policy.** The source shares discovery and candidate order, never error handling: it
+/// opens nothing itself, so each caller opens the index and `search.db` under its own policy
+/// (fail, or read without the index fact) and decides what a failed [`note_view`] or
+/// [`locate_job_note`] means for it (run the job, skip the record, fail the step, answer
+/// `INTERNAL`). Inside a read, a vanished note is "no note" (`Ok(None)`); every other read error
+/// is returned, except an unreadable channel about note, which names no channel.
+pub struct FactSource {
+    reader: Reader,
+    indexed: Option<IndexedHashes>,
+    abouts: ChannelAbouts,
+}
+
+impl FactSource {
+    /// A source over the opened `reader` and, when given, `search.db`'s `indexed` hashes.
+    #[must_use]
+    pub fn new(reader: Reader, indexed: Option<IndexedHashes>) -> Self {
+        Self {
+            reader,
+            indexed,
+            abouts: ChannelAbouts::default(),
+        }
+    }
+
+    /// The index.
+    #[must_use]
+    pub fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    /// The facts environment over the vault at `vault`, `config` and `state.db` (`None`: no
+    /// image records, rows or outcomes).
+    #[must_use]
+    pub fn env<'a>(
+        &'a self,
+        vault: &'a Path,
+        config: &'a ConfigSet,
+        state: Option<&'a dyn IntakeRead>,
+    ) -> FactEnv<'a> {
+        FactEnv {
+            vault,
+            config,
+            reader: &self.reader,
+            state,
+            indexed: self.indexed.as_ref(),
+            abouts: &self.abouts,
+        }
+    }
+}
+
+/// Where the facts are read from ([`FactSource::env`]).
 pub struct FactEnv<'a> {
     /// The vault root (notes are read from the filesystem).
     pub vault: &'a Path,
@@ -56,6 +113,44 @@ pub struct FactEnv<'a> {
     pub state: Option<&'a dyn IntakeRead>,
     /// `search.db`'s indexed hashes; `None` leaves the index fact unread (not current, no hash).
     pub indexed: Option<&'a IndexedHashes>,
+    /// The pass's channel-to-about lookup.
+    abouts: &'a ChannelAbouts,
+}
+
+/// Where a job's note is ([`locate_job_note`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JobNote {
+    /// The note's current path: by the context's id when bound and live, else its active path.
+    At(String),
+    /// The context's id is retired: the note is gone.
+    Gone,
+    /// No id resolves and the context names no path.
+    Unnamed,
+}
+
+/// The one id-to-path resolution of a job's note (the stage guard and the recorder): the
+/// context's id when bound (a retired id is [`JobNote::Gone`], an unknown one falls back), else
+/// its active path. A lookup error is returned; the caller decides (module error policy).
+pub(crate) fn locate_job_note(
+    db: &cv_state::StateDb,
+    context: &cv_protocol::ActionContext,
+) -> cv_state::Result<JobNote> {
+    if let Some(id) = context.active_id {
+        match db.note_id_locate(id)? {
+            cv_protocol::NoteLocation::Live { path } => return Ok(JobNote::At(path)),
+            cv_protocol::NoteLocation::Gone { .. } => return Ok(JobNote::Gone),
+            cv_protocol::NoteLocation::Unknown => {}
+        }
+    }
+    Ok(active_path_note(context))
+}
+
+/// The context's active path as a [`JobNote`] (no id lookup).
+pub(crate) fn active_path_note(context: &cv_protocol::ActionContext) -> JobNote {
+    context
+        .active_path
+        .clone()
+        .map_or(JobNote::Unnamed, JobNote::At)
 }
 
 /// One intake note, as the model sees it.
@@ -239,9 +334,9 @@ fn facts(
         .collect();
     let metadata = text_prop(props, "yt-metadata");
     f.yt_metadata_linked = metadata.is_some();
-    f.yt_channel_pending = metadata
-        .as_deref()
-        .is_some_and(|l| crate::steps::youtube::channel_step_pending(env.config, env.vault, l));
+    f.yt_channel_pending = metadata.as_deref().is_some_and(|l| {
+        crate::steps::youtube::channel_step_pending(env.config, env.vault, l, env.abouts)
+    });
     f.youtube_preamble = crate::steps::yt_clip_tidy::tidy(text).is_some();
     f.transcript_of = text_prop(props, "transcript-of").is_some();
     f.transcript_words = match cv_ingest::transcript::eligibility(&body) {

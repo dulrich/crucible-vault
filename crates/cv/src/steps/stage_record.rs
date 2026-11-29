@@ -30,13 +30,13 @@ use std::sync::{Arc, Mutex};
 
 use cv_actions::{Action, ConfigSet, Step, StepKind};
 use cv_ingest::stage::{OutcomeKind, Stage, State, fingerprint, stage_states};
-use cv_protocol::{ActionContext, NoteLocation};
+use cv_protocol::ActionContext;
 use cv_search::IndexedHashes;
 use cv_state::{FailureReason, IntakeRead, StageOutcomeRow, StateDb};
 use serde_json::Value;
 
 use super::{StepCtx, StepError, StepOutcome};
-use crate::note_facts::{FactEnv, note_view};
+use crate::note_facts::{FactSource, JobNote, locate_job_note, note_view};
 
 /// The reason `auto_file` records when it deliberately leaves a clip where it is.
 pub(crate) const LEFT_IN_PLACE: &str = "left in place";
@@ -186,22 +186,17 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The note's current path and id: by the context's id when bound, else its active path.
+/// The note's current path and id ([`locate_job_note`]; a blank path is no note).
 fn locate(
     db: &StateDb,
     context: &ActionContext,
 ) -> anyhow::Result<Option<(String, cv_protocol::NoteId)>> {
-    let path = match context.active_id {
-        Some(id) => match db.note_id_locate(id)? {
-            NoteLocation::Live { path } => Some(path),
-            NoteLocation::Gone { .. } => return Ok(None),
-            NoteLocation::Unknown => context.active_path.clone(),
-        },
-        None => context.active_path.clone(),
-    };
-    let Some(path) = path.filter(|p| !p.trim().is_empty()) else {
+    let JobNote::At(path) = locate_job_note(db, context)? else {
         return Ok(None);
     };
+    if path.trim().is_empty() {
+        return Ok(None);
+    }
     Ok(db.live_note_id(&path)?.map(|id| (path, id)))
 }
 
@@ -217,20 +212,12 @@ pub(crate) fn record(
         Some(p) if stage == Stage::Index => IndexedHashes::open_read_only(p).ok(),
         _ => None,
     };
+    let source = FactSource::new(reader, indexed);
     let mut db = crate::sync::lock(env.state);
     let Some((path, note_id)) = locate(&db, context)? else {
         return Ok(());
     };
-    let view = {
-        let fe = FactEnv {
-            vault: env.vault,
-            config: env.config,
-            reader: &reader,
-            state: Some(&*db),
-            indexed: indexed.as_ref(),
-        };
-        note_view(&fe, &path)?
-    };
+    let view = note_view(&source.env(env.vault, env.config, Some(&*db)), &path)?;
     let Some(view) = view else {
         return Ok(());
     };

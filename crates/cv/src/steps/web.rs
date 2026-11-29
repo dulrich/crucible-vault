@@ -94,7 +94,8 @@ pub(crate) fn find_in_subfolders(
     file_name: &str,
 ) -> Result<Option<String>, StepError> {
     let root = root.trim_matches('/');
-    for d in super::util::child_dirs(ctx.vault_root, root) {
+    let discovery = super::util::discover(ctx.vault_root);
+    for d in super::util::child_dirs(ctx.vault_root, root, discovery.as_ref()) {
         let p = format!("{root}/{d}/{file_name}");
         if ctx.read(&p)?.is_some() {
             return Ok(Some(p));

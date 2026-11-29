@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The socket protocol is now version 2: the `note_stages` and `intake_retry` requests address the note by its id, and `intake_list` items carry typed stage states. `cv`, the daemon and the editor must be upgraded together; a version-1 peer is refused at `hello`. The `cv intake` commands keep their arguments and output.
+- `cv status` now answers its intake line from the last cached pass over the window and refreshes a stale pass in the background, so a status call no longer waits for that pass; `age_secs` reports how old the answered pass is. A failed refresh is logged and the previous pass keeps being served.
 
 ### Fixed
 

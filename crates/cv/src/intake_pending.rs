@@ -33,7 +33,7 @@ use cv_search::IndexedHashes;
 use cv_state::StateReader;
 
 use crate::config::Config;
-use crate::note_facts::{self, FactEnv};
+use crate::note_facts::{self, FactSource};
 
 /// Usage line(s) for `cv --help` (part of [`crate::jobs::USAGE`]).
 pub const USAGE: &str = "  cv intake pending [--days N] [--verbose]   read-only, daemon-free: intake notes dated in the last N days (default [intake_converge] window_days) by stage and state; --verbose lists each unfinished note\n";
@@ -99,13 +99,12 @@ pub fn report(src: &Sources, now_ms: i64, days: Option<u32>, verbose: bool) -> R
     if src.config_dir.is_dir() {
         crate::runner::load_config_dir(&src.config_dir, &mut config);
     }
-    let env = FactEnv {
-        vault: &src.vault,
-        config: &config,
-        reader: &reader,
-        state: state.as_ref().map(|s| s as &dyn cv_state::IntakeRead),
-        indexed: Some(&indexed),
-    };
+    let source = FactSource::new(reader, Some(indexed));
+    let env = source.env(
+        &src.vault,
+        &config,
+        state.as_ref().map(|s| s as &dyn cv_state::IntakeRead),
+    );
 
     let days = days.unwrap_or(config.pipelines().intake_converge.window_days);
     let cap = note_facts::attempt_cap(&config);
@@ -114,7 +113,7 @@ pub fn report(src: &Sources, now_ms: i64, days: Option<u32>, verbose: bool) -> R
     let mut by_kind: BTreeMap<IntakeKind, usize> = BTreeMap::new();
     let mut counts: BTreeMap<(Stage, &'static str), usize> = BTreeMap::new();
     let mut lines = Vec::new();
-    for path in note_facts::windowed_candidates(&reader, &config, since)? {
+    for path in note_facts::windowed_candidates(source.reader(), &config, since)? {
         let Some(view) = note_facts::note_view(&env, &path)? else {
             continue;
         };

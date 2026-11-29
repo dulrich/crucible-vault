@@ -21,7 +21,7 @@ use cv_state::{JobStatus, ListQuery, StateDb};
 use serde::Serialize;
 
 use super::{Admission, StepCtx, StepError, StepModule, StepOutcome};
-use crate::note_facts::{FactEnv, admissible_now, attempt_cap, note_view};
+use crate::note_facts::{FactSource, admissible_now, attempt_cap, note_view};
 
 /// The `intake_admit` step.
 pub(crate) struct IntakeAdmit;
@@ -168,8 +168,8 @@ pub(crate) fn clear_for_retry(
 /// The read handles one decision needs, opened once per caller (the sweep opens them once per
 /// sweep).
 pub(crate) struct Facts {
-    reader: cv_index::Reader,
-    indexed: Option<cv_search::IndexedHashes>,
+    /// The fact source (the index, `search.db` when it opens, the pass's channel lookup).
+    source: FactSource,
     /// The sweep's one snapshot of the active stage jobs (`(stage action, note id)` of every
     /// queued job and every running job not of the action running the step); `None` lists per
     /// note.
@@ -179,10 +179,11 @@ pub(crate) struct Facts {
 impl Facts {
     pub(crate) fn open(ctx: &StepCtx<'_>) -> Result<Self, StepError> {
         Ok(Self {
-            reader: ctx.index()?,
-            indexed: ctx
-                .search
-                .and_then(|s| cv_search::IndexedHashes::open_read_only(s.path()).ok()),
+            source: FactSource::new(
+                ctx.index()?,
+                ctx.search
+                    .and_then(|s| cv_search::IndexedHashes::open_read_only(s.path()).ok()),
+            ),
             active: None,
         })
     }
@@ -218,7 +219,7 @@ impl Facts {
     }
 
     pub(crate) fn reader(&self) -> &cv_index::Reader {
-        &self.reader
+        self.source.reader()
     }
 }
 
@@ -239,13 +240,7 @@ pub(crate) fn decide(
     path: &str,
 ) -> Result<Option<Decision>, StepError> {
     let db = ctx.state();
-    let env = FactEnv {
-        vault: ctx.vault_root,
-        config: ctx.config,
-        reader: &facts.reader,
-        state: Some(&*db),
-        indexed: facts.indexed.as_ref(),
-    };
+    let env = facts.source.env(ctx.vault_root, ctx.config, Some(&*db));
     let view = note_view(&env, path).map_err(|e| StepError::failed(format!("facts: {e}")))?;
     let Some(view) = view else {
         return Ok(None);

@@ -544,8 +544,9 @@ fn stage_channel_step_converges_on_a_pre_existing_metadata_note() {
     ];
     let mut w = world(&files, vec![("/channels", 200, CHANNEL.into())], on);
     let s = step("yt_channel_enrich", "");
-    let pending =
-        |w: &World| crate::steps::youtube::channel_step_pending(&w.config, &w.vault, link);
+    let pending = |w: &World| {
+        crate::steps::youtube::channel_step_pending(&w.config, &w.vault, link, &Default::default())
+    };
     assert!(pending(&w));
     // Not a stage body: today's trigger (`created` unset) → no call.
     let o = run(&w, &s, Some("Clips/v.md"), &Map::new()).unwrap();
@@ -563,4 +564,46 @@ fn stage_channel_step_converges_on_a_pre_existing_metadata_note() {
     let o = run(&w, &s, Some("Clips/v.md"), &Map::new()).unwrap();
     assert!(!o.attempted);
     assert_eq!(w.http.hits(), 1);
+}
+
+/// Plan tn-review-2026-11-28-remediation WP-R5 (A1): a fact pass over N YouTube notes that link
+/// a channel runs one vault discovery (the pass's channel lookup), not one per note, and every
+/// note still reads its channel step pending.
+#[test]
+fn a_fact_pass_over_youtube_notes_discovers_once() {
+    use crate::note_facts::{FactSource, note_view};
+    use crate::steps::util::tests::DISCOVERIES;
+    let link = "[[_yt_metadata/synth-channel/dQw4w9WgXcQ]]";
+    let notes: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            (
+                format!("Clips/v{i}.md"),
+                format!(
+                    "---\nsource: https://www.youtube.com/watch?v=dQw4w9WgXcQ\nyt-metadata: \"{link}\"\n---\nBody {i}\n"
+                ),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    files.push((
+        "_yt_metadata/synth-channel/dQw4w9WgXcQ.md",
+        "---\nyt-video-id: dQw4w9WgXcQ\nchannelId: UCsynth\n---\n",
+    ));
+    files.push((
+        "_yt_metadata/other-channel/about.md",
+        "---\nchannelId: UCother\n---\n",
+    ));
+    let w = world(&files, vec![], "[youtube]\nchannel_enrich = true\n");
+    let reader = cv_index::Reader::open_current(&w.fx.index_db).unwrap();
+    let source = FactSource::new(reader, None);
+    let env = source.env(&w.vault, &w.config, None);
+    let before = DISCOVERIES.with(std::cell::Cell::get);
+    for (p, _) in &notes {
+        let v = note_view(&env, p).unwrap().unwrap();
+        assert!(v.facts.yt_channel_pending, "{p}");
+    }
+    assert_eq!(DISCOVERIES.with(std::cell::Cell::get) - before, 1);
 }

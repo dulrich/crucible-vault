@@ -1117,13 +1117,8 @@ fn a_failed_filing_after_the_move_is_retried_to_the_end() {
     let auto_file = |e: &StepEnv| {
         let reader = cv_index::Reader::open_current(&e.fx.index_db).unwrap();
         let db = e.state.lock().unwrap();
-        let fe = crate::note_facts::FactEnv {
-            vault: &e.fx.vault,
-            config: &e.config,
-            reader: &reader,
-            state: Some(&*db),
-            indexed: None,
-        };
+        let source = crate::note_facts::FactSource::new(reader, None);
+        let fe = source.env(&e.fx.vault, &e.config, Some(&*db));
         let v = crate::note_facts::note_view(&fe, &p).unwrap().unwrap();
         v.states(crate::note_facts::attempt_cap(&e.config))
             .into_iter()

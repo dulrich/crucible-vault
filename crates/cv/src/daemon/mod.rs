@@ -168,7 +168,7 @@ pub struct Shared {
     lookups: Lookups,
     memory: memory::Memory,
     /// The `status` intake line's cached unfinished notes (plan intake-stage-jobs WP-7).
-    intake_cache: Mutex<Option<(std::time::Instant, Vec<crate::intake_status::OpenNote>)>>,
+    intake_cache: Arc<crate::intake_status::IntakeCache>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -243,7 +243,7 @@ impl Daemon {
                 runner: OnceLock::new(),
                 lookups,
                 memory: memory::Memory::new(),
-                intake_cache: Mutex::new(None),
+                intake_cache: Arc::default(),
             }),
             writer_join,
             vault_events,

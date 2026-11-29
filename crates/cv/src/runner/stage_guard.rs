@@ -15,12 +15,14 @@ use std::sync::{Arc, Mutex};
 
 use cv_actions::ConfigSet;
 use cv_ingest::stage::Stage;
-use cv_protocol::{ActionContext, NoteLocation};
+use cv_protocol::ActionContext;
 use cv_search::IndexedHashes;
 use cv_state::StateDb;
 
 use super::StageGuard;
-use crate::note_facts::{FactEnv, admissible_now, note_view};
+use crate::note_facts::{
+    FactSource, JobNote, active_path_note, admissible_now, locate_job_note, note_view,
+};
 use crate::sync::lock;
 
 /// The stage model's guard over the daemon's `StateDb`, vault, index and search database.
@@ -49,20 +51,6 @@ impl ModelGuard {
         }
     }
 
-    /// The note's current path: by id when bound (`None` when the id is retired), else the path
-    /// at enqueue.
-    fn note_path(&self, context: &ActionContext) -> Option<Option<String>> {
-        if let Some(id) = context.active_id {
-            match lock(&self.state).note_id_locate(id) {
-                Ok(NoteLocation::Live { path }) => return Some(Some(path)),
-                Ok(NoteLocation::Gone { .. }) => return Some(None),
-                Ok(NoteLocation::Unknown) => {}
-                Err(e) => tracing::warn!(error = %e, "stage guard: locating the note failed"),
-            }
-        }
-        context.active_path.clone().map(Some)
-    }
-
     fn judge(&self, stage: Stage, path: &str, config: &ConfigSet) -> anyhow::Result<bool> {
         let reader = cv_index::Reader::open_current(&self.index_db)?;
         let indexed = if stage == Stage::Index {
@@ -70,15 +58,9 @@ impl ModelGuard {
         } else {
             None
         };
+        let source = FactSource::new(reader, indexed);
         let db = lock(&self.state);
-        let env = FactEnv {
-            vault: &self.vault,
-            config,
-            reader: &reader,
-            state: Some(&*db),
-            indexed: indexed.as_ref(),
-        };
-        let Some(view) = note_view(&env, path)? else {
+        let Some(view) = note_view(&source.env(&self.vault, config, Some(&*db)), path)? else {
             return Ok(false);
         };
         let states = view.states(crate::note_facts::attempt_cap(config));
@@ -88,10 +70,15 @@ impl ModelGuard {
 
 impl StageGuard for ModelGuard {
     fn runnable(&self, stage: Stage, context: &ActionContext, config: &ConfigSet) -> bool {
-        let path = match self.note_path(context) {
-            Some(Some(p)) => p,
-            Some(None) => return false,
-            None => return true,
+        // The note's current path; a failed id lookup falls back to the path at enqueue.
+        let located = locate_job_note(&lock(&self.state), context).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "stage guard: locating the note failed");
+            active_path_note(context)
+        });
+        let path = match located {
+            JobNote::At(p) => p,
+            JobNote::Gone => return false,
+            JobNote::Unnamed => return true,
         };
         match self.judge(stage, &path, config) {
             Ok(r) => r,

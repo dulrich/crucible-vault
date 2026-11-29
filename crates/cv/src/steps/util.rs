@@ -116,10 +116,25 @@ pub(crate) fn vault_files(root: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The vault-wide discovery [`child_dirs`] lists folder links from, run once by its caller (plan
+/// tn-review-2026-11-28-remediation WP-R5, A1: a fact pass discovers once, never per note).
+/// `None` when discovery fails (logged; folder links are then not listed).
+pub(crate) fn discover(vault_root: &std::path::Path) -> Option<cv_index::Discovery> {
+    #[cfg(test)]
+    tests::DISCOVERIES.with(|n| n.set(n.get() + 1));
+    cv_index::discover(vault_root)
+        .map_err(|e| tracing::warn!(error = %e, "vault discovery failed; folder links not listed"))
+        .ok()
+}
+
 /// The names of the direct child folders of vault folder `root`, sorted: its physical
-/// subdirectories plus every folder link under it that owns its target (plan folder-links-follow
-/// Decision 5; a losing alias or loop is never listed).
-pub(crate) fn child_dirs(vault_root: &std::path::Path, root: &str) -> Vec<String> {
+/// subdirectories plus every folder link under it that owns its target in `discovery` (plan
+/// folder-links-follow Decision 5; a losing alias or loop is never listed; `None`: no links).
+pub(crate) fn child_dirs(
+    vault_root: &std::path::Path,
+    root: &str,
+    discovery: Option<&cv_index::Discovery>,
+) -> Vec<String> {
     let root = root.trim_matches('/');
     let Ok(rd) = std::fs::read_dir(vault_root.join(root)) else {
         return Vec::new();
@@ -129,12 +144,11 @@ pub(crate) fn child_dirs(vault_root: &std::path::Path, root: &str) -> Vec<String
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
-    match cv_index::discover(vault_root) {
-        Ok(d) => dirs.extend(d.ownership.dirs().filter_map(|(dir, _)| {
+    if let Some(d) = discovery {
+        dirs.extend(d.ownership.dirs().filter_map(|(dir, _)| {
             let (parent, name) = dir.rsplit_once('/').unwrap_or(("", dir));
             (parent == root && !dir.is_empty()).then(|| name.to_string())
-        })),
-        Err(e) => tracing::warn!(error = %e, "vault discovery failed; folder links not listed"),
+        }));
     }
     dirs.sort();
     dirs.dedup();
@@ -156,8 +170,13 @@ pub(crate) fn md5_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// [`discover`] calls on this thread (the one-discovery-per-pass proof).
+        pub(crate) static DISCOVERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     #[test]
     fn reuse_touch_bumps_an_old_mtime() {

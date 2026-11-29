@@ -115,9 +115,21 @@ pub struct IntakeQuery {
 
 /// Lists rows matching `q`, ordered `first_seen_ms DESC, item_id`.
 pub(crate) fn list(conn: &Connection, q: &IntakeQuery) -> Result<Vec<TrackerItem>> {
+    Ok(list_with_status(conn, q)?
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect())
+}
+
+/// [`list`] with each row's status (`None`: open), in the one query (plan
+/// tn-review-2026-11-28-remediation WP-R5, A15: `intake_list` reads no status per item).
+pub(crate) fn list_with_status(
+    conn: &Connection,
+    q: &IntakeQuery,
+) -> Result<Vec<(TrackerItem, Option<char>)>> {
     let limit: i64 = if q.limit == 0 { -1 } else { i64::from(q.limit) };
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM tracker_items
+        "SELECT {COLS}, status FROM tracker_items
          WHERE (?1 IS NULL OR source_kind = ?1) AND (?2 IS NULL OR source_key = ?2)
            AND (?3 IS NULL OR day = ?3) AND (?4 IS NULL OR outcome = ?4)
          ORDER BY first_seen_ms DESC, item_id ASC LIMIT ?5 OFFSET ?6"
@@ -131,9 +143,22 @@ pub(crate) fn list(conn: &Connection, q: &IntakeQuery) -> Result<Vec<TrackerItem
             limit,
             i64::from(q.offset)
         ],
-        row,
+        |r| {
+            let status: Option<String> = r.get(17)?;
+            Ok((row(r)?, status.and_then(|s| s.chars().next())))
+        },
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+impl crate::StateReader {
+    /// Tracker intake rows matching `q` with each row's status, newest first, in one query.
+    pub fn tracker_items_with_status(
+        &self,
+        q: &IntakeQuery,
+    ) -> Result<Vec<(TrackerItem, Option<char>)>> {
+        list_with_status(crate::IntakeRead::intake_conn(self), q)
+    }
 }
 
 /// Rows matching `cond` (bound to `p`), oldest first.

@@ -457,12 +457,13 @@ fn stage_linked_channel(ctx: &StepCtx<'_>) -> Result<Option<String>, StepError> 
 /// The YtMetadata stage's channel fact (plan intake-stage-jobs WP-2), read without writing:
 /// `pipelines.toml` `[youtube] channel_enrich` is on, the note's `yt-metadata` link (`link`)
 /// resolves to a metadata note under `vault_root` naming a channel, and no channel about note for
-/// that channel exists under the metadata root yet. An unreadable metadata note, or a tombstone
-/// (no channel), is not pending.
+/// that channel exists under the metadata root yet ([`ChannelAbouts`], read once per fact pass).
+/// An unreadable metadata note, or a tombstone (no channel), is not pending.
 pub(crate) fn channel_step_pending(
     config: &ConfigSet,
     vault_root: &std::path::Path,
     link: &str,
+    abouts: &ChannelAbouts,
 ) -> bool {
     if !config.pipelines().youtube.channel_enrich {
         return false;
@@ -471,12 +472,42 @@ pub(crate) fn channel_step_pending(
         return false;
     };
     let root = config.pipelines().youtube.metadata_root();
-    !super::util::child_dirs(vault_root, root).iter().any(|d| {
-        std::fs::read_to_string(vault_root.join(format!("{root}/{d}/about.md"))).is_ok_and(|t| {
-            str_prop(FrontmatterDoc::new(t).get("channelId").ok().flatten()).as_deref()
-                == Some(channel.as_str())
+    !abouts.channels(vault_root, root).contains(channel.as_str())
+}
+
+/// The channel-to-about lookup of one fact pass (plan tn-review-2026-11-28-remediation WP-R5,
+/// A1): the `channelId` of every readable channel about note under the metadata root, computed
+/// on first use (one vault discovery) and reused for every note of the pass. An unreadable about
+/// note names no channel.
+#[derive(Debug, Default)]
+pub(crate) struct ChannelAbouts(std::sync::OnceLock<std::collections::BTreeSet<String>>);
+
+impl ChannelAbouts {
+    fn channels(
+        &self,
+        vault_root: &std::path::Path,
+        root: &str,
+    ) -> &std::collections::BTreeSet<String> {
+        self.0.get_or_init(|| {
+            about_paths(vault_root, root)
+                .into_iter()
+                .filter_map(|p| std::fs::read_to_string(vault_root.join(p)).ok())
+                .filter_map(|t| str_prop(FrontmatterDoc::new(t).get("channelId").ok().flatten()))
+                .collect()
         })
-    })
+    }
+}
+
+/// `<root>/<child>/about.md` for every child folder of metadata root `root`, in [`child_dirs`]
+/// order (one discovery): the candidate order [`ChannelAbouts`] and [`find_about`] share.
+///
+/// [`child_dirs`]: super::util::child_dirs
+fn about_paths(vault_root: &std::path::Path, root: &str) -> Vec<String> {
+    let discovery = super::util::discover(vault_root);
+    super::util::child_dirs(vault_root, root, discovery.as_ref())
+        .into_iter()
+        .map(|d| format!("{root}/{d}/about.md"))
+        .collect()
 }
 
 /// The channel id the metadata note behind `link` (a `yt-metadata` value) names; `None` when the
@@ -511,8 +542,7 @@ fn find_about(
     root: &str,
     channel_id: &str,
 ) -> Result<Option<(String, Option<i64>)>, StepError> {
-    for d in super::util::child_dirs(ctx.vault_root, root) {
-        let p = format!("{root}/{d}/about.md");
+    for p in about_paths(ctx.vault_root, root) {
         let Some((bytes, _)) = ctx.read(&p)? else {
             continue;
         };

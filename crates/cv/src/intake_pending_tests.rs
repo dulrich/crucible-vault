@@ -154,13 +154,8 @@ fn report_with_and_without_the_outcome_table_and_leaves_bytes_unchanged() {
         let st = StateReader::open(&src.state_db).unwrap();
         let indexed = IndexedHashes::open_read_only(&src.search_db).unwrap();
         let config = ConfigSet::new();
-        let env = FactEnv {
-            vault: &src.vault,
-            config: &config,
-            reader: &reader,
-            state: Some(&st),
-            indexed: Some(&indexed),
-        };
+        let source = FactSource::new(reader, Some(indexed));
+        let env = source.env(&src.vault, &config, Some(&st));
         let v = note_facts::note_view(&env, "Mail/m.md").unwrap().unwrap();
         cv_ingest::stage::fingerprint(Stage::Index, &v.facts)
     };

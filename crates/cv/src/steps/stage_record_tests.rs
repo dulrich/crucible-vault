@@ -9,7 +9,7 @@ use serde_json::json;
 use super::stage_record::{Env, Happened, LEFT_IN_PLACE, happened, record};
 use super::testkit::{StepEnv, active, config_of};
 use super::{DeferCause, StepError, StepOutcome};
-use crate::note_facts::{FactEnv, note_view};
+use crate::note_facts::{FactSource, note_view};
 
 const P: &str = "Clips/v.md";
 
@@ -112,13 +112,8 @@ impl Fx {
     fn state(&self, stage: Stage) -> State {
         let reader = cv_index::Reader::open_current(&self.env.fx.index_db).unwrap();
         let db = self.env.state.lock().unwrap();
-        let fe = FactEnv {
-            vault: &self.env.fx.vault,
-            config: &self.env.config,
-            reader: &reader,
-            state: Some(&*db),
-            indexed: None,
-        };
+        let source = FactSource::new(reader, None);
+        let fe = source.env(&self.env.fx.vault, &self.env.config, Some(&*db));
         let v = note_view(&fe, P).unwrap().unwrap();
         v.states(crate::note_facts::attempt_cap(&self.env.config))
             .into_iter()

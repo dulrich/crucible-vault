@@ -137,13 +137,8 @@ impl Fx {
     fn states(&self) -> Vec<(Stage, cv_ingest::stage::State)> {
         let reader = cv_index::Reader::open_current(&self.env.fx.index_db).unwrap();
         let db = self.env.state.lock().unwrap();
-        let fe = crate::note_facts::FactEnv {
-            vault: &self.env.fx.vault,
-            config: &self.env.config,
-            reader: &reader,
-            state: Some(&*db),
-            indexed: None,
-        };
+        let source = crate::note_facts::FactSource::new(reader, None);
+        let fe = source.env(&self.env.fx.vault, &self.env.config, Some(&*db));
         let v = crate::note_facts::note_view(&fe, self.path)
             .unwrap()
             .unwrap();

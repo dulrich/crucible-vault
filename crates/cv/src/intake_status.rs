@@ -208,6 +208,57 @@ pub fn render_line(s: Option<&IntakeStatus>) -> Option<String> {
     ))
 }
 
+/// The `cv status` intake line's cached window pass (plan tn-review-2026-11-28-remediation
+/// WP-R5, A15): the unfinished notes of the last pass and when it ran. A reader never waits for
+/// a pass: [`IntakeCache::read`] clones the cached notes out under a short lock and claims the
+/// one refresh when they are stale; [`IntakeCache::refresh`] runs the claimed pass with no lock
+/// held and swaps the result in. A failed pass is logged and the previous notes stay served
+/// (their `age_secs` keeps growing).
+#[derive(Debug, Default)]
+pub struct IntakeCache {
+    slot: std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<OpenNote>>)>>,
+    refreshing: std::sync::atomic::AtomicBool,
+}
+
+/// A cached pass: when it ran and its unfinished notes.
+pub type CachedPass = (std::time::Instant, std::sync::Arc<Vec<OpenNote>>);
+
+impl IntakeCache {
+    /// The cached pass and whether this caller now owns its refresh (`true` when the pass is
+    /// missing or older than `ttl` and no refresh is in flight; the caller must then call
+    /// [`IntakeCache::refresh`]).
+    pub fn read(&self, ttl: std::time::Duration) -> (Option<CachedPass>, bool) {
+        let cached = crate::sync::lock(&self.slot).clone();
+        let stale = cached.as_ref().is_none_or(|(at, _)| at.elapsed() >= ttl);
+        let claimed = stale
+            && !self
+                .refreshing
+                .swap(true, std::sync::atomic::Ordering::AcqRel);
+        (cached, claimed)
+    }
+
+    /// Runs the claimed refresh `pass` (no lock held while it runs), stores its notes, and
+    /// releases the claim (also when `pass` panics). A failed pass keeps the previous notes.
+    pub fn refresh(&self, pass: impl FnOnce() -> Result<Vec<OpenNote>, String>) {
+        struct Release<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _release = Release(&self.refreshing);
+        match pass() {
+            Ok(notes) => {
+                *crate::sync::lock(&self.slot) =
+                    Some((std::time::Instant::now(), std::sync::Arc::new(notes)));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "intake status pass failed; the previous pass is served");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +376,57 @@ mod tests {
                 &[job(Stage::Enrich, 1, Activity::Running)]
             ),
             StageNow::Running
+        );
+    }
+
+    /// Plan tn-review-2026-11-28-remediation WP-R5 (A15): a `status` read during a refresh
+    /// returns the previous pass at once (no claim, no wait) while the refresh is held on a gate
+    /// the test controls; the refresh then swaps its notes in, and a failed refresh keeps them.
+    #[test]
+    fn a_read_during_a_refresh_answers_the_previous_pass() {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+        let note = |id| OpenNote {
+            note_id: Some(NoteId(id)),
+            states: vec![(Stage::Index, State::Pending)],
+        };
+        let cache = Arc::new(IntakeCache::default());
+        let (cached, claimed) = cache.read(Duration::ZERO);
+        assert!(
+            cached.is_none() && claimed,
+            "cold: the caller owns the first pass"
+        );
+        cache.refresh(|| Ok(vec![note(1)]));
+        // TTL zero: every read is stale; the first claims the refresh, which blocks on `gate`.
+        let (cached, claimed) = cache.read(Duration::ZERO);
+        assert!(claimed);
+        assert_eq!(cached.unwrap().1[0].note_id, Some(NoteId(1)));
+        let (gate, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel::<()>();
+        let c = Arc::clone(&cache);
+        let refresh = std::thread::spawn(move || {
+            c.refresh(|| {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(vec![note(2)])
+            });
+        });
+        running.recv().unwrap();
+        // The refresh is in flight and holds no lock: this read answers the previous pass.
+        let (cached, claimed) = cache.read(Duration::ZERO);
+        assert!(!claimed, "one refresh at a time");
+        assert_eq!(cached.unwrap().1[0].note_id, Some(NoteId(1)));
+        gate.send(()).unwrap();
+        refresh.join().unwrap();
+        let (cached, claimed) = cache.read(Duration::ZERO);
+        assert!(claimed);
+        assert_eq!(cached.unwrap().1[0].note_id, Some(NoteId(2)));
+        cache.refresh(|| Err("index gone".into()));
+        let (cached, _) = cache.read(Duration::ZERO);
+        assert_eq!(
+            cached.unwrap().1[0].note_id,
+            Some(NoteId(2)),
+            "a failed pass keeps the last"
         );
     }
 }

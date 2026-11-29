@@ -1,7 +1,8 @@
 //! Job, queue, intake, tracker and status RPC handlers.
 
 use super::*;
-use cv_state::IntakeRead;
+
+use crate::note_facts::{FactEnv, FactSource};
 
 pub(super) fn map_job(j: &cv_state::Job) -> JobStatus {
     JobStatus {
@@ -93,17 +94,14 @@ impl Shared {
     ) -> Result<IntakeListResult, RpcError> {
         let q =
             crate::jobs::intake_query(p).map_err(|m| rpc_err(error_codes::INVALID_PARAMS, m))?;
-        let reader = self.reader()?;
-        let rows = reader.tracker_items(&q).map_err(rpc_from_state)?;
+        let rows = self
+            .reader()?
+            .tracker_items_with_status(&q)
+            .map_err(rpc_from_state)?;
         let mut items: Vec<cv_protocol::IntakeItem> = Vec::with_capacity(rows.len());
-        for t in rows {
-            let status = reader
-                .tracker_item_status(&t.source_kind, &t.source_key, &t.item_id)
-                .map_err(rpc_from_state)?
-                .flatten()
-                .map(String::from);
+        for (t, status) in rows {
             let mut item = crate::jobs::intake_item(t);
-            item.status = status;
+            item.status = status.map(String::from);
             items.push(item);
         }
         // Plan intake-stage-jobs WP-7: a linked note's stage summary (no runner → none).
@@ -184,20 +182,10 @@ impl Shared {
     /// Reads `f` over the facts environment (the index, a read-only `state.db`, `search.db`).
     fn with_fact_env<T>(
         &self,
-        f: impl FnOnce(&crate::note_facts::FactEnv<'_>, &StateReader) -> anyhow::Result<T>,
+        f: impl FnOnce(&FactEnv<'_>, &StateReader) -> anyhow::Result<T>,
     ) -> Result<T, RpcError> {
         let config = self.runner_or_err()?.config();
-        let reader = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
-        let state = self.reader()?;
-        let indexed = cv_search::IndexedHashes::open_read_only(&self.config.search_db).ok();
-        let env = crate::note_facts::FactEnv {
-            vault: &self.vault_root,
-            config: &config,
-            reader: &reader,
-            state: Some(&state),
-            indexed: indexed.as_ref(),
-        };
-        f(&env, &state).map_err(internal)
+        FactPaths::of(self).read(&config, f)
     }
 
     /// The live path of note `id`; an id with no live note is `NOT_FOUND` (plan
@@ -234,33 +222,83 @@ impl Shared {
         })
     }
 
-    /// The `status` intake aggregates: the unfinished notes of the window (cached for
-    /// [`INTAKE_STATUS_TTL`]) judged against the queue's current verdicts. `None` without a
-    /// runner (no config) or when the read fails (the rest of `status` still answers).
+    /// The `status` intake aggregates: the unfinished notes of the window's last pass (cached
+    /// for [`INTAKE_STATUS_TTL`]) judged against the queue's current verdicts. A stale pass is
+    /// refreshed on its own thread and the stale one answers meanwhile (plan
+    /// tn-review-2026-11-28-remediation WP-R5, A15; `age_secs` reports its age); only the first
+    /// pass, when nothing is cached, runs in the call. `None` without a runner (no config), when
+    /// no pass has succeeded yet, or when the queue read fails (the rest of `status` still
+    /// answers).
     pub(super) fn intake_status(&self) -> Option<cv_protocol::IntakeStatus> {
-        let days = self
-            .runner()?
-            .config()
-            .pipelines()
-            .intake_converge
-            .window_days;
-        let mut cache = lock(&self.intake_cache);
-        let fresh = cache
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < INTAKE_STATUS_TTL);
-        if !fresh {
+        let config = self.runner()?.config();
+        let days = config.pipelines().intake_converge.window_days;
+        let (cached, claimed) = self.intake_cache.read(INTAKE_STATUS_TTL);
+        let cached = if claimed {
+            let paths = FactPaths::of(self);
             let since = crate::note_facts::window_start(now_ms(), days);
-            let notes = self
-                .with_fact_env(|env, _| crate::intake_status::open_notes(env, since))
-                .map_err(|e| tracing::warn!(error = %e.message, "intake status pass failed"))
-                .ok()?;
-            *cache = Some((std::time::Instant::now(), notes));
-        }
-        let (at, notes) = cache.as_ref()?;
+            let pass = move || {
+                paths
+                    .read(&config, |env, _| {
+                        crate::intake_status::open_notes(env, since)
+                    })
+                    .map_err(|e| e.message)
+            };
+            if cached.is_none() {
+                self.intake_cache.refresh(pass);
+                self.intake_cache.read(INTAKE_STATUS_TTL).0
+            } else {
+                let cache = std::sync::Arc::clone(&self.intake_cache);
+                let spawned = std::thread::Builder::new()
+                    .name("cv-intake-status".into())
+                    .spawn(move || cache.refresh(pass));
+                if let Err(e) = spawned {
+                    // No thread: log the failure and release the claim (the next call retries).
+                    self.intake_cache
+                        .refresh(|| Err(format!("spawning the refresh: {e}")));
+                }
+                cached
+            }
+        } else {
+            cached
+        };
+        let (at, notes) = cached?;
         let jobs = self.reader().ok()?.job_activity(now_ms()).ok()?;
-        let mut s = crate::intake_status::aggregate(notes, &jobs, days);
+        let mut s = crate::intake_status::aggregate(&notes, &jobs, days);
         s.age_secs = at.elapsed().as_secs();
         Some(s)
+    }
+}
+
+/// The daemon's fact handles by path, owned so a refresh can open them off the request path.
+struct FactPaths {
+    vault: std::path::PathBuf,
+    index_db: std::path::PathBuf,
+    state_db: std::path::PathBuf,
+    search_db: std::path::PathBuf,
+}
+
+impl FactPaths {
+    fn of(shared: &Shared) -> Self {
+        Self {
+            vault: shared.vault_root.clone(),
+            index_db: shared.config.index_db.clone(),
+            state_db: shared.config.state_db.clone(),
+            search_db: shared.config.search_db.clone(),
+        }
+    }
+
+    /// Opens the [`FactSource`] (the index and a read-only `state.db` must open; `search.db` is
+    /// best-effort: no hashes, no index fact) and reads `f` over it.
+    fn read<T>(
+        &self,
+        config: &cv_actions::ConfigSet,
+        f: impl FnOnce(&FactEnv<'_>, &StateReader) -> anyhow::Result<T>,
+    ) -> Result<T, RpcError> {
+        let reader = cv_index::Reader::open_current(&self.index_db).map_err(internal)?;
+        let state = StateReader::open(&self.state_db).map_err(rpc_from_state)?;
+        let indexed = cv_search::IndexedHashes::open_read_only(&self.search_db).ok();
+        let source = FactSource::new(reader, indexed);
+        f(&source.env(&self.vault, config, Some(&state)), &state).map_err(internal)
     }
 }
 
