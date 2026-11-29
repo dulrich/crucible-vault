@@ -2,7 +2,7 @@
 
 use cv_protocol::{
     BlockerMs, IntakeListResult, JobTimelineResult, JobsListResult, JobsStatsResult,
-    NoteStageStates, State,
+    NoteStageStates,
 };
 
 use super::wire::enum_str;
@@ -23,17 +23,7 @@ pub(super) fn stage_summary(s: &NoteStageStates) -> String {
     let head = format!("{settled}/{}", s.stages.len());
     match s.stages.iter().find(|n| !n.state.is_settled()) {
         None => format!("{head} done"),
-        Some(n) => format!("{head} {}={}", n.stage.as_str(), describe(&n.state)),
-    }
-}
-
-/// A state's short text (the `cv intake pending` naming).
-fn describe(s: &State) -> String {
-    match s {
-        State::Skipped { reason: r } => format!("skipped({r})"),
-        State::Failed { attempts: n } => format!("failed({n})"),
-        State::Exhausted { attempts: n } => format!("exhausted({n})"),
-        other => other.as_str().to_owned(),
+        Some(n) => format!("{head} {}={}", n.stage.as_str(), n.state),
     }
 }
 

@@ -128,7 +128,7 @@ pub fn report(src: &Sources, now_ms: i64, days: Option<u32>, verbose: bool) -> R
             let open: Vec<String> = states
                 .iter()
                 .filter(|(_, s)| !s.is_settled())
-                .map(|(stage, s)| format!("{}={}", stage.as_str(), describe(s)))
+                .map(|(stage, s)| format!("{}={}", stage.as_str(), s))
                 .collect();
             if !open.is_empty() {
                 lines.push(format!("{} {path}: {}", kind.as_str(), open.join(" ")));
@@ -140,24 +140,6 @@ pub fn report(src: &Sources, now_ms: i64, days: Option<u32>, verbose: bool) -> R
     Ok(out)
 }
 
-fn describe(s: &State) -> String {
-    match s {
-        State::Skipped { reason: r } => format!("skipped({r})"),
-        State::Failed { attempts: n } => format!("failed({n})"),
-        State::Exhausted { attempts: n } => format!("exhausted({n})"),
-        other => other.as_str().to_owned(),
-    }
-}
-
-const STATES: [&str; 7] = [
-    "done",
-    "pending",
-    "skipped",
-    "unfinished",
-    "failed",
-    "exhausted",
-    "stuck",
-];
 fn render(
     notes: usize,
     days: u32,
@@ -176,13 +158,13 @@ fn render(
     }
     out.push('\n');
     let _ = write!(out, "{:<18}", "stage");
-    for s in STATES {
+    for s in State::NAMES {
         let _ = write!(out, " {s:>10}");
     }
     out.push('\n');
     for stage in Stage::ALL {
         let _ = write!(out, "{:<18}", stage.as_str());
-        for s in STATES {
+        for s in State::NAMES {
             let n = counts.get(&(stage, s)).copied().unwrap_or(0);
             let _ = write!(out, " {n:>10}");
         }

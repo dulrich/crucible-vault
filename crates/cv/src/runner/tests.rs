@@ -987,6 +987,7 @@ fn a_checkpointed_file_as_kind_job_resumes_into_admission() {
 
 mod clips;
 mod holds;
+mod seam;
 mod sources;
 mod stages;
 mod telemetry;

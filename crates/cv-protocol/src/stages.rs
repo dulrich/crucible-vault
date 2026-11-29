@@ -240,6 +240,17 @@ pub enum State {
 }
 
 impl State {
+    /// Every state's name, in the order summaries list them.
+    pub const NAMES: [&'static str; 7] = [
+        "done",
+        "pending",
+        "skipped",
+        "unfinished",
+        "failed",
+        "exhausted",
+        "stuck",
+    ];
+
     /// The state's name (`done` | `pending` | `skipped` | `unfinished` | `failed` | `exhausted`
     /// | `stuck`).
     #[must_use]
@@ -265,6 +276,19 @@ impl State {
     #[must_use]
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Pending | Self::Unfinished | Self::Failed { .. })
+    }
+}
+
+/// The short text `cv intake pending` and `cv intake list` print: the name, with the reason or the
+/// attempt count in parentheses for `skipped`, `failed` and `exhausted`.
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Skipped { reason } => write!(f, "skipped({reason})"),
+            Self::Failed { attempts } => write!(f, "failed({attempts})"),
+            Self::Exhausted { attempts } => write!(f, "exhausted({attempts})"),
+            other => f.write_str(other.as_str()),
+        }
     }
 }
 
@@ -460,4 +484,39 @@ pub struct IntakeItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntakeListResult {
     pub items: Vec<IntakeItem>,
+}
+
+#[cfg(test)]
+mod state_text_tests {
+    use super::State;
+
+    #[test]
+    fn display_adds_the_detail_and_names_list_every_state_in_order() {
+        let all = [
+            State::Done,
+            State::Pending,
+            State::Skipped {
+                reason: "n/a".into(),
+            },
+            State::Unfinished,
+            State::Failed { attempts: 2 },
+            State::Exhausted { attempts: 3 },
+            State::Stuck,
+        ];
+        let names: Vec<&str> = all.iter().map(State::as_str).collect();
+        assert_eq!(names, State::NAMES);
+        let shown: Vec<String> = all.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "done",
+                "pending",
+                "skipped(n/a)",
+                "unfinished",
+                "failed(2)",
+                "exhausted(3)",
+                "stuck"
+            ]
+        );
+    }
 }

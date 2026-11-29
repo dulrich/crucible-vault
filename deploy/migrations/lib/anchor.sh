@@ -5,6 +5,16 @@
 #                                   it, so `id = "<id>-x"` never matches; exit 1 when absent
 #   anchor_block_end <file> <line>  print the last line of the block whose id line is <line>: the line before
 #                                   the next `[[action]]` header, or the last line of the file
+#   anchor_action_span <file> <id>  print "<header> <end>" of the action <id>: its `[[action]]` header line and its
+#                                   last non-blank, non-comment line (comments before the next `[[action]]` belong
+#                                   to that next block); exit 1 when the id is absent
+#   anchor_splice <file> <from> <to> <text>  rewrite <file> with lines <from>..<to> replaced by <text>
+#   anchor_functional               stdin -> its functional lines (indentation, trailing comments, blank and
+#                                   comment-only lines dropped)
+#   anchor_same_functional <a> <b>  exit 0 when the two texts have the same functional lines
+#   anchor_plan_apply <file> <fn> [arg...]  run `<fn> <tmp> [arg...]` on a temp copy of <file>; the plan returns
+#                                   0 = changed, 2 = nothing to do, 1 = failed. Exit 0 = <file> rewritten from the
+#                                   copy, 2 = <file> untouched (no change), 1 = failed (<file> untouched)
 #   anchor_has_key <file> <line> <key>  exit 0 when a `<key> =` line sits in that block (nested
 #                                   `[[action.steps]]` tables are part of the block)
 #   anchor_insert_after <file> <line> <text>  rewrite <file> with <text> inserted after <line>
@@ -41,6 +51,52 @@ anchor_block_end() {
   e=$(awk -v s="$2" 'NR>s && /^[[:space:]]*\[\[action\]\]/ {print NR - 1; exit}' "$1")
   [[ -n $e ]] || e=$(wc -l <"$1")
   echo "$e"
+}
+
+anchor_action_span() {
+  local f=$1 n hdr end
+  n=$(anchor_id_line "$f" "$2") || return 1
+  hdr=$(awk -v s="$n" 'NR<s && /^[[:space:]]*\[\[action\]\]/ {h=NR} END {print h+0}' "$f")
+  ((hdr > 0)) || hdr=$n
+  end=$(anchor_block_end "$f" "$n")
+  while ((end > n)) && sed -n "${end}p" "$f" | grep -Eq '^[[:space:]]*(#.*)?$'; do
+    end=$((end - 1))
+  done
+  echo "$hdr $end"
+}
+
+anchor_splice() {
+  local t
+  t=$(mktemp)
+  {
+    if (($2 > 1)); then head -n "$(($2 - 1))" -- "$1"; fi
+    printf '%s\n' "$4"
+    tail -n "+$(($3 + 1))" -- "$1"
+  } >"$t"
+  anchor_replace "$t" "$1"
+}
+
+anchor_functional() {
+  sed -E '/^[[:space:]]*#/d; s/^[[:space:]]+//; s/[[:space:]]*#[^"]*$//; s/[[:space:]]+$//' | grep -v '^$' || true
+}
+
+anchor_same_functional() {
+  [[ $(printf '%s\n' "$1" | anchor_functional) == "$(printf '%s\n' "$2" | anchor_functional)" ]]
+}
+
+anchor_plan_apply() {
+  local f=$1 fn=$2 t r=0
+  shift 2
+  t=$(mktemp)
+  cat -- "$f" >"$t"
+  "$fn" "$t" "$@" || r=$?
+  if ((r == 0)); then
+    anchor_replace "$t" "$f"
+    return 0
+  fi
+  rm -f -- "$t"
+  ((r == 2)) && return 2
+  return 1
 }
 
 anchor_has_key() {

@@ -41,7 +41,7 @@
 //!    through the stage seam ([`super::intake_admit::admit_for`]) on the note's final path: the
 //!    supersede target (`Replaced`), or the clip left in place (no kind match, `filed = "already"`,
 //!    `duplicate`). A filed clip is admitted by `file-as-kind`'s last step on the moved path; a
-//!    trashed clip never is. `clip-enrich` is no longer started here (manual backfill only).
+//!    trashed clip never is. The retired `clip-enrich` chain is no longer started here; the stage jobs replace it.
 //!
 //! The step never moves the clip itself. Outcome vars: `action` (`replaced|merged|duplicate|transcript|new|
 //! missing|skipped`), `target`, `kind`, `child_job_id`, `admitted` (stage jobs newly admitted). A clip that already sits in its kind's folder with

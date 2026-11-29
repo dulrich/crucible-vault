@@ -740,5 +740,3 @@ impl Inner {
 mod tests;
 #[cfg(test)]
 mod tests_daemon;
-#[cfg(test)]
-mod tests_stage;

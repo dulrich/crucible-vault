@@ -347,7 +347,8 @@ limit = 50
 # Clip intake as stage jobs (plan intake-stage-jobs WP-4): an event on a new clip runs
 # `intake_admit` on it (the job binds the clip's note id at enqueue), which admits its admissible
 # stages through the stage seam, starting with `stage-file`; every stage job ends in `intake_admit`
-# for the next ones. No automatic path starts `clip-enrich` (manual backfill only).
+# for the next ones. The stage jobs below replaced `clip-enrich`; no automatic path starts it, it stays
+# as a manual action.
 [[action]]
 id = "clip-images"
 label = "Clip: admit intake stages"
@@ -375,7 +376,7 @@ type = "intake_admit"
 # window_days, with an admissible stage, runs the one admit loop. Model stages (describe, refine,
 # enrich) draw on [intake_converge] model_budget per sweep, including those its started stage jobs
 # admit. Scheduled (schedules.toml) and run once at daemon start. A sweep with nothing to do writes
-# nothing. Notes outside the window stay with the manual backfill.
+# nothing. Notes outside the window are not swept (`intake-enrich-backfill` is the manual, enrich-only path).
 [[action]]
 id = "intake-converge"
 label = "Converge intake notes"
@@ -463,12 +464,12 @@ required = true
 [[action.steps]]
 type = "dupes_resolve"
 
-# Enrichment of a filed clip (plan round-16 WP-5): localize its images, then describe them, in one
-# job on the note's final path. The shared `clip::enrich` key lets at most one enrichment run at a
-# time, so the queue's other slot stays free for filing. The last two steps are `yt-metadata`'s own:
-# the daemon-written `yt-video-id` (set by `lint` while filing) never fires `yt-metadata`'s
-# external-origin starter, so enrichment links the metadata note directly (direct steps, not
-# `run_action`: the filed-clip chain is already at the depth limit). Both are no-ops on a note
+# Manual enrichment of a filed clip (plan round-16 WP-5; the stage jobs below replaced it as the
+# automatic path, and no automatic path starts it now): localize its images, then describe them, in
+# one job on the note's final path. The shared `clip::enrich` key lets at most one manual enrichment
+# run at a time, so the queue's other slot stays free. The `yt_metadata` and `yt_channel_enrich`
+# steps are `yt-metadata`'s own, run directly (not through `run_action`) because the daemon-written
+# `yt-video-id` never fires `yt-metadata`'s external-origin starter. Both are no-ops on a note
 # without a video id; the channel step is a no-op unless pipelines.toml [youtube] channel_enrich.
 [[action]]
 id = "clip-enrich"
@@ -500,7 +501,7 @@ type = "search_upsert"       # last: indexes the refined + enriched text
 # plus the `note-id::` key the admission seam adds), runs in the background lane, has no starter
 # (only the admission seam, `intake_admit`, enqueues them) and ends in `intake_admit`, which admits
 # the note's next admissible stages. No stage action holds two stages or two service keys. The body
-# steps take the params `clip-enrich` passes them.
+# steps are the ones the manual `clip-enrich` chain runs together.
 [[action]]
 id = "stage-file"
 stage = "auto_file"
@@ -524,7 +525,7 @@ starters = []
 resources = { note = true }
 [[action.steps]]
 type = "localize"
-# defer_unreachable = true   # the default under stage = "localize": a run whose every download
+# defer_unreachable = true   # the default on the localize stage action: a run whose every download
 #                            # failed to connect defers on the breaker instead of counting unfinished
 [[action.steps]]
 type = "intake_admit"
@@ -555,7 +556,7 @@ resources = { note = true }
 type = "yt_metadata"
 [[action.steps]]
 type = "yt_channel_enrich"   # same key; no-op unless pipelines.toml [youtube] channel_enrich = true
-# linked_channel = true      # the default under stage = "yt_metadata": enrich the linked channel
+# linked_channel = true      # the default on the yt_metadata stage action: enrich the linked channel
 #                            # even when this run did not create the metadata note
 [[action.steps]]
 type = "intake_admit"
@@ -627,12 +628,10 @@ type = "intake_admit"
 
 # Intake enrich (plan intake-auto-enrich WP-3, D29): one LLM pass over one note — chapter headings
 # in heading-less bodies and one folded `[!removed]-` callout holding what the cleanup marked
-# (nothing is deleted; no top block since plan abstract-removal-confidence-deletion WP-2). Filed clips get it as a step of `clip-enrich`, after
-# `transcript_refine` and before the final search refresh (the chain is already at the depth limit);
-# new tracker blog and mail notes get it as a child job enqueued by `track_blogs` / `track_mail`
-# once the note is final. Same `clip::enrich` key as `clip-enrich`, so enrich runs serialize on that
-# key and slow enrichment never occupies more than one of the 3 general slots (the 1 fast slot is
-# separate). `force` re-runs an enriched note. `transcript_refine` runs first (plan
+# (nothing is deleted; no top block since plan abstract-removal-confidence-deletion WP-2). Automatic
+# enrichment is the `stage-enrich` job (admitted through the stage seam); this action is the manual
+# path (`intake-enrich-backfill` enqueues it per note). Same `clip::enrich` key as `clip-enrich`, so manual enrich runs serialize on that key
+# and never occupy more than one of the 3 general slots (the 1 fast slot is separate). `force` re-runs an enriched note. `transcript_refine` runs first (plan
 # youtube-transcript-auto-refine, D30): a refined YouTube note is re-enriched forced, so the
 # headings and fold are built on the refined text.
 [[action]]

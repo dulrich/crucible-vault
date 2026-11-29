@@ -389,7 +389,7 @@ pub trait ChildSpawner {
     fn spawn_child(&self, action_id: &str, params: Map<String, Value>) -> Result<String, String>;
 
     /// Enqueues `action_id` with `params` on `active_path` instead of the run's own active note
-    /// (`auto_file` hands enrichment to a supersede target; plan round-16 WP-5).
+    /// (the manual enrich backfill enqueues `intake-enrich` per note this way; `auto_file` admits a supersede target's stages through the stage seam instead).
     fn spawn_child_at(
         &self,
         action_id: &str,

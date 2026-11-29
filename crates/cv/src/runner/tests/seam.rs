@@ -84,11 +84,11 @@ fn files(actions: &str, pipelines: &str) -> BTreeMap<String, Option<String>> {
         ("actions.toml".to_owned(), Some(actions.to_owned())),
         (
             "agents.toml".to_owned(),
-            Some(include_str!("../../../../config/examples/agents.toml").to_owned()),
+            Some(include_str!("../../../../../config/examples/agents.toml").to_owned()),
         ),
         (
             "providers.toml".to_owned(),
-            Some(include_str!("../../../../config/examples/providers.toml").to_owned()),
+            Some(include_str!("../../../../../config/examples/providers.toml").to_owned()),
         ),
         ("pipelines.toml".to_owned(), Some(pipelines.to_owned())),
     ])
