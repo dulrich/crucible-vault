@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use cv_state::{NOTE_ID_RETENTION_MS, StateDb, StateError};
-use cv_vault::{IdResult, NoteId, NoteIdError, NoteIdSink, NoteLocation, VaultWriter};
+use cv_vault::{IdResult, NoteId, NoteIdError, NoteIdSink, NoteLocation, Reassigned, VaultWriter};
 
 use crate::now_ms;
 use crate::sync::lock;
@@ -92,26 +92,28 @@ pub fn sink(state: &Arc<Mutex<StateDb>>) -> Box<dyn NoteIdSink> {
 /// Startup pass on the opened (reconciled) writer, before its thread starts: one retention pass,
 /// then the repair (plan tn-review-2026-11-10-remediation Decision 3).
 pub fn install(writer: &VaultWriter, state: &Arc<Mutex<StateDb>>) {
-    let now = now_ms();
-    let mut db = lock(state);
-    prune(&mut db, now);
-    repair(&mut db, writer, now);
-}
-
-/// Moves or retires each live id row at a declined (alias) path (see the loop), then retires each
-/// live id row whose file is absent, exactly as a delete seen while running
-/// (`note_id_retire`; the tombstone then ages out under the normal retention). The index's file
-/// set is only a fast positive check — it omits `.gitignore`d files that exist and can be bound
-/// (audit F1) — so every other row is confirmed `NotFound` on the filesystem first; an inspection
-/// error is not absence and keeps the row.
-fn repair(db: &mut StateDb, writer: &VaultWriter, now: i64) {
-    let live = match db.note_id_live_paths() {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "note id repair: listing live rows failed; skipped");
-            return;
+    let live = {
+        let mut db = lock(state);
+        prune(&mut db, now_ms());
+        match db.note_id_live_paths() {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "note id repair: listing live rows failed; skipped");
+                return;
+            }
         }
     };
+    repair(live, writer, &mut StateNoteIds::new(Arc::clone(state)));
+}
+
+/// Moves or retires each live id row at a declined (alias) path (the sink's
+/// [`NoteIdSink::reassign_declined`], the rule the watcher applies while running), then retires
+/// each live id row whose file is absent, exactly as a delete seen while running (the tombstone
+/// then ages out under the normal retention). The index's file set is only a fast positive
+/// check — it omits `.gitignore`d files that exist and can be bound (audit F1) — so every other
+/// row is confirmed `NotFound` on the filesystem first; an inspection error is not absence and
+/// keeps the row.
+fn repair(live: Vec<String>, writer: &VaultWriter, ids: &mut dyn NoteIdSink) {
     let indexed: std::collections::HashSet<String> = match writer.index().query().file_paths() {
         Ok(v) => v.into_iter().map(|(_, p)| p).collect(),
         Err(e) => {
@@ -122,31 +124,15 @@ fn repair(db: &mut StateDb, writer: &VaultWriter, now: i64) {
     let root = writer.fs().root();
     let mut retired = 0usize;
     let (mut moved, mut alias_retired) = (0usize, 0usize);
-    let mut live_set: std::collections::HashSet<String> = live.iter().cloned().collect();
     for path in live {
         // Decision 5 (plan folder-links-follow): an id at a path the ownership map declines (a
         // losing alias, loop or dangling link) moves to the owning path when that has no live
         // id, else retires — an alias never keeps an id.
         if writer.index().admit(&path).is_err() {
-            let winner = writer
-                .index()
-                .ownership()
-                .winner_of(&path)
-                .filter(|w| !live_set.contains(w));
-            let res = match &winner {
-                Some(w) => db.note_id_move(&path, w, now).map(|_| true),
-                None => db.note_id_retire(&path, None, now).map(|_| false),
-            };
-            match res {
-                Ok(true) => {
-                    moved += 1;
-                    live_set.remove(&path);
-                    live_set.extend(winner);
-                }
-                Ok(false) => {
-                    alias_retired += 1;
-                    live_set.remove(&path);
-                }
+            let winner = writer.index().ownership().winner_of(&path);
+            match ids.reassign_declined(&path, winner.as_deref()) {
+                Ok(Reassigned::Moved(_)) => moved += 1,
+                Ok(Reassigned::Retired(_)) => alias_retired += 1,
                 Err(e) => tracing::warn!(error = %e, "note id repair: alias row not repaired"),
             }
             continue;
@@ -156,12 +142,10 @@ fn repair(db: &mut StateDb, writer: &VaultWriter, now: i64) {
         }
         match std::fs::symlink_metadata(root.join(&path)) {
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match db.note_id_retire(&path, None, now) {
-                    Ok(_) => retired += 1,
-                    Err(e) => tracing::warn!(error = %e, "note id repair: retire failed"),
-                }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match ids.retired(&path, None) {
+                Ok(_) => retired += 1,
+                Err(e) => tracing::warn!(error = %e, "note id repair: retire failed"),
+            },
             Err(e) => tracing::warn!(error = %e, "note id repair: cannot inspect a file; row kept"),
         }
     }

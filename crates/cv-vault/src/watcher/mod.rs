@@ -28,6 +28,7 @@ use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 
 use crate::fs::listed_under;
 use crate::hash::ContentHash;
+use crate::note_id::Reassigned;
 use crate::path::is_ignored;
 use crate::writer::VaultWriter;
 use cv_index::{DiscoveredFile, Discovery, Ownership, discover_listing, file_times, rel_path};
@@ -108,7 +109,7 @@ impl WatchState {
                 return Vec::new();
             };
             let files = std::mem::take(&mut disc.files);
-            w.index.refresh_discovery(&root, disc);
+            w.index.set_discovery(disc);
             files
         });
         Self::seed_from(&root, debounce, &files, w.index.ownership())
@@ -217,7 +218,7 @@ impl WatchState {
                         tracing::error!(error = %e, "index rebuild after .gitignore change failed");
                     }
                 } else {
-                    w.index.refresh_discovery(&self.root, disc);
+                    w.index.set_discovery(disc);
                 }
                 files
             }
@@ -435,7 +436,8 @@ impl WatchState {
             return false;
         }
         self.seen.remove(from);
-        let mut st = Stat::of(&md, std::fs::canonicalize(&to_full).ok());
+        let canonical = std::fs::canonicalize(&to_full).ok();
+        let mut st = Stat::of(&md, canonical.clone());
         st.hash = Some(h.clone());
         self.seen.insert(to.to_string(), st);
         let echo = w.echoes.take_match(to, Some(&h));
@@ -448,9 +450,10 @@ impl WatchState {
         }
         let (m, c) = file_times(&md);
         let res = match w.index.rename_file(from, to) {
-            Ok(_) | Err(cv_index::Error::NotFound(_)) => {
-                w.index.upsert_file(to, &bytes, m, c).map(|_| ())
-            }
+            Ok(_) | Err(cv_index::Error::NotFound(_)) => w
+                .index
+                .upsert_file(to, &bytes, m, c, &canonical.unwrap_or_default())
+                .map(|_| ()),
             Err(e) => Err(e),
         };
         if let Err(e) = res {
@@ -560,7 +563,8 @@ impl WatchState {
             }
         };
         let h = ContentHash::of(&bytes);
-        let mut stat = Stat::of(&md, std::fs::canonicalize(&full).ok());
+        let canonical = std::fs::canonicalize(&full).ok();
+        let mut stat = Stat::of(&md, canonical.clone());
         stat.hash = Some(h.clone());
         self.seen.insert(path.to_string(), stat);
         if !forced && prev.as_ref().and_then(|p| p.hash.as_ref()) == Some(&h) {
@@ -569,14 +573,17 @@ impl WatchState {
         let echo = w.echoes.take_match(path, Some(&h));
         if echo != Some(Echo::Indexed) {
             let (m, c) = file_times(&md);
-            if let Err(e) = w.index.upsert_file(path, &bytes, m, c) {
+            if let Err(e) = w
+                .index
+                .upsert_file(path, &bytes, m, c, &canonical.unwrap_or_default())
+            {
                 tracing::warn!(path, error = %e, "index update for external change failed");
             }
         }
         if echo.is_some() {
             return; // the writer's own mutation: already reported by the writer
         }
-        let id = external_id(w.bind_external(path));
+        let id = external_id(w.bind_note(path));
         out.push(VaultEvent {
             path: path.to_string(),
             kind: if prev.is_none() {
@@ -601,21 +608,25 @@ impl WatchState {
             tracing::warn!(path, error = %e, "index update for a declined path failed");
         }
         let winner = w.index.ownership().winner_of(path);
-        let id = external_id(w.note_ids_mut().retired(path, None));
-        if let (Some(win), Some(id)) = (&winner, id)
-            && w.note_ids_mut().revive(id, win).unwrap_or(false)
-        {
-            out.push(VaultEvent {
-                path: win.clone(),
-                kind: EventKind::Renamed {
-                    from: path.to_string(),
-                },
-                origin: Origin::External,
-                id: Some(id),
-                hash: None,
-            });
-            return;
-        }
+        let id = match w.note_ids_mut().reassign_declined(path, winner.as_deref()) {
+            Ok(Reassigned::Moved(id)) => {
+                out.push(VaultEvent {
+                    path: winner.unwrap_or_default(),
+                    kind: EventKind::Renamed {
+                        from: path.to_string(),
+                    },
+                    origin: Origin::External,
+                    id: Some(id),
+                    hash: None,
+                });
+                return;
+            }
+            Ok(Reassigned::Retired(id)) => Some(id),
+            Err(e) => {
+                tracing::warn!(error = %e, "note id: external transition not recorded");
+                None
+            }
+        };
         out.push(VaultEvent {
             path: path.to_string(),
             kind: EventKind::Deleted { replaced_by: None },

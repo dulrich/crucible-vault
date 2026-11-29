@@ -9,8 +9,6 @@
 //! re-include a file whose parent directory is excluded). Only `.gitignore` files inside the
 //! vault tree count — no `.git/info/exclude`, no global excludes, nothing above the vault root.
 
-use std::path::Path;
-
 /// The file name whose patterns exclude paths from the index.
 pub const GITIGNORE: &str = ".gitignore";
 
@@ -179,20 +177,6 @@ impl IgnoreRules {
                 d.split('/').count()
             }
         });
-    }
-
-    /// Loads every `.gitignore` in the vault tree under `root`, never descending into excluded
-    /// directories and following folder links like the index walk ([`crate::discover`], Decision
-    /// 5 of plan folder-links-follow). Unreadable files are skipped with a warning; a failed walk
-    /// yields no rules (logged).
-    pub fn load(root: &Path) -> Self {
-        match crate::discovery::discover(root) {
-            Ok(d) => d.rules,
-            Err(e) => {
-                tracing::warn!(error = %e, "loading the vault .gitignore rules failed");
-                Self::default()
-            }
-        }
     }
 
     /// Whether vault path `path` (a directory when `is_dir`) is excluded from the index: a

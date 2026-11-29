@@ -132,7 +132,11 @@ fn loops_aliases_and_dangling_links_are_skipped_and_counted() {
     // The index agrees and refuses the alias through its own upsert path.
     let mut idx = Index::create(&t.vault(), &t.db()).unwrap();
     assert_eq!(idx.query().file_count().unwrap(), 3);
-    assert_eq!(idx.upsert_file("b-shared/s.md", b"s", 1, 1).unwrap(), None);
+    assert_eq!(
+        idx.upsert_file("b-shared/s.md", b"s", 1, 1, Path::new(""))
+            .unwrap(),
+        None
+    );
     assert!(idx.query().file("b-shared/s.md").unwrap().is_none());
 }
 

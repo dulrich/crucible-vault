@@ -114,6 +114,31 @@ fn automation_skips_removals_and_moves_outside_the_vault_whatever_the_roots() {
     assert!(!fl.repo.path().join("n.md").exists());
 }
 
+/// The automation skip is for removals and moves only (D38 Decision 3): inside an automation
+/// scope a write or touch through a folder link under a write root is still allowed (Decision 2),
+/// and nothing is recorded as skipped; with no write root it is still refused.
+#[test]
+fn automation_scope_writes_and_touches_through_a_link_under_a_write_root() {
+    let fl = Fl::new();
+    let mut w = fl.allowed();
+    let (r, skipped) = w.automation(|w| {
+        w.write("ext/auto.md", b"auto", None)?;
+        w.write("ext/n.md", b"N2", Some(h("N")))?;
+        w.touch("ext/n.md")
+    });
+    r.unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(
+        std::fs::read(fl.repo.path().join("auto.md")).unwrap(),
+        b"auto"
+    );
+    assert_eq!(std::fs::read(fl.repo.path().join("n.md")).unwrap(), b"N2");
+    let mut w = fl.writer(Vec::new());
+    let (r, skipped) = w.automation(|w| w.write("ext/other.md", b"x", None));
+    Fl::refused(r);
+    assert!(skipped.is_empty(), "{skipped:?}");
+}
+
 #[test]
 fn rename_folder_never_moves_a_file_through_a_link() {
     let fl = Fl::new();

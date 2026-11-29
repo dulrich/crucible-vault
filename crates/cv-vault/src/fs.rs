@@ -164,13 +164,17 @@ impl VaultFs {
         Ok(target)
     }
 
-    /// The canonical location of `path`'s parent folder (Decision 2: every link component of
-    /// the parent chain resolved): the nearest existing ancestor, canonicalized, plus the
+    /// The canonical location of folder `dir` (`""` is the root; Decision 2: every link component
+    /// of the chain resolved): the nearest existing ancestor, canonicalized, plus the
     /// not-yet-existing tail a write would create as real folders. `Err(reason)` when an
-    /// existing component is a dangling link or cannot be resolved.
-    fn canonical_parent(&self, path: &str) -> std::result::Result<PathBuf, &'static str> {
-        let full = self.root.join(path);
-        let mut existing = full.parent().unwrap_or(&self.root).to_path_buf();
+    /// existing component is a dangling link or cannot be resolved. The entry forms
+    /// ([`Self::canonical_parent`]) build on it.
+    fn canonical_dir(&self, dir: &str) -> std::result::Result<PathBuf, &'static str> {
+        let mut existing = if dir.is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(dir)
+        };
         let mut tail = Vec::new();
         while existing != self.root {
             match existing.symlink_metadata() {
@@ -193,6 +197,12 @@ impl VaultFs {
             canon.push(name);
         }
         Ok(canon)
+    }
+
+    /// The canonical location of the parent folder of the entry `path`
+    /// ([`Self::canonical_dir`] of its folder part).
+    fn canonical_parent(&self, path: &str) -> std::result::Result<PathBuf, &'static str> {
+        self.canonical_dir(path.rsplit_once('/').map_or("", |(dir, _)| dir))
     }
 
     /// Whether canonical `p` lies under the vault root or a link-write root.
@@ -219,7 +229,7 @@ impl VaultFs {
     /// Decision 4: whether folder `dir` is reached through a link (any component of its own
     /// chain, itself included, is a symlink or cannot be resolved).
     pub(crate) fn dir_through_link(&self, dir: &str) -> bool {
-        self.canonical_parent(&format!("{dir}/x"))
+        self.canonical_dir(dir)
             .map_or(true, |c| c != self.root.join(dir))
     }
 

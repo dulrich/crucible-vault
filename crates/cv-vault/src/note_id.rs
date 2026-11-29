@@ -11,6 +11,14 @@ pub use cv_protocol::{NoteId, NoteLocation};
 #[error("note id store: {0}")]
 pub struct NoteIdError(pub String);
 
+/// Decision 5's admission refusal as the id store's: an id operation on a declined path fails
+/// like a store failure (no id is minted or kept for an alias).
+impl From<cv_index::Declined> for NoteIdError {
+    fn from(d: cv_index::Declined) -> Self {
+        Self(d.to_string())
+    }
+}
+
 /// `Result` with [`NoteIdError`].
 pub type IdResult<T> = std::result::Result<T, NoteIdError>;
 
@@ -30,4 +38,29 @@ pub trait NoteIdSink: Send {
     fn revive(&mut self, id: NoteId, path: &str) -> IdResult<bool>;
     /// Where `id` is now (`Unknown` is a value, not an error).
     fn locate(&mut self, id: NoteId) -> IdResult<NoteLocation>;
+
+    /// Decision 5's rule for the live id at a declined (alias) `path`: it moves to `winner`, the
+    /// owning path, when that holds no live id, else it retires — an alias never keeps an id. The
+    /// one rule the watcher (an alias seen while running) and the start-up repair share; an
+    /// error is the retirement's only (a failed revive leaves the id retired, logged).
+    fn reassign_declined(&mut self, path: &str, winner: Option<&str>) -> IdResult<Reassigned> {
+        let id = self.retired(path, None)?;
+        if let Some(w) = winner {
+            match self.revive(id, w) {
+                Ok(true) => return Ok(Reassigned::Moved(id)),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "declined path: id left retired"),
+            }
+        }
+        Ok(Reassigned::Retired(id))
+    }
+}
+
+/// What [`NoteIdSink::reassign_declined`] did with the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reassigned {
+    /// The id now lives at the winning path.
+    Moved(NoteId),
+    /// The id is a tombstone (no winner, or the winner already holds a live id).
+    Retired(NoteId),
 }

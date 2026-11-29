@@ -18,6 +18,16 @@ use crate::trash::{TrashReason, TrashRecord};
 use crate::watcher::{Echo, Echoes, EventKind, Origin, Resync, VaultEvent};
 use cv_index::{DiscoveredFile, Discovery, file_times};
 
+/// One mutation, as [`VaultWriter::guard`] sees it.
+#[derive(Debug, Clone, Copy)]
+enum Op<'a> {
+    Write(&'a str),
+    Touch(&'a str),
+    Remove(&'a str),
+    Move(&'a str, &'a str),
+    FolderRename(&'a str, &'a str),
+}
+
 /// What a rename did to inbound links.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenameOutcome {
@@ -119,7 +129,7 @@ impl VaultWriter {
                 // Reconcile loads the `.gitignore` rules and folder-link ownership itself.
                 // Catch up with changes made while the daemon was stopped (I4: no events).
                 let started = std::time::Instant::now();
-                match i.reconcile_with(&root, &files, disc) {
+                match i.reconcile_with(&files, disc) {
                     Ok(c) => {
                         tracing::info!(
                             added = c.added,
@@ -143,7 +153,7 @@ impl VaultWriter {
                 cv_index::Error::NoIndex(_)
                 | cv_index::Error::SchemaMismatch { .. }
                 | cv_index::Error::GenerationMismatch { .. },
-            ) => Index::create_with(&root, index_base, &files, disc)?,
+            ) => Index::create_with(index_base, &files, disc)?,
             Err(e) => return Err(e.into()),
         };
         let mut w = Self::new(fs, index, ids);
@@ -188,8 +198,7 @@ impl VaultWriter {
         files: &[DiscoveredFile],
         disc: Discovery,
     ) -> Result<u64> {
-        let root = self.fs.root().to_path_buf();
-        let r = self.index.rebuild_with(&root, files, disc);
+        let r = self.index.rebuild_with(files, disc);
         let g = self.rebuilt_or_reopened(r)?;
         self.ignore_generation = Some(g);
         Ok(g)
@@ -209,7 +218,7 @@ impl VaultWriter {
         let root = self.fs.root().to_path_buf();
         let mut disc = cv_index::discover_listing(&root, &is_ignored)?;
         let files = std::mem::take(&mut disc.files);
-        let r = self.index.rebuild_with(&root, &files, disc);
+        let r = self.index.rebuild_with(&files, disc);
         let g = self.rebuilt_or_reopened(r)?;
         if self.events.is_some() {
             self.walked = Some(files);
@@ -228,7 +237,13 @@ impl VaultWriter {
                 let base = self.index.base_path().to_path_buf();
                 match Index::open(&base) {
                     Ok(mut i) => {
-                        i.load_ignore(&root);
+                        // A reopened generation has no rules or ownership yet.
+                        match cv_index::discover(&root) {
+                            Ok(d) => i.set_discovery(d),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "vault discovery failed; rules kept");
+                            }
+                        }
                         self.index = i;
                     }
                     Err(e2) => tracing::warn!(error = %e2, "reopening index after failed rebuild"),
@@ -251,7 +266,8 @@ impl VaultWriter {
             .map_err(|e| crate::error::io(full, e))
             .and_then(|md| {
                 let (m, c) = file_times(&md);
-                Ok(self.index.upsert_file(path, bytes, m, c)?)
+                let canonical = self.canonical(path);
+                Ok(self.index.upsert_file(path, bytes, m, c, &canonical)?)
             });
         match res {
             Ok(_) => self
@@ -265,31 +281,26 @@ impl VaultWriter {
         }
     }
 
+    /// `path`'s canonical location as the index records it (empty when it cannot be resolved).
+    fn canonical(&self, path: &str) -> PathBuf {
+        std::fs::canonicalize(self.fs.root().join(path)).unwrap_or_default()
+    }
+
     /// Hands the writer its event sender (the watcher thread's channel).
     pub(crate) fn set_event_sender(&mut self, tx: Sender<VaultEvent>) {
         self.events = Some(tx);
     }
 
     /// The note-id sink (the watcher retires External transitions through it; binds and moves
-    /// go through the admission-gated [`Self::bind_external`] / [`Self::moved_external`]).
+    /// go through the admission-gated [`Self::bind_note`] / [`Self::moved_external`]).
     pub(crate) fn note_ids_mut(&mut self) -> &mut dyn NoteIdSink {
         self.ids.as_mut()
     }
 
-    /// The watcher's bind of an External transition, gated by Decision 5's admission rule (plan
+    /// The watcher's External move, gated like [`Self::bind_note`] on the destination (plan
     /// folder-links-follow WP-2b): a declined path never gets an id.
-    pub(crate) fn bind_external(&mut self, path: &str) -> IdResult<NoteId> {
-        self.index
-            .admit(path)
-            .map_err(|d| crate::note_id::NoteIdError(d.to_string()))?;
-        self.ids.bind(path)
-    }
-
-    /// The watcher's External move, gated like [`Self::bind_external`] on the destination.
     pub(crate) fn moved_external(&mut self, from: &str, to: &str) -> IdResult<NoteId> {
-        self.index
-            .admit(to)
-            .map_err(|d| crate::note_id::NoteIdError(d.to_string()))?;
+        self.index.admit(to)?;
         self.ids.moved(from, to)
     }
 
@@ -318,15 +329,13 @@ impl VaultWriter {
     /// A path the ownership map declines (a losing alias, loop or dangling link, Decision 5) is
     /// never bound.
     pub fn bind_note(&mut self, path: &str) -> IdResult<NoteId> {
-        self.index
-            .admit(path)
-            .map_err(|d| crate::note_id::NoteIdError(d.to_string()))?;
+        self.index.admit(path)?;
         self.ids.bind(path)
     }
 
     /// Decision 5's admission rule over `paths`: [`VaultError::Declined`] for the first path
-    /// reached through a losing alias, loop or dangling link. Checked before every mutation, so
-    /// an alias never gets a file write, an index row or a note id.
+    /// reached through a losing alias, loop or dangling link. [`Self::guard`] runs it before every
+    /// mutation, so an alias never gets a file write, an index row or a note id.
     pub fn admit(&self, paths: &[&str]) -> Result<()> {
         for p in paths {
             self.index.admit(p)?;
@@ -360,8 +369,57 @@ impl VaultWriter {
         (out, skipped)
     }
 
-    /// Decision 3's guard: inside an automation scope, skips (and records) an operation on
-    /// `paths` when any of them lies outside the vault root.
+    /// The one guard every mutator starts with, and the authoritative admission layer: the
+    /// index's own re-check in `upsert_file` / `rename_file` is only its backstop. It validates
+    /// the paths and admits them (Decision 5) for every operation, then applies what the
+    /// operation owes:
+    /// - write and touch stay confined by Decision 2's entry-versus-referent rule in
+    ///   [`VaultFs`] and are **never** skipped by the automation scope (an automation write
+    ///   through a link under a write root is allowed);
+    /// - remove, trash and move apply Decision 3's automation skip ([`Self::automation_guard`]);
+    /// - a folder rename refuses unconditionally (Decision 4) a folder reached through a link —
+    ///   at the source, the destination or anywhere under the source — whatever the scope.
+    fn guard(&mut self, op: Op<'_>) -> Result<()> {
+        let (first, second) = match op {
+            Op::Write(p) | Op::Touch(p) | Op::Remove(p) => (p, None),
+            Op::Move(from, to) | Op::FolderRename(from, to) => (from, Some(to)),
+        };
+        let paths: Vec<&str> = std::iter::once(first).chain(second).collect();
+        for p in &paths {
+            validate_rel_path(p)?;
+        }
+        self.admit(&paths)?;
+        match op {
+            Op::Write(_) | Op::Touch(_) => Ok(()),
+            Op::Remove(_) | Op::Move(..) => self.automation_guard(&paths),
+            Op::FolderRename(from, to) => self.refuse_folder_links(from, to),
+        }
+    }
+
+    /// Decision 4: a folder rename never moves a file through a link, at the source (the folder
+    /// itself, or a folder link anywhere under it) or the destination.
+    fn refuse_folder_links(&self, from: &str, to: &str) -> Result<()> {
+        let refuse = |path: &str, reason: &str| VaultError::LinkWriteRefused {
+            path: path.to_string(),
+            reason: reason.to_string(),
+        };
+        if self.fs.dir_through_link(from) {
+            return Err(refuse(from, "the folder is reached through a folder link"));
+        }
+        if self.fs.dir_through_link(to) {
+            return Err(refuse(to, "the destination runs through a folder link"));
+        }
+        if let Some(link) = self.fs.folder_link_under(from) {
+            return Err(refuse(
+                &link,
+                "a folder link inside the folder would be renamed through",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Decision 3's skip, for removals and moves only: inside an automation scope, skips (and
+    /// records) an operation on `paths` when any of them lies outside the vault root.
     fn automation_guard(&mut self, paths: &[&str]) -> Result<()> {
         if self.automation.is_none() || !paths.iter().any(|p| self.fs.outside_root(p)) {
             return Ok(());
@@ -376,7 +434,7 @@ impl VaultWriter {
 
     /// Bumps `path`'s mtime to now, confined like a write (the attachment-reuse touch).
     pub fn touch(&mut self, path: &str) -> Result<()> {
-        self.admit(&[path])?;
+        self.guard(Op::Touch(path))?;
         self.fs.touch(path)
     }
 
@@ -410,7 +468,7 @@ impl VaultWriter {
         } else {
             EventKind::Modified
         };
-        self.admit(&[path])?;
+        self.guard(Op::Write(path))?;
         let (h, full) = self.fs.put(path, bytes, expected.as_ref())?;
         self.index_written(path, bytes, &full, &h);
         // Decision 4: a binding failure is reported after the event (the file is written and
@@ -423,7 +481,6 @@ impl VaultWriter {
 
     /// Creates `path`; [`VaultError::Exists`] if it exists.
     pub fn create(&mut self, path: &str, bytes: &[u8]) -> Result<ContentHash> {
-        validate_rel_path(path)?;
         if self.fs.read(path)?.is_some() {
             return Err(VaultError::Exists(path.to_string()));
         }
@@ -487,9 +544,7 @@ impl VaultWriter {
         reason: TrashReason,
         replaced_by: Option<&str>,
     ) -> Result<()> {
-        validate_rel_path(path)?;
-        self.admit(&[path])?;
-        self.automation_guard(&[path])?;
+        self.guard(Op::Remove(path))?;
         if let Some(moved) = self.fs.remove_with(path, &expected, permanent)? {
             let trashed_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -595,13 +650,10 @@ impl VaultWriter {
     /// `alwaysUpdateLinks: true`): see [`crate::rewrite`]'s rules. Source notes that changed
     /// since the index saw them are skipped and reported, never clobbered.
     pub fn rename(&mut self, from: &str, to: &str, expected: ContentHash) -> Result<RenameOutcome> {
-        validate_rel_path(from)?;
-        validate_rel_path(to)?;
+        self.guard(Op::Move(from, to))?;
         if self.fs.read(to)?.is_some() {
             return Err(VaultError::Exists(to.to_string()));
         }
-        self.admit(&[from, to])?;
-        self.automation_guard(&[from, to])?;
         let mut groups = self.backlink_groups(from)?;
         // The moved note's own folder-relative outgoing links (to other files) are rebased onto
         // its new folder in the same CAS write as its self-link rewrites.
@@ -640,7 +692,8 @@ impl VaultWriter {
             }
             let md = std::fs::metadata(&full).map_err(|e| crate::error::io(&full, e))?;
             let (m, c) = file_times(&md);
-            self.index.upsert_file(to, &bytes, m, c)?;
+            self.index
+                .upsert_file(to, &bytes, m, c, &self.canonical(to))?;
             Ok(())
         })();
         let echo = match res {
@@ -737,27 +790,7 @@ impl VaultWriter {
     /// [`RenameOutcome::failed`] and the rest still move, so the merged outcome always covers the
     /// files already moved. Empty live source folders are removed best-effort.
     pub fn rename_folder(&mut self, from: &str, to: &str) -> Result<RenameOutcome> {
-        validate_rel_path(from)?;
-        validate_rel_path(to)?;
-        self.admit(&[from, to])?;
-        // Decision 4: a folder rename never moves a file through a link, at the source (the
-        // folder itself, or a folder link anywhere under it) or the destination.
-        let refuse = |path: &str, reason: &str| VaultError::LinkWriteRefused {
-            path: path.to_string(),
-            reason: reason.to_string(),
-        };
-        if self.fs.dir_through_link(from) {
-            return Err(refuse(from, "the folder is reached through a folder link"));
-        }
-        if self.fs.dir_through_link(to) {
-            return Err(refuse(to, "the destination runs through a folder link"));
-        }
-        if let Some(link) = self.fs.folder_link_under(from) {
-            return Err(refuse(
-                &link,
-                "a folder link inside the folder would be renamed through",
-            ));
-        }
+        self.guard(Op::FolderRename(from, to))?;
         let mut outcome = RenameOutcome::default();
         let mut plan = Vec::new();
         for f in self.fs.list_files(from)? {

@@ -44,13 +44,11 @@ pub struct Index {
     generation: u64,
     resolver: Resolver,
     /// The vault's `.gitignore` rules (WP-1, plan editor-ui-round-3); loaded on create/rebuild
-    /// and by [`Index::load_ignore`] after [`Index::open`].
+    /// and by [`Index::set_discovery`] after [`Index::open`].
     ignore: IgnoreRules,
     /// The folder-link ownership map of the last discovery (plan folder-links-follow Decision 5);
     /// a path it declines never gets a row.
     ownership: Ownership,
-    /// The vault root of the last discovery (`None` straight after [`Index::open`]).
-    root: Option<PathBuf>,
 }
 
 /// (folder, name, ext) of a vault path; `ext` lowercased, `name` without the extension.
@@ -405,11 +403,7 @@ impl Index {
         Self::open_generation(base, generation, None)
     }
 
-    fn open_generation(
-        base: &Path,
-        generation: u64,
-        disc: Option<(&Path, Discovery)>,
-    ) -> Result<Self> {
+    fn open_generation(base: &Path, generation: u64, disc: Option<Discovery>) -> Result<Self> {
         let conn = open_writer(base, generation)?;
         let resolver = load_resolver(&conn)?;
         let mut index = Self {
@@ -419,18 +413,20 @@ impl Index {
             resolver,
             ignore: IgnoreRules::default(),
             ownership: Ownership::default(),
-            root: None,
         };
-        if let Some((root, d)) = disc {
-            index.set_discovery(root, d);
+        if let Some(d) = disc {
+            index.set_discovery(d);
         }
         Ok(index)
     }
 
-    fn set_discovery(&mut self, root: &Path, d: Discovery) {
+    /// Replaces the `.gitignore` rules and folder-link ownership with those of a fresh
+    /// discovery — the one seam for it: create, rebuild and reconcile load their own, a reopened
+    /// generation ([`Index::open`] has no vault root) and the watcher's resync (plan
+    /// folder-links-follow WP-2b) hand it theirs.
+    pub fn set_discovery(&mut self, d: Discovery) {
         self.ignore = d.rules;
         self.ownership = d.ownership;
-        self.root = Some(root.to_path_buf());
     }
 
     /// Builds the next generation of `vault_root` beside `base` and opens it. The previous valid
@@ -438,22 +434,17 @@ impl Index {
     pub fn create(vault_root: &Path, base: &Path) -> Result<Self> {
         let mut disc = discover(vault_root)?;
         let files = std::mem::take(&mut disc.files);
-        Self::create_with(vault_root, base, &files, disc)
+        Self::create_with(base, &files, disc)
     }
 
     /// [`Index::create`] over an already-walked discovery: `files` (excluded ones skipped) and
     /// the rules and ownership of `disc` (whose own `files` are ignored).
-    pub fn create_with(
-        vault_root: &Path,
-        base: &Path,
-        files: &[DiscoveredFile],
-        disc: Discovery,
-    ) -> Result<Self> {
+    pub fn create_with(base: &Path, files: &[DiscoveredFile], disc: Discovery) -> Result<Self> {
         let entries = gen_files::scan(base)?;
         let prev = gen_files::current_in(base, &entries);
         gen_files::sweep(base, &prev.into_iter().collect::<Vec<_>>())?;
         let generation = build_generation(base, files)?;
-        let index = Self::open_generation(base, generation, Some((vault_root, disc)))?;
+        let index = Self::open_generation(base, generation, Some(disc))?;
         let keep: Vec<u64> = std::iter::once(generation).chain(prev).collect();
         gen_files::sweep(base, &keep)?;
         Ok(index)
@@ -466,18 +457,13 @@ impl Index {
     pub fn rebuild(&mut self, vault_root: &Path) -> Result<u64> {
         let mut disc = discover(vault_root)?;
         let files = std::mem::take(&mut disc.files);
-        self.rebuild_with(vault_root, &files, disc)
+        self.rebuild_with(&files, disc)
     }
 
     /// [`Index::rebuild`] over an already-walked discovery (see [`Index::create_with`]).
-    pub fn rebuild_with(
-        &mut self,
-        vault_root: &Path,
-        files: &[DiscoveredFile],
-        disc: Discovery,
-    ) -> Result<u64> {
+    pub fn rebuild_with(&mut self, files: &[DiscoveredFile], disc: Discovery) -> Result<u64> {
         let generation = build_generation(&self.base, files)?;
-        let fresh = Self::open_generation(&self.base, generation, Some((vault_root, disc)))?;
+        let fresh = Self::open_generation(&self.base, generation, Some(disc))?;
         let old = std::mem::replace(self, fresh);
         let outgoing = old.generation;
         // PASSIVE, never TRUNCATE/RESTART: those invoke the busy handler and would let a reader
@@ -498,25 +484,9 @@ impl Index {
         Ok(generation)
     }
 
-    /// (Re)loads the vault's `.gitignore` rules and folder-link ownership for incremental updates
-    /// (call after [`Index::open`], which has no vault root; create/rebuild/reconcile load them
-    /// themselves). A failed walk keeps the previous rules and ownership (logged).
-    pub fn load_ignore(&mut self, vault_root: &Path) {
-        match discover(vault_root) {
-            Ok(d) => self.set_discovery(vault_root, d),
-            Err(e) => tracing::warn!(error = %e, "vault discovery failed; rules kept"),
-        }
-    }
-
     /// The folder-link ownership map of the last discovery (Decision 5).
     pub fn ownership(&self) -> &Ownership {
         &self.ownership
-    }
-
-    /// Replaces the rules and ownership with a fresh discovery of `vault_root` (the WP-2b
-    /// recompute seam).
-    pub fn refresh_discovery(&mut self, vault_root: &Path, d: Discovery) {
-        self.set_discovery(vault_root, d);
     }
 
     /// The writer's admission rule ([`Ownership::admit`]): `Err` for a path reached through a
@@ -529,11 +499,11 @@ impl Index {
     /// number is unchanged): walks the vault with the same exclusions as a build, upserts files
     /// that are new or whose `(size, mtime)` differs from their row, and removes rows whose path
     /// is no longer an indexable file. Unchanged files are only stat'ed, never read. Uses the
-    /// rules from [`Index::load_ignore`]; call it after that. Emits nothing — callers decide.
+    /// rules and ownership it discovers. Emits nothing — callers decide.
     pub fn reconcile(&mut self, vault_root: &Path) -> Result<ReconcileCounts> {
         let mut disc = discover(vault_root)?;
         let files = std::mem::take(&mut disc.files);
-        self.reconcile_with(vault_root, &files, disc)
+        self.reconcile_with(&files, disc)
     }
 
     /// [`Index::reconcile`] over an already-walked discovery (see [`Index::create_with`]). A row
@@ -542,12 +512,11 @@ impl Index {
     /// as gone (E2).
     pub fn reconcile_with(
         &mut self,
-        vault_root: &Path,
         files: &[DiscoveredFile],
         disc: Discovery,
     ) -> Result<ReconcileCounts> {
         let entries: Vec<&DiscoveredFile> = files.iter().filter(|f| !f.excluded).collect();
-        self.set_discovery(vault_root, disc);
+        self.set_discovery(disc);
         let mut rows: std::collections::HashMap<String, (i64, i64, String)> =
             Query::new(&self.conn)
                 .file_stats()?
@@ -603,15 +572,6 @@ impl Index {
         is_skipped_path(path) || self.ignore.is_excluded(path, false)
     }
 
-    /// The canonical location of `path` under the last discovery's root (`""` when unknown).
-    fn location(&self, path: &str) -> String {
-        self.root
-            .as_ref()
-            .and_then(|r| std::fs::canonicalize(r.join(path)).ok())
-            .map(|c| loc_of(&c))
-            .unwrap_or_default()
-    }
-
     /// The current generation's file.
     pub fn db_path(&self) -> PathBuf {
         generation_path(&self.base, self.generation)
@@ -639,18 +599,19 @@ impl Index {
 
     /// Indexes `path` with content `bytes` (one transaction). A new file re-resolves every link
     /// whose basename could now land on it; a modified file keeps its id and rewrites its rows.
-    /// Returns the file id, or `None` for an excluded path ([`Index::is_excluded`]) or one the
-    /// ownership map declines ([`Index::admit`]); a stale row for it is dropped.
+    /// `canonical` is the file's canonical location, which the caller has already resolved (the
+    /// empty path when it could not be). Returns the file id, or `None` for an excluded path
+    /// ([`Index::is_excluded`]) or one the ownership map declines ([`Index::admit`]); a stale row
+    /// for it is dropped.
     pub fn upsert_file(
         &mut self,
         path: &str,
         bytes: &[u8],
         mtime: i64,
         ctime: i64,
+        canonical: &Path,
     ) -> Result<Option<i64>> {
-        check_path(path)?;
-        let loc = self.location(path);
-        self.upsert_at(path, bytes, mtime, ctime, &loc)
+        self.upsert_at(path, bytes, mtime, ctime, &loc_of(canonical))
     }
 
     fn upsert_at(
@@ -735,7 +696,8 @@ impl Index {
     /// changes whether the file is a parsed note, its content rows are dropped and the caller
     /// re-indexes it with [`Index::upsert_file`]. A move to an excluded (ignored) path drops
     /// `from` and returns [`Error::NotFound`], so callers' "not indexed → upsert" path runs and
-    /// the upsert is dropped too.
+    /// the upsert is dropped too. The row's canonical location is left as it was: the caller's
+    /// `upsert_file` refreshes it.
     pub fn rename_file(&mut self, from: &str, to: &str) -> Result<i64> {
         check_path(from)?;
         check_path(to)?;
@@ -746,7 +708,6 @@ impl Index {
             self.remove_file(from)?;
             return Err(Error::NotFound(from.to_string()));
         }
-        let loc = self.location(to);
         let tx = self.conn.transaction()?;
         let id = file_id(&tx, from)?.ok_or_else(|| Error::NotFound(from.to_string()))?;
         if file_id(&tx, to)?.is_some() {
@@ -754,8 +715,8 @@ impl Index {
         }
         let (folder, name, ext) = split_path(to);
         tx.execute(
-            "UPDATE files SET path = ?2, folder = ?3, name = ?4, ext = ?5, is_md = ?6, loc = ?7 WHERE id = ?1",
-            params![id, to, folder, name, ext, is_parsed_path(to), loc],
+            "UPDATE files SET path = ?2, folder = ?3, name = ?4, ext = ?5, is_md = ?6 WHERE id = ?1",
+            params![id, to, folder, name, ext, is_parsed_path(to)],
         )?;
         if is_parsed_path(from) != is_parsed_path(to) {
             delete_children(&tx, id)?;
@@ -805,7 +766,7 @@ mod tests {
         assert!(disc.files.iter().any(|f| f.path == "l/gone.md"));
         std::fs::remove_file(d.path().join("ext/gone.md")).unwrap();
         let g = build_generation(&base, &disc.files).unwrap();
-        let mut idx = Index::open_generation(&base, g, Some((&vault, disc))).unwrap();
+        let mut idx = Index::open_generation(&base, g, Some(disc)).unwrap();
         assert!(idx.query().file("l/gone.md").unwrap().is_none());
         assert_eq!(idx.resolver().resolve("a.md", 0, "gone"), None);
         let a = idx.query().outgoing("a.md").unwrap();
@@ -818,7 +779,7 @@ mod tests {
         let mut disc = discover(&vault).unwrap();
         let files = std::mem::take(&mut disc.files);
         std::fs::remove_file(d.path().join("ext/gone.md")).unwrap();
-        let c = idx.reconcile_with(&vault, &files, disc).unwrap();
+        let c = idx.reconcile_with(&files, disc).unwrap();
         assert_eq!(c.removed, 1);
         assert!(idx.query().file("l/gone.md").unwrap().is_none());
         assert_eq!(idx.resolver().resolve("a.md", 0, "gone"), None);

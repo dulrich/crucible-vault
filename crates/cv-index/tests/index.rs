@@ -254,7 +254,10 @@ fn writer_never_waits_on_a_reader() {
             let start = std::time::Instant::now();
             for i in 0..20 {
                 let p = format!("w/N{i}.md");
-                assert!(idx.upsert_file(&p, b"x [[Alpha]]\n", 1, 1)?.is_some());
+                assert!(
+                    idx.upsert_file(&p, b"x [[Alpha]]\n", 1, 1, Path::new(""))?
+                        .is_some()
+                );
             }
             for i in 0..10 {
                 assert!(idx.remove_file(&format!("w/N{i}.md"))?);
@@ -347,7 +350,8 @@ fn failed_build_keeps_current_generation_live() {
     assert!(matches!(idx.rebuild(&missing), Err(Error::Io { .. })));
     assert_eq!(idx.generation().unwrap(), 1);
     assert_eq!(idx.query().file_count().unwrap(), 6);
-    idx.upsert_file("After.md", b"ok\n", 1, 1).unwrap();
+    idx.upsert_file("After.md", b"ok\n", 1, 1, Path::new(""))
+        .unwrap();
     let r = Reader::open_current(&t.db()).unwrap();
     assert_eq!(r.generation(), 1);
     assert_eq!(r.query().file_count().unwrap(), 7);
@@ -447,7 +451,13 @@ fn incremental_create_modify_delete_rename() {
 
     // Create: a NULL link re-resolves.
     let id = idx
-        .upsert_file("deep/Missing.md", b"# M\nnow here #fresh\n", 10, 5)
+        .upsert_file(
+            "deep/Missing.md",
+            b"# M\nnow here #fresh\n",
+            10,
+            5,
+            Path::new(""),
+        )
         .unwrap()
         .unwrap();
     sync_check(&idx);
@@ -460,7 +470,8 @@ fn incremental_create_modify_delete_rename() {
     assert_eq!((f.mtime, f.ctime, f.size), (10, 5, 20));
 
     // A shorter-path namesake created later takes over (S2 shortest-path rule).
-    idx.upsert_file("Missing.md", b"root\n", 1, 1).unwrap();
+    idx.upsert_file("Missing.md", b"root\n", 1, 1, Path::new(""))
+        .unwrap();
     assert_eq!(
         resolved(&idx, "Hub.md", "Missing").as_deref(),
         Some("Missing.md")
@@ -468,7 +479,13 @@ fn incremental_create_modify_delete_rename() {
 
     // Modify: same id, rows replaced.
     let id2 = idx
-        .upsert_file("deep/Missing.md", b"changed [[Alpha]] #other\n", 20, 5)
+        .upsert_file(
+            "deep/Missing.md",
+            b"changed [[Alpha]] #other\n",
+            20,
+            5,
+            Path::new(""),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(id, id2);
@@ -521,14 +538,16 @@ fn incremental_create_modify_delete_rename() {
         Some("archive/Missing.md")
     );
     // The moved note's relative links re-resolve from its new folder.
-    idx.upsert_file("a/Rel.md", b"r\n", 1, 1).unwrap();
-    idx.upsert_file("a/Src.md", b"[r](./Rel.md)\n", 1, 1)
+    idx.upsert_file("a/Rel.md", b"r\n", 1, 1, Path::new(""))
+        .unwrap();
+    idx.upsert_file("a/Src.md", b"[r](./Rel.md)\n", 1, 1, Path::new(""))
         .unwrap();
     assert_eq!(
         resolved(&idx, "a/Src.md", "./Rel.md").as_deref(),
         Some("a/Rel.md")
     );
-    idx.upsert_file("b/Rel.md", b"r\n", 1, 1).unwrap();
+    idx.upsert_file("b/Rel.md", b"r\n", 1, 1, Path::new(""))
+        .unwrap();
     assert_eq!(
         resolved(&idx, "a/Src.md", "./Rel.md").as_deref(),
         Some("a/Rel.md")
@@ -556,27 +575,37 @@ fn upsert_edge_cases() {
     let mut idx = Index::create(&t.vault(), &t.db()).unwrap();
     assert_eq!(idx.query().file_count().unwrap(), 0);
     assert_eq!(
-        idx.upsert_file(".obsidian/x.md", b"[[a]]", 0, 0).unwrap(),
+        idx.upsert_file(".obsidian/x.md", b"[[a]]", 0, 0, Path::new(""))
+            .unwrap(),
         None
     );
     for bad in ["", "/abs.md", "a/../b.md", "a//b.md", "a\\b.md"] {
         assert!(
-            matches!(idx.upsert_file(bad, b"", 0, 0), Err(Error::InvalidPath(_))),
+            matches!(
+                idx.upsert_file(bad, b"", 0, 0, Path::new("")),
+                Err(Error::InvalidPath(_))
+            ),
             "{bad}"
         );
     }
     // Attachments and _resources notes are targets only.
-    idx.upsert_file("_resources/n.md", b"[[ghost]] #t", 0, 0)
+    idx.upsert_file("_resources/n.md", b"[[ghost]] #t", 0, 0, Path::new(""))
         .unwrap();
     assert!(idx.query().outgoing("_resources/n.md").unwrap().is_empty());
     assert!(!idx.query().file("_resources/n.md").unwrap().unwrap().is_md);
     // Invalid UTF-8 is recorded without content.
-    idx.upsert_file("bad.md", &[0xff, 0xfe, b'#'], 0, 0)
+    idx.upsert_file("bad.md", &[0xff, 0xfe, b'#'], 0, 0, Path::new(""))
         .unwrap();
     assert!(idx.query().file("bad.md").unwrap().is_some());
     // Fragment-only links are self links even through incremental upserts.
-    idx.upsert_file("Self.md", b"# H\nsee [[#H]] and [[#^b]]\n", 0, 0)
-        .unwrap();
+    idx.upsert_file(
+        "Self.md",
+        b"# H\nsee [[#H]] and [[#^b]]\n",
+        0,
+        0,
+        Path::new(""),
+    )
+    .unwrap();
     let out = idx.query().outgoing("Self.md").unwrap();
     assert_eq!(out.len(), 2);
     assert!(
@@ -668,7 +697,11 @@ fn gitignore_excludes_and_rebuild_restores() {
         assert!(!has(&idx, p), "{p}");
     }
     // Incremental updates for ignored paths are dropped; a rename into one drops the row.
-    assert_eq!(idx.upsert_file("drop/y.md", b"# y", 0, 0).unwrap(), None);
+    assert_eq!(
+        idx.upsert_file("drop/y.md", b"# y", 0, 0, Path::new(""))
+            .unwrap(),
+        None
+    );
     assert!(idx.is_excluded("drop/y.md") && !idx.is_excluded("keep.md"));
     assert!(matches!(
         idx.rename_file("keep.md", "drop/keep.md"),
@@ -680,19 +713,27 @@ fn gitignore_excludes_and_rebuild_restores() {
     t.write(".gitignore", "keep.md\n");
     idx.rebuild(&t.vault()).unwrap();
     assert!(has(&idx, "drop/x.md") && !has(&idx, "keep.md"));
-    assert_eq!(idx.upsert_file("keep.md", b"# k", 0, 0).unwrap(), None);
+    assert_eq!(
+        idx.upsert_file("keep.md", b"# k", 0, 0, Path::new(""))
+            .unwrap(),
+        None
+    );
     std::fs::remove_file(t.vault().join(".gitignore")).unwrap();
     idx.rebuild(&t.vault()).unwrap();
     assert!(has(&idx, "drop/x.md") && has(&idx, "keep.md"));
     assert!(!has(&idx, "sub/a.log"));
 
-    // A reopened index loads the rules via `load_ignore`.
+    // A reopened index loads the rules via `set_discovery`.
     t.write(".gitignore", "drop/\n");
     idx.rebuild(&t.vault()).unwrap();
     drop(idx);
     let mut idx = Index::open(&t.db()).unwrap();
-    idx.load_ignore(&t.vault());
-    assert_eq!(idx.upsert_file("drop/z.md", b"# z", 0, 0).unwrap(), None);
+    idx.set_discovery(cv_index::discover(&t.vault()).unwrap());
+    assert_eq!(
+        idx.upsert_file("drop/z.md", b"# z", 0, 0, Path::new(""))
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -712,7 +753,7 @@ fn reconcile_catches_up_with_changes_made_while_closed() {
     t.write("private/Skip.md", "x");
 
     let mut idx = Index::open(&t.db()).unwrap();
-    idx.load_ignore(&t.vault());
+    idx.set_discovery(cv_index::discover(&t.vault()).unwrap());
     let c = idx.reconcile(&t.vault()).unwrap();
     assert_eq!(
         c,

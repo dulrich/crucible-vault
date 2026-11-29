@@ -212,7 +212,7 @@ fn seed(
 ) -> Result<(), StepError> {
     let mut files = Vec::new();
     // Trash storage guard (plan folder-links-follow WP-1): a linked `.trash` is never walked.
-    match cv_vault::trash::storage_path(ctx.vault_root, ".trash/x") {
+    match cv_vault::trash::storage_dir(ctx.vault_root, ".trash") {
         Ok(_) => walk_files(&ctx.vault_root.join(".trash"), ".trash", &mut files),
         Err(e) => tracing::warn!(error = %e, "not seeding the vault trash"),
     }
@@ -389,7 +389,7 @@ fn remove_system(root: &Path, e: &NewTrashEntry) -> Removal {
         return Removal::Gone;
     }
     let file = match cv_vault::trash::storage_path(root, &format!("files/{}", e.trash_path))
-        .and_then(|f| cv_vault::trash::storage_path(root, "info/x").map(|_| f))
+        .and_then(|f| cv_vault::trash::storage_dir(root, "info").map(|_| f))
     {
         Ok(f) => f,
         Err(err) => {
