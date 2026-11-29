@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use cv_actions::vault::{MediaMode, VaultConfig};
 use cv_search::prepare::localized_image_md5;
-use cv_state::StateReader;
+use cv_state::{IntakeRead, StateReader};
 use cv_text::attachments::{parse_attachment_refs, unmanaged_local_image_refs};
 use cv_text::remote_media::{EffectiveKind, RemoteKind, effective_kind, scan_html_media};
 use cv_text::vpath::basename;

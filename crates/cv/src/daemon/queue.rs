@@ -1,6 +1,7 @@
 //! Job, queue, intake, tracker and status RPC handlers.
 
 use super::*;
+use cv_state::IntakeRead;
 
 pub(super) fn map_job(j: &cv_state::Job) -> JobStatus {
     JobStatus {

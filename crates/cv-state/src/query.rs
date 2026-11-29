@@ -144,6 +144,17 @@ pub(crate) fn list(conn: &Connection, q: &ListQuery) -> Result<Vec<Job>> {
     raws.into_iter().map(raw_to_job).collect()
 }
 
+/// Every queued job, oldest (smallest id) first, in one statement.
+pub(crate) fn queued(conn: &Connection) -> Result<Vec<Job>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {JOB_COLS} FROM jobs WHERE status = 'queued' ORDER BY id"
+    ))?;
+    let raws = stmt
+        .query_map([], raw_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    raws.into_iter().map(raw_to_job).collect()
+}
+
 /// Per-(type, status) row count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusCount {

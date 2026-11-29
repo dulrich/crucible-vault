@@ -13,6 +13,7 @@ use cv_protocol::{
     Topic, UriParams, UriResult, ViewRunParams, WriteAttachmentParams, WriteNoteParams,
     WriteNoteResult, error_codes,
 };
+use cv_state::IntakeRead;
 use cv_vault::{ContentHash, WatchConfig};
 use serde_json::{Value, json};
 
@@ -1380,7 +1381,7 @@ async fn cli_intake_retry_binds_an_unbound_note_then_admits() {
     let state = PathBuf::from(&env.vars["CV_STATE_DB"]);
     let unbound = cv_state::StateReader::open(&state)
         .unwrap()
-        .note_id_at("Blog/p.md")
+        .live_note_id("Blog/p.md")
         .unwrap();
     assert_eq!(unbound, None, "the note has no id before the retry");
     let config = env.config();
@@ -1399,7 +1400,7 @@ async fn cli_intake_retry_binds_an_unbound_note_then_admits() {
     assert!(lines[1].starts_with("job "), "{out}");
     let bound = cv_state::StateReader::open(&state)
         .unwrap()
-        .note_id_at("Blog/p.md")
+        .live_note_id("Blog/p.md")
         .unwrap();
     assert!(bound.is_some(), "the retry bound the note");
     let err = tokio::task::spawn_blocking(move || run("Blog/missing.md"))

@@ -11,6 +11,7 @@ mod id;
 mod image_descriptions;
 mod intake_read;
 mod job;
+mod learned_hosts;
 pub mod link_records;
 mod mail_boilerplate;
 pub mod migrate;
@@ -26,6 +27,8 @@ mod trash;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_store;
 
 pub use claim::{Activity, JobActivity};
 pub use dup_labels::DupLabel;
@@ -35,12 +38,13 @@ pub use id::new_job_id;
 pub use image_descriptions::ImageDescription;
 pub use intake_read::IntakeRead;
 pub use job::{EnqueueOutcome, FailureReason, Job, JobResult, JobStatus, NewJob, namespaced_key};
+pub use learned_hosts::LearnedHost;
 pub use link_records::{LinkRecord, LinkRecordInput, MergeFlags, UpsertOutcome};
 pub use note_ids::NOTE_ID_RETENTION_MS;
 pub use query::{ListQuery, StatusCount};
 pub use removal_labels::{PublicationLabels, RemovalLabel};
 pub use runner_state::StepCheckpoint;
-pub use stage_outcomes::{LearnedHost, StageOutcomeRow};
+pub use stage_outcomes::StageOutcomeRow;
 pub use store::{
     BreakerFailure, ChangeHook, DEFAULT_RETENTION_MS, DEFAULT_STALE_LEASE_MS, QueueConfig,
     RequeueBreakdown, RetryOutcome, StateDb, StateReader,

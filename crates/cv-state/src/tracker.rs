@@ -5,7 +5,7 @@
 use crate::error::Result;
 use crate::store::StateDb;
 use cv_protocol::TrackerOutcome;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// The access/completeness evidence [`StateDb::finalize_tracker_item`] writes (each value as the
 /// caller computed it; `None` clears the column).
@@ -114,7 +114,7 @@ pub struct IntakeQuery {
 }
 
 /// Lists rows matching `q`, ordered `first_seen_ms DESC, item_id`.
-pub(crate) fn list(conn: &rusqlite::Connection, q: &IntakeQuery) -> Result<Vec<TrackerItem>> {
+pub(crate) fn list(conn: &Connection, q: &IntakeQuery) -> Result<Vec<TrackerItem>> {
     let limit: i64 = if q.limit == 0 { -1 } else { i64::from(q.limit) };
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM tracker_items
@@ -138,7 +138,7 @@ pub(crate) fn list(conn: &rusqlite::Connection, q: &IntakeQuery) -> Result<Vec<T
 
 /// Rows matching `cond` (bound to `p`), oldest first.
 pub(crate) fn rows_where(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     cond: &str,
     p: impl rusqlite::Params,
 ) -> Result<Vec<TrackerItem>> {
@@ -150,8 +150,39 @@ pub(crate) fn rows_where(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Rows whose `note_path` is `path`, oldest first.
+pub(crate) fn items_for_note(conn: &Connection, path: &str) -> Result<Vec<TrackerItem>> {
+    rows_where(conn, "note_path = ?1", params![path])
+}
+
+/// Rows whose `url` is exactly `url`, oldest first.
+pub(crate) fn items_for_url(conn: &Connection, url: &str) -> Result<Vec<TrackerItem>> {
+    rows_where(conn, "url = ?1", params![url])
+}
+
+/// Rows whose `url` contains `needle` (empty needle: none), oldest first.
+pub(crate) fn items_url_containing(conn: &Connection, needle: &str) -> Result<Vec<TrackerItem>> {
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    rows_where(conn, "instr(url, ?1) > 0", params![needle])
+}
+
+/// Rows of `source_kind` whose `item_id` is `item_id`, any source key, oldest first.
+pub(crate) fn items_for_item(
+    conn: &Connection,
+    source_kind: &str,
+    item_id: &str,
+) -> Result<Vec<TrackerItem>> {
+    rows_where(
+        conn,
+        "source_kind = ?1 AND item_id = ?2",
+        params![source_kind, item_id],
+    )
+}
+
 pub(crate) fn status_of(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     source_kind: &str,
     source_key: &str,
     item_id: &str,
@@ -570,7 +601,7 @@ impl StateDb {
 
     /// Rows whose `note_path` is `path` (plan auto-intake-sprint WP-3), oldest first.
     pub fn tracker_items_for_note(&self, path: &str) -> Result<Vec<TrackerItem>> {
-        rows_where(self.conn(), "note_path = ?1", params![path])
+        items_for_note(self.conn(), path)
     }
 
     /// Every row that has a `note_path`, oldest first (plan intake-round-2-clean-dedupe-reading
@@ -756,16 +787,13 @@ impl StateDb {
 
     /// Rows whose `url` is exactly `url` (plan auto-intake-sprint WP-3), oldest first.
     pub fn tracker_items_for_url(&self, url: &str) -> Result<Vec<TrackerItem>> {
-        rows_where(self.conn(), "url = ?1", params![url])
+        items_for_url(self.conn(), url)
     }
 
     /// Rows whose `url` contains `needle` (a match-key probe, plan intake-foundations WP-2:
     /// callers then compare match keys), oldest first. An empty needle returns nothing.
     pub fn tracker_items_url_containing(&self, needle: &str) -> Result<Vec<TrackerItem>> {
-        if needle.is_empty() {
-            return Ok(Vec::new());
-        }
-        rows_where(self.conn(), "instr(url, ?1) > 0", params![needle])
+        items_url_containing(self.conn(), needle)
     }
 
     /// Rows of `source_kind` whose `item_id` is `item_id`, any source key (plan
@@ -776,11 +804,18 @@ impl StateDb {
         source_kind: &str,
         item_id: &str,
     ) -> Result<Vec<TrackerItem>> {
-        rows_where(
-            self.conn(),
-            "source_kind = ?1 AND item_id = ?2",
-            params![source_kind, item_id],
-        )
+        items_for_item(self.conn(), source_kind, item_id)
+    }
+
+    /// Every `(source_key, item_id, url)` of `source_kind`'s tracker rows, ordered by source key
+    /// and item id (plan `intake-foundations` WP-3: the learned-host seed reads them).
+    pub fn tracker_url_rows(&self, source_kind: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT source_key, item_id, url FROM tracker_items WHERE source_kind = ?1
+             ORDER BY source_key, item_id",
+        )?;
+        let rows = stmt.query_map([source_kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// One source's rows, newest first, at most `limit`.

@@ -1,4 +1,4 @@
-//! Stage outcomes and learned publication hosts (plan `intake-foundations` WP-1, schema v22).
+//! Stage outcomes (plan `intake-foundations` WP-1, schema v22).
 //!
 //! `stage_outcomes`: one row per (note id, stage) for what the note itself does not show — a
 //! skip (with the fingerprint of the facts it was judged on), a failure (with its attempt count),
@@ -10,18 +10,15 @@
 //! `outcome` column is text, so `unfinished` needed no schema change. The stage steps write them
 //! (the `cv` binary's `steps::stage_record`, plan `intake-stage-jobs` WP-3).
 //!
-//! `learned_hosts`: a publication host proved by a tracker observation, owned by the first
-//! publication that proved it (the host is the key). Minimal accessors; plan `intake-foundations`
-//! WP-3 extends them.
-//!
-//! The read-only [`StateReader`] accessors treat a database without these tables (one not yet
-//! migrated to v22) as holding no rows.
+//! The read-only [`crate::StateReader`] treats a database without this table (one not yet
+//! migrated to v22) as holding no rows. Learned hosts live in `learned_hosts.rs`.
 
 use crate::error::Result;
+use crate::migrate::has_table;
 use crate::note_ids::{to_i64, to_id};
-use crate::store::{StateDb, StateReader};
+use crate::store::StateDb;
 use cv_protocol::{NoteId, OutcomeKind, Stage};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
 /// One `stage_outcomes` row. Field names match the columns.
@@ -43,19 +40,6 @@ pub struct StageOutcomeRow {
     pub first_ms: i64,
     /// When it was last written.
     pub updated_ms: i64,
-}
-
-/// One `learned_hosts` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LearnedHost {
-    /// The host, in canonical form (the caller canonicalizes).
-    pub host: String,
-    /// The publication that first proved it.
-    pub publication: String,
-    /// When it was first proved.
-    pub first_ms: i64,
-    /// The kind of evidence (e.g. `rss-link`, `mail-url`).
-    pub evidence: String,
 }
 
 const COLS: &str = "note_id, stage, outcome, reason, attempts, fingerprint, first_ms, updated_ms";
@@ -80,18 +64,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StageOutcomeRow>> {
     }))
 }
 
-pub(crate) fn has_table(conn: &Connection, name: &str) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [name],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
-fn outcomes_for(conn: &Connection, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
+/// The outcome rows of every id in `ids`; none when the database predates v22 (the shared lookup
+/// of [`StateDb::stage_outcomes_for`] and [`crate::IntakeRead::stage_outcomes_for`]).
+pub(crate) fn outcomes_for(conn: &Connection, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
+    if !has_table(conn, "stage_outcomes")? {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLS} FROM stage_outcomes WHERE note_id = ?1 ORDER BY stage"
     ))?;
@@ -102,20 +80,6 @@ fn outcomes_for(conn: &Connection, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow
         }
     }
     Ok(out)
-}
-
-fn learned(conn: &Connection) -> Result<Vec<LearnedHost>> {
-    let mut stmt = conn
-        .prepare("SELECT host, publication, first_ms, evidence FROM learned_hosts ORDER BY host")?;
-    let rows = stmt.query_map([], |r| {
-        Ok(LearnedHost {
-            host: r.get(0)?,
-            publication: r.get(1)?,
-            first_ms: r.get(2)?,
-            evidence: r.get(3)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 impl StateDb {
@@ -161,64 +125,12 @@ impl StateDb {
             params![to_i64(note_id), stage.map(Stage::as_str)],
         )?)
     }
-
-    /// Every learned host, by host.
-    pub fn learned_hosts(&self) -> Result<Vec<LearnedHost>> {
-        learned(self.conn())
-    }
-
-    /// Records `h` unless its host is already learned (first proof wins); returns whether it was
-    /// inserted.
-    pub fn insert_learned_host(&mut self, h: &LearnedHost) -> Result<bool> {
-        Ok(self.conn().execute(
-            "INSERT INTO learned_hosts (host, publication, first_ms, evidence)
-             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (host) DO NOTHING",
-            params![h.host, h.publication, h.first_ms, h.evidence],
-        )? == 1)
-    }
-
-    /// Deletes the learned `host`; returns whether it existed.
-    pub fn delete_learned_host(&mut self, host: &str) -> Result<bool> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM learned_hosts WHERE host = ?1", [host])?
-            == 1)
-    }
-
-    /// Every `(source_key, item_id, url)` of `source_kind`'s tracker rows, ordered by source key
-    /// and item id (plan `intake-foundations` WP-3: the learned-host seed reads them).
-    pub fn tracker_url_rows(&self, source_kind: &str) -> Result<Vec<(String, String, String)>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT source_key, item_id, url FROM tracker_items WHERE source_kind = ?1
-             ORDER BY source_key, item_id",
-        )?;
-        let rows = stmt.query_map([source_kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-}
-
-impl StateReader {
-    /// The outcome rows of every id in `ids`; none when the database predates v22.
-    pub fn stage_outcomes_for(&self, ids: &[NoteId]) -> Result<Vec<StageOutcomeRow>> {
-        if !has_table(&self.conn, "stage_outcomes")? {
-            return Ok(Vec::new());
-        }
-        outcomes_for(&self.conn, ids)
-    }
-
-    /// Every learned host; none when the database predates v22.
-    pub fn learned_hosts(&self) -> Result<Vec<LearnedHost>> {
-        if !has_table(&self.conn, "learned_hosts")? {
-            return Ok(Vec::new());
-        }
-        learned(&self.conn)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::QueueConfig;
+    use crate::{IntakeRead, QueueConfig, StateReader};
 
     fn row(note_id: NoteId, stage: &str, outcome: &str, at: i64) -> StageOutcomeRow {
         StageOutcomeRow {
@@ -301,23 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn learned_hosts_first_proof_wins() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
-        let h = |p: &str| LearnedHost {
-            host: "example.org".into(),
-            publication: p.into(),
-            first_ms: 1,
-            evidence: "rss-link".into(),
-        };
-        assert!(s.insert_learned_host(&h("A")).unwrap());
-        assert!(!s.insert_learned_host(&h("B")).unwrap());
-        assert_eq!(s.learned_hosts().unwrap(), vec![h("A")]);
-        assert!(s.delete_learned_host("example.org").unwrap());
-        assert!(!s.delete_learned_host("example.org").unwrap());
-    }
-
-    #[test]
     fn reader_on_a_v21_database_sees_no_rows() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("state.db");
@@ -332,5 +227,6 @@ mod tests {
         let r = StateReader::open(&p).unwrap();
         assert!(r.stage_outcomes_for(&[NoteId(1)]).unwrap().is_empty());
         assert!(r.learned_hosts().unwrap().is_empty());
+        assert!(r.live_note_id("a.md").unwrap().is_none());
     }
 }

@@ -19,7 +19,7 @@
 //! `user_version` instead, which needs no table. Nothing Obsidian-induced is involved.
 
 use crate::error::{Result, StateError};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// `user_version` of the 1.0.0 baseline schema.
 pub const BASELINE_VERSION: i64 = 17;
@@ -289,6 +289,19 @@ CREATE TABLE learned_hosts (
 #[must_use]
 pub fn latest_version() -> i64 {
     BASELINE_VERSION + i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX - BASELINE_VERSION)
+}
+
+/// Whether `conn`'s database has the table `name` (a read-only handle on a pre-upgrade
+/// `state.db` may lack the newer ones, which then read as empty).
+pub(crate) fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 /// Current `user_version` of `conn`.

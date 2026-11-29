@@ -10,8 +10,8 @@
 //! a pruned id answers [`NoteLocation::Unknown`].
 
 use crate::error::Result;
-use crate::stage_outcomes::has_table;
-use crate::store::{StateDb, StateReader};
+use crate::migrate::has_table;
+use crate::store::StateDb;
 use cv_protocol::{NoteId, NoteLocation};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -26,21 +26,24 @@ pub(crate) fn to_i64(v: NoteId) -> i64 {
     i64::try_from(v.0).unwrap_or(i64::MAX)
 }
 
-/// The live id at `path` over either handle's connection (no mint): the one lookup
-/// [`StateDb::note_id_at`] and [`StateReader::note_id_at`] share.
+/// The live id at `path` over either handle's connection (no mint); `None` when the database has
+/// no `note_ids` table (a pre-upgrade file read through [`crate::IntakeRead::live_note_id`]).
 pub(crate) fn note_id_at(conn: &Connection, path: &str) -> Result<Option<NoteId>> {
-    let v: Option<i64> = conn
+    if !has_table(conn, "note_ids")? {
+        return Ok(None);
+    }
+    Ok(live_at(conn, path)?.map(to_id))
+}
+
+/// The raw live row id at `path` (the writer's own transactions, where the table exists).
+fn live_at(conn: &Connection, path: &str) -> Result<Option<i64>> {
+    Ok(conn
         .query_row(
             "SELECT id FROM note_ids WHERE path = ?1 AND retired_ms IS NULL",
             params![path],
             |r| r.get(0),
         )
-        .optional()?;
-    Ok(v.map(to_id))
-}
-
-fn live_at(tx: &Transaction<'_>, path: &str) -> Result<Option<i64>> {
-    Ok(note_id_at(tx, path)?.map(to_i64))
+        .optional()?)
 }
 
 fn mint(tx: &Transaction<'_>, path: &str) -> Result<i64> {
@@ -56,16 +59,6 @@ fn retire_row(tx: &Transaction<'_>, id: i64, by: Option<i64>, now: i64) -> Resul
     // A retired id has no stages left to record (plan intake-foundations WP-1).
     tx.execute("DELETE FROM stage_outcomes WHERE note_id = ?1", params![id])?;
     Ok(())
-}
-
-impl StateReader {
-    /// The live note id at `path`, if any; `None` when the database has no `note_ids` table.
-    pub fn note_id_at(&self, path: &str) -> Result<Option<NoteId>> {
-        if !has_table(&self.conn, "note_ids")? {
-            return Ok(None);
-        }
-        note_id_at(&self.conn, path)
-    }
 }
 
 impl StateDb {
