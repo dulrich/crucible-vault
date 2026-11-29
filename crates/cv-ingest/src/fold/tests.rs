@@ -2,9 +2,9 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use super::*;
-use crate::enrich::test_support::opts;
+use crate::enrich::test_support::{enrich, opts};
 use crate::enrich::{
-    EnrichOpts, EnrichOutput, MARK_CLOSE, MARK_OPEN, Span, SpanKind, enrich, strip_structure,
+    EnrichOpts, EnrichOutput, MARK_CLOSE, MARK_OPEN, Span, SpanKind, strip_structure,
 };
 use layout::{FOLD_HEADER, parse_folds};
 
@@ -416,4 +416,18 @@ fn fold_ranges_keeps_adjacent_ranges_apart() {
             .text,
         body
     );
+}
+
+/// Group ids are persisted in the fold metadata: pinned over ASCII and non-ASCII lines.
+#[test]
+fn group_ids_are_pinned() {
+    use layout::{PGroup, group_ids};
+    let g = |raw: &[&str]| PGroup {
+        meta: None,
+        raw: raw.iter().map(|l| (*l).to_owned()).collect(),
+        kind: None,
+        anchor: None,
+    };
+    let groups = [g(&["> hello world"]), g(&["> café ✓", "> naïve"])];
+    assert_eq!(group_ids(groups.iter()), ["75a6b700", "a1e76838"]);
 }

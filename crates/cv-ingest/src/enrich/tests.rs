@@ -1,7 +1,7 @@
 //! Synthetic newsletter/blog/transcript fixtures (invented text only).
 #![allow(clippy::field_reassign_with_default)]
 
-use super::test_support::opts;
+use super::test_support::{enrich, opts};
 use super::*;
 
 const BODY: &str = "Welcome to this week's letter about widgets.

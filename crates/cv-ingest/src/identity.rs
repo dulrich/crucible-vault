@@ -41,42 +41,13 @@ fn open_substack(canonical: &str) -> Option<String> {
     ))
 }
 
-/// The identity keys of `url`: its canonical form (tracking params stripped, host lowercased,
-/// trailing slash trimmed), the `open.substack.com` mapping, and the blog post-id of each.
-/// A non-http(s) input yields its trimmed self (a stored `post-id` value). Sorted, deduped.
-#[must_use]
-pub fn identity_keys(url: &str) -> Vec<String> {
-    let raw = url.trim();
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let Some(c) = canonicalize_url(raw) else {
-        out.push(raw.to_owned());
-        return out;
-    };
-    let mut forms = vec![c.canonical.clone()];
-    if let Some(m) = open_substack(&c.canonical) {
-        forms.push(m);
-    }
-    let opts = PostIdOptions::default();
-    for f in forms {
-        out.push(post_id_from_url(&f, &opts));
-        out.push(f);
-    }
-    out.push(post_id_from_url(raw, &opts));
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// The prefix of a publication-scoped identity key. It holds no `://`, so the key can never
 /// equal a URL, and no stored `post-id` carries it.
 pub const PUBLICATION_KEY_PREFIX: &str = "cv-publication:";
 
 /// Host → publication record `name` (hosts in comparison form, `www.` ignored), built by the
 /// caller from its sources config (plan sources-publication-model WP-3). Empty = no
-/// publication-scoped keys, exactly the plain [`identity_keys`].
+/// publication-scoped keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicationHosts {
     by_host: HashMap<String, String>,
@@ -118,34 +89,6 @@ fn canonical_path(canonical: &str) -> Option<&str> {
     (!path.is_empty()).then_some(path)
 }
 
-/// [`identity_keys`] plus, when the URL's host belongs to a publication in `pubs`, one key
-/// `cv-publication:<name>:<path>` shared by every host copy of one post of that publication.
-/// The key is derived at match time and never stored.
-#[must_use]
-pub fn identity_keys_in(url: &str, pubs: &PublicationHosts) -> Vec<String> {
-    let mut out = identity_keys(url);
-    if pubs.is_empty() {
-        return out;
-    }
-    let Some(c) = canonicalize_url(url.trim()) else {
-        return out;
-    };
-    let mut forms = vec![c.canonical.clone()];
-    if let Some(m) = open_substack(&c.canonical) {
-        forms.push(m);
-    }
-    for f in forms {
-        if let (Some(h), Some(p)) = (http_host(&f), canonical_path(&f))
-            && let Some(name) = pubs.publication_of(&h)
-        {
-            out.push(format!("{PUBLICATION_KEY_PREFIX}{name}:{p}"));
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// A set of match keys. Two items match when their sets intersect ([`intersects`]).
 pub type MatchKeys = BTreeSet<String>;
 
@@ -158,15 +101,38 @@ pub fn video_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={}", id.trim())
 }
 
-/// The keys of one value (a URL or a stored id): [`identity_keys_in`], plus the post-id under
-/// `opts` (the caller's configured blog `canon` rules) when given.
+/// The keys of one value (a URL or a stored id) — the one public entry for raw URL forms: its
+/// canonical form and the `open.substack.com` mapping, the blog post-id of each form and of the
+/// raw value (default options, plus `opts`, the caller's configured blog `canon` rules, when
+/// given), and — when a form's host belongs to a publication in `pubs` — one key
+/// `cv-publication:<name>:<path>` shared by every host copy of one post. A non-http(s) value
+/// (a stored `post-id`) is its trimmed self. Derived at match time, never stored.
 #[must_use]
 pub fn value_keys(value: &str, pubs: &PublicationHosts, opts: Option<&PostIdOptions>) -> MatchKeys {
-    let mut out: MatchKeys = identity_keys_in(value, pubs).into_iter().collect();
-    if let Some(o) = opts
-        && !value.trim().is_empty()
-    {
-        out.insert(post_id_from_url(value.trim(), o));
+    let raw = value.trim();
+    let mut out = MatchKeys::new();
+    if raw.is_empty() {
+        return out;
+    }
+    let default = PostIdOptions::default();
+    if let Some(c) = canonicalize_url(raw) {
+        let mut forms = vec![c.canonical];
+        forms.extend(open_substack(&forms[0]));
+        for f in forms {
+            out.insert(post_id_from_url(&f, &default));
+            if let (Some(h), Some(p)) = (http_host(&f), canonical_path(&f))
+                && let Some(name) = pubs.publication_of(&h)
+            {
+                out.insert(format!("{PUBLICATION_KEY_PREFIX}{name}:{p}"));
+            }
+            out.insert(f);
+        }
+        out.insert(post_id_from_url(raw, &default));
+    } else {
+        out.insert(raw.to_owned());
+    }
+    if let Some(o) = opts {
+        out.insert(post_id_from_url(raw, o));
     }
     out.retain(|k| !k.is_empty());
     out
@@ -183,7 +149,7 @@ fn message_key(id: &str) -> Option<String> {
 
 /// A note's matching facts, read from its frontmatter by the caller.
 #[derive(Debug, Clone, Default)]
-pub struct NoteFacts<'a> {
+pub struct MatchFacts<'a> {
     /// `source` values.
     pub sources: &'a [String],
     /// `post-id` values.
@@ -195,7 +161,7 @@ pub struct NoteFacts<'a> {
 /// A note's keys: every `source` and `post-id` value's [`value_keys`], and its message ids.
 #[must_use]
 pub fn note_keys(
-    facts: &NoteFacts<'_>,
+    facts: &MatchFacts<'_>,
     pubs: &PublicationHosts,
     opts: Option<&PostIdOptions>,
 ) -> MatchKeys {

@@ -7,6 +7,7 @@ pub mod attachments;
 pub mod blocks;
 mod civil;
 pub mod file_kind;
+pub mod hash;
 pub mod mail_match;
 mod md_refs;
 pub mod moment;

@@ -155,12 +155,7 @@ struct Disabled {
 /// Crucible `fnv1a` (`imageDescriptionStore.ts:114-121`): 32-bit FNV-1a over UTF-16 code units,
 /// lowercase hex padded to 8.
 pub(crate) fn fnv1a32_hex(s: &str) -> String {
-    let mut h: u32 = 0x811c_9dc5;
-    for u in s.encode_utf16() {
-        h ^= u32::from(u);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    format!("{h:08x}")
+    format!("{:08x}", cv_text::hash::fnv1a32_utf16(s))
 }
 
 fn static_re(cell: &'static OnceLock<Regex>, src: &str) -> &'static Regex {

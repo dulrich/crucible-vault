@@ -484,9 +484,9 @@ fn sorted(a: &str, b: &str) -> (String, String) {
 
 fn keys(v: &str, opts: Option<&PostIdOptions>) -> MatchKeys {
     note_keys(
-        &NoteFacts {
+        &MatchFacts {
             sources: &[v.to_owned()],
-            ..NoteFacts::default()
+            ..MatchFacts::default()
         },
         &pubs(),
         opts,
@@ -615,9 +615,9 @@ fn item_type_key_forms() {
     assert!(m.contains("cv-message:abc@mail.example"));
     assert!(intersects(&m, &keys(CORPUS[0], None)));
     let n = note_keys(
-        &NoteFacts {
+        &MatchFacts {
             message_ids: &["abc@mail.example".to_owned()],
-            ..NoteFacts::default()
+            ..MatchFacts::default()
         },
         &p,
         None,
@@ -628,4 +628,40 @@ fn item_type_key_forms() {
     assert_eq!(url_probe(CORPUS[14]).as_deref(), Some("AbCdEfGhIjK"));
     assert_eq!(url_probe(CORPUS[19]).as_deref(), Some("2301.12345"));
     assert_eq!(url_probe(CORPUS[16]).as_deref(), Some("1234567890123"));
+}
+
+#[test]
+fn value_keys_match_tracking_and_open_substack_forms() {
+    let none = PublicationHosts::default();
+    let a = value_keys("https://Ex.substack.com/p/slug/?utm_source=x", &none, None);
+    let b = value_keys("https://open.substack.com/pub/ex/p/slug?r=1", &none, None);
+    assert!(a.contains("https://ex.substack.com/p/slug"));
+    assert!(b.contains("https://ex.substack.com/p/slug"));
+    assert!(value_keys("  ", &none, None).is_empty());
+}
+
+#[test]
+fn publication_key_joins_host_copies_and_scopes_by_record() {
+    let mut pubs = PublicationHosts::default();
+    pubs.insert("www.custom.example", "Alpha");
+    pubs.insert("alpha.substack.com", "Alpha");
+    pubs.insert("beta.substack.com", "Beta");
+    let key = |u: &str| {
+        value_keys(u, &pubs, None)
+            .into_iter()
+            .filter(|k| k.starts_with(PUBLICATION_KEY_PREFIX))
+            .collect::<Vec<_>>()
+    };
+    let a = key("https://custom.example/p/slug/?utm_source=x");
+    assert_eq!(a, vec!["cv-publication:Alpha:/p/slug".to_owned()]);
+    assert_eq!(key("https://open.substack.com/pub/alpha/p/slug"), a);
+    assert_ne!(key("https://beta.substack.com/p/slug"), a);
+    // A host of no publication yields exactly the plain keys.
+    let none = PublicationHosts::default();
+    let u = "https://other.example/p/slug";
+    assert_eq!(value_keys(u, &pubs, None), value_keys(u, &none, None));
+    assert_eq!(
+        value_keys("post-id-x", &pubs, None),
+        value_keys("post-id-x", &none, None)
+    );
 }

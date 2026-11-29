@@ -320,10 +320,19 @@ fn fingerprint_is_stable_and_order_free() {
     // Pinned: the format must not drift between builds (stored rows compare against it).
     assert_eq!(
         fingerprint(Stage::Index, &NoteFacts::new(IntakeKind::Blog)),
-        { format!("v1:{:016x}", fnv1a("index|blog|hash=")) }
+        { format!("v1:{:016x}", cv_text::hash::fnv1a64(b"index|blog|hash=")) }
     );
     assert!(fingerprint(Stage::Index, &a).starts_with("v1:"));
-    assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
+}
+
+/// Pinned fingerprints (stored rows compare against them): ASCII and non-ASCII facts.
+#[test]
+fn fingerprint_values_are_pinned() {
+    let mut f = NoteFacts::new(IntakeKind::Mail);
+    f.prepared_hash = "abc123".into();
+    assert_eq!(fingerprint(Stage::Index, &f), "v1:dcdc648d89a442b5");
+    f.remote_refs = vec!["https://ex.example/ünï.png".into(), "b ✓.png".into()];
+    assert_eq!(fingerprint(Stage::Localize, &f), "v1:c2cbb35409e7615d");
 }
 
 /// The stage-to-job table (plan `intake-stage-jobs`): each stage's action, hard prerequisites,

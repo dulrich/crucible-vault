@@ -172,6 +172,8 @@ fn fnv1a_matches_crucible() {
     assert_eq!(fnv1a32_hex(""), "811c9dc5");
     assert_eq!(fnv1a32_hex("a"), "e40c292c");
     assert_eq!(fnv1a32_hex("foobar"), "bf9cf968");
+    // Non-ASCII, including a surrogate pair (hashed per UTF-16 unit).
+    assert_eq!(fnv1a32_hex("é✓😀"), "c647fd08");
 }
 
 #[test]

@@ -269,7 +269,7 @@ async fn missing_key_fails_no_api_key_and_an_outage_defers() {
 /// Moved from `cv_ingest::enrich_tests` (`enrich` now takes the body; plan tn-review-2026-11-04-remediation WP-R2): the frontmatter survives enrich + reattach byte for byte, on a first run and a re-run.
 #[test]
 fn frontmatter_untouched_byte_for_byte() {
-    use cv_ingest::enrich::{EnrichOpts, EnrichOutput, enrich};
+    use cv_ingest::enrich::{Deletion, EnrichOpts, EnrichOutput, enrich_with};
     use cv_note::FrontmatterDoc;
     let fm = "---\r\nweird:   spacing  \r\nlist:\n  - a\n---\n";
     let out = EnrichOutput {
@@ -284,7 +284,7 @@ fn frontmatter_untouched_byte_for_byte() {
     let run = |text: &str| {
         let doc = FrontmatterDoc::new(text);
         let body = doc.body();
-        let e = enrich(body, &out, &[], opts);
+        let e = enrich_with(body, &out, &[], opts, Deletion::default());
         reattach(text, body, &e.text).into_text()
     };
     let once = run(&n);

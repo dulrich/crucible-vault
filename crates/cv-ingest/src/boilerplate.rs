@@ -25,9 +25,7 @@ pub fn normalize_line(line: &str) -> Option<String> {
 /// is the **stored** key only (`removal_labels.line_key`, written as before); every tier —
 /// learning, recurrence and label lookup — keys lines by [`masked_key`].
 pub fn line_key(normalized: &str) -> u64 {
-    normalized.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    cv_text::hash::fnv1a64(normalized.as_bytes())
 }
 
 /// English month and weekday names (full and three-letter forms) masked by [`mask`].
@@ -623,6 +621,7 @@ mod tests {
         assert_eq!(normalize_line("abc"), None);
         assert_eq!(normalize_line("   "), None);
         assert_eq!(line_key("hello world"), 0x779a_65e7_023c_d2e7);
+        assert_eq!(line_key("héllo wörld ✓"), 5_399_358_577_028_388_281);
         let s = set_of(&["hello world line"]);
         assert_eq!(LineSet::from_entries(s.iter().collect::<Vec<_>>()), s);
     }

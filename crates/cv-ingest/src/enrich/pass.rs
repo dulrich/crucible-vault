@@ -34,28 +34,30 @@ use super::{
 };
 use crate::fold::{Anchor, FOLD_HEADER, anchor_of, closing, quote, render_meta, write_fold};
 
-/// Folded line index → the kind of the span that claimed it first.
-type Kinds = std::collections::BTreeMap<usize, SpanKind>;
+/// What claims a folded line: the kind of the span that claimed it first, and whether every
+/// claim on it chose deletion ([`deletes`]) — a `content_ends_after` or banner claim never does.
+pub(super) struct Claim {
+    kind: SpanKind,
+    sure: bool,
+}
 
-/// Claimed line index → whether every claim on it chose deletion ([`deletes`]); a
-/// `content_ends_after` or banner claim is always `false`.
-pub(super) type Sure = std::collections::BTreeMap<usize, bool>;
+/// Folded line index → its [`Claim`].
+pub(super) type Claims = std::collections::BTreeMap<usize, Claim>;
 
 /// Phase 1: the line indices the model's spans and `content_ends_after` fold, and each folded
-/// line's span kind (the first span claiming a line wins). A span that does not resolve against
+/// line's [`Claim`] (the first span claiming a line wins its kind). A span that does not resolve against
 /// the body but whose both anchors are lines of the prior fold (`prior`, squeezed and unquoted)
 /// is counted as `anchors_already_folded`, not dropped: an earlier run already applied it.
-/// `sure` records, per claimed line, whether all its claims chose deletion under `threshold`.
+/// A claim is `sure` when all claims on its line chose deletion under `threshold`.
 pub(super) fn resolve_fold(
     output: &EnrichOutput,
     sq: &[String],
     prior: &[String],
     threshold: f64,
-    sure: &mut Sure,
-) -> (BTreeSet<usize>, Kinds, EnrichReport) {
+) -> (BTreeSet<usize>, Claims, EnrichReport) {
     let mut rep = EnrichReport::default();
     let mut fold: BTreeSet<usize> = BTreeSet::new();
-    let mut kinds = Kinds::new();
+    let mut claims = Claims::new();
     for span in &output.spans {
         let (a, b) = (squeeze(&span.first_line), squeeze(&span.last_line));
         let found = (!a.is_empty() && !b.is_empty())
@@ -76,8 +78,11 @@ pub(super) fn resolve_fold(
                 fold.extend(s..=e);
                 let del = deletes(span.confidence, threshold);
                 for i in s..=e {
-                    kinds.entry(i).or_insert_with(|| span.kind.clone());
-                    *sure.entry(i).or_insert(true) &= del;
+                    let c = claims.entry(i).or_insert_with(|| Claim {
+                        kind: span.kind.clone(),
+                        sure: true,
+                    });
+                    c.sure &= del;
                 }
             }
             None if !a.is_empty() && prior.contains(&a) && prior.contains(&b) => {
@@ -102,25 +107,35 @@ pub(super) fn resolve_fold(
                 let nb: Vec<usize> = (i + 1..sq.len()).filter(|&j| !sq[j].is_empty()).collect();
                 if let (Some(&f), Some(&l)) = (nb.first(), nb.last()) {
                     fold.extend(f..=l);
-                    for i in f..=l {
-                        kinds.entry(i).or_insert(SpanKind::Footer);
-                        sure.insert(i, false);
-                    }
+                    claim_unsure(&mut claims, f..=l, SpanKind::Footer);
                 }
             }
             None => rep.anchors_dropped += 1,
         }
     }
-    (fold, kinds, rep)
+    (fold, claims, rep)
+}
+
+/// Marks every line of `lines` as claimed without deletion (`sure` = `false`); a line with an
+/// earlier claim keeps its kind.
+fn claim_unsure(claims: &mut Claims, lines: impl IntoIterator<Item = usize>, kind: SpanKind) {
+    for i in lines {
+        claims
+            .entry(i)
+            .and_modify(|c| c.sure = false)
+            .or_insert_with(|| Claim {
+                kind: kind.clone(),
+                sure: false,
+            });
+    }
 }
 
 /// Phase 2: add the banner lines to `fold`, then drop the whole fold when it would take more than
 /// half of the non-blank lines (`fold` holds the lines to delete as well, so the guard counts
-/// both and refuses both). Banner lines are never deleted (`sure` = `false`).
+/// both and refuses both). Banner lines are never deleted.
 pub(super) fn banners_and_cap(
     mut fold: BTreeSet<usize>,
-    kinds: &mut Kinds,
-    sure: &mut Sure,
+    claims: &mut Claims,
     banners: &[BannerRef],
     sq: &[String],
 ) -> (BTreeSet<usize>, EnrichReport) {
@@ -134,10 +149,7 @@ pub(super) fn banners_and_cap(
         banner_lines.extend((0..sq.len()).filter(|&i| sq[i] == a));
     }
     fold.extend(banner_lines.iter().copied());
-    for &i in &banner_lines {
-        kinds.entry(i).or_insert(SpanKind::Banner);
-        sure.insert(i, false);
-    }
+    claim_unsure(claims, banner_lines.iter().copied(), SpanKind::Banner);
 
     let non_blank = sq.iter().filter(|s| !s.is_empty()).count();
     let fold_non_blank = fold.iter().filter(|&&i| !sq[i].is_empty()).count();
@@ -145,14 +157,13 @@ pub(super) fn banners_and_cap(
         rep.fold_refused_over_half = true;
         fold.clear();
     }
-    rep.lines_folded = fold.len();
     rep.banners_folded = banner_lines.iter().filter(|i| fold.contains(i)).count();
     (fold, rep)
 }
 
 /// Phase 2b: the subset of `fold` deleted instead of folded. The unit is a maximal run of `fold`
 /// (exactly a fold group of [`plan_groups`]): a run is deleted only when every line in it is
-/// `sure`, outside a code fence, not Keep-labelled (`kept`), and its squeezed text (`sq`) equals
+/// `sure` (see [`Claim`]), outside a code fence, not Keep-labelled (`kept`), and its squeezed text (`sq`) equals
 /// no prior group's `after` anchor text (`prior_meta`, any occurrence, earlier or later: deleting
 /// it would orphan or retarget that group for good, where a fold stays reversible through Keep);
 /// otherwise the whole run folds. The groups that stay are cut from the same runs.
@@ -160,7 +171,7 @@ pub(super) fn plan_deletion(
     lines: &[String],
     sq: &[String],
     fold: &BTreeSet<usize>,
-    sure: &Sure,
+    claims: &Claims,
     prior_meta: &[String],
     kept: impl Fn(&str) -> bool,
 ) -> BTreeSet<usize> {
@@ -171,7 +182,7 @@ pub(super) fn plan_deletion(
         .map(|t| squeeze(&t))
         .collect();
     let ok = |i: usize| {
-        sure.get(&i).copied().unwrap_or(false)
+        claims.get(&i).is_some_and(|c| c.sure)
             && !fence[i]
             && !kept(&lines[i])
             && !anchors.contains(&sq[i])
@@ -259,7 +270,7 @@ pub(super) fn plan_groups(
     lines: &[String],
     sq: &[String],
     fold: &BTreeSet<usize>,
-    kinds: &Kinds,
+    claims: &Claims,
     deleted: &BTreeSet<usize>,
 ) -> (Vec<NewGroup>, usize) {
     let mut n_deleted = 0;
@@ -290,10 +301,9 @@ pub(super) fn plan_groups(
             continue;
         }
         let anchor = anchor_of(&out, sq, |_| false, join);
-        let kind = kinds
+        let kind = claims
             .get(&s)
-            .cloned()
-            .unwrap_or_else(|| SpanKind::Other(String::new()));
+            .map_or_else(|| SpanKind::Other(String::new()), |c| c.kind.clone());
         groups.push(NewGroup { idx, kind, anchor });
     }
     (groups, n_deleted)
@@ -301,7 +311,8 @@ pub(super) fn plan_groups(
 
 /// Phase 5: the trailing `> [!removed]-` fold block lines (empty when nothing is folded): prior
 /// metadata, then one `%% cv-fold … %%` line per new group, the header, the prior content carried
-/// verbatim, then the new groups.
+/// verbatim, then the new groups. `groups` holds only the kept groups (deleted runs are cut by
+/// [`plan_groups`]), so the report's `spans_folded` and `lines_folded` count exactly what folds.
 pub(super) fn render_fold(
     groups: &[NewGroup],
     prior_meta: &[String],
@@ -310,6 +321,7 @@ pub(super) fn render_fold(
 ) -> (Vec<String>, EnrichReport) {
     let rep = EnrichReport {
         spans_folded: groups.len(),
+        lines_folded: groups.iter().map(|g| g.idx.len()).sum(),
         ..EnrichReport::default()
     };
     if groups.is_empty() && prior_fold.is_empty() {

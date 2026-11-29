@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 
 use cv_actions::{ConfigSet, StepKind};
 use cv_ingest::access::Access;
-use cv_ingest::identity::{NoteFacts, note_keys};
+use cv_ingest::identity::{MatchFacts, note_keys};
 use cv_note::{FrontmatterDoc, JsValue, transcript_evidence};
 use cv_state::{IntakeRead, TrackerEvidence, TrackerItem};
 use serde::Serialize;
@@ -123,10 +123,10 @@ fn resolve_rows<D: IntakeRead + ?Sized>(
     let pubs =
         crate::supersede::publication_hosts(config.sources(), &crate::learned_hosts::rows_from(db));
     let keys = note_keys(
-        &NoteFacts {
+        &MatchFacts {
             sources,
             post_ids,
-            ..NoteFacts::default()
+            ..MatchFacts::default()
         },
         &pubs,
         None,

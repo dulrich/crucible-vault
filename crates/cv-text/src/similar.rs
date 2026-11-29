@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 
+use crate::hash::{fnv1a64, fnv1a64_extend};
 use crate::template::fold_nfkd_ascii;
 
 /// Words per shingle (see the module doc for the choice).
@@ -138,17 +139,14 @@ fn entity_len(s: &[char]) -> Option<usize> {
     ok.then_some(semi + 1)
 }
 
+/// FNV-1a 64 of `parts` joined by one space byte (hashed in place, never joined).
 fn fnv1a(parts: &[&str]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = fnv1a64(b"");
     for (n, p) in parts.iter().enumerate() {
         if n > 0 {
-            h ^= 0x20;
-            h = h.wrapping_mul(0x0100_0000_01b3);
+            h = fnv1a64_extend(h, b" ");
         }
-        for b in p.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
+        h = fnv1a64_extend(h, p.as_bytes());
     }
     h
 }
@@ -492,5 +490,12 @@ mod tests {
         assert_eq!(Shingles::from_text(&t), Shingles::from_text(&t));
         // Pinned FNV-1a 64 of "a" (published test vector), so the hash can never silently change.
         assert_eq!(fnv1a(&["a"]), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    /// Pinned over ASCII and non-ASCII parts (separator `0x20` between parts, UTF-8 bytes).
+    #[test]
+    fn fnv1a_over_parts_is_pinned() {
+        assert_eq!(fnv1a(&["the", "quick"]), 837_842_791_035_463_627);
+        assert_eq!(fnv1a(&["café", "naïve ✓"]), 12_888_866_142_592_802_586);
     }
 }

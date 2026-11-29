@@ -197,13 +197,9 @@ pub(super) fn parse_folds(raw: &[&str]) -> Vec<PFold> {
     folds
 }
 
-/// FNV-1a (64-bit) folded to 32 bits: `cv-ingest` has no hash crate on its normal edges.
+/// FNV-1a 64 of `s` folded to 32 bits.
 fn fnv1a(s: &str) -> u32 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = cv_text::hash::fnv1a64(s.as_bytes());
     #[allow(clippy::cast_possible_truncation)]
     let folded = (h ^ (h >> 32)) as u32;
     folded

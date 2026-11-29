@@ -158,16 +158,6 @@ impl Outcome {
     }
 }
 
-/// FNV-1a 64.
-fn fnv1a(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
 fn sorted_set(items: impl Iterator<Item = String>) -> String {
     let mut v: Vec<String> = items.collect();
     v.sort_unstable();
@@ -207,7 +197,7 @@ pub fn fingerprint(stage: Stage, f: &NoteFacts) -> String {
         Stage::Finalize => write!(c, "tracker={:?}", f.tracker),
         Stage::Index => write!(c, "hash={}", f.prepared_hash),
     };
-    format!("v1:{:016x}", fnv1a(&c))
+    format!("v1:{:016x}", cv_text::hash::fnv1a64(c.as_bytes()))
 }
 
 /// What the note's own facts say about `stage`, before recorded outcomes.

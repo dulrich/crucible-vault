@@ -1,8 +1,7 @@
 //! Pure scoring for the intake supersede engine (plan `auto-intake-sprint` WP-3).
 //!
-//! [`identity_keys`] reduces a URL to the forms two captures of one post share (canonical URL,
-//! `open.substack.com/pub/<pub>/p/<slug>` → `https://<pub>.substack.com/p/<slug>`, the blog
-//! tracker's post-id). [`decide`] picks what happens when an incoming item meets an existing
+//! [`crate::identity::value_keys`] reduces a URL to the forms two captures of one post share.
+//! [`decide`] picks what happens when an incoming item meets an existing
 //! note. Containment (not symmetric similarity) is the measure: a stub is a prefix of the full
 //! text. When a rule is ambiguous the outcome keeps both files ([`Decision::Distinct`]) or the
 //! existing one ([`Decision::Keep`]), never a replacement.
@@ -104,10 +103,6 @@ pub fn overlap(a: &Shingles, b: &Shingles) -> f64 {
     a.containment_in(b).max(b.containment_in(a))
 }
 
-pub use crate::identity::{
-    PUBLICATION_KEY_PREFIX, PublicationHosts, identity_keys, identity_keys_in,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,39 +115,6 @@ mod tests {
         Side::new(text.split_whitespace().count() as u64, complete, text)
     }
 
-    #[test]
-    fn identity_keys_match_tracking_and_open_substack_forms() {
-        let a = identity_keys("https://Ex.substack.com/p/slug/?utm_source=x");
-        let b = identity_keys("https://open.substack.com/pub/ex/p/slug?r=1");
-        assert!(a.contains(&"https://ex.substack.com/p/slug".to_owned()));
-        assert!(b.contains(&"https://ex.substack.com/p/slug".to_owned()));
-        assert!(identity_keys("  ").is_empty());
-    }
-
-    #[test]
-    fn publication_key_joins_host_copies_and_scopes_by_record() {
-        let mut pubs = PublicationHosts::default();
-        pubs.insert("www.custom.example", "Alpha");
-        pubs.insert("alpha.substack.com", "Alpha");
-        pubs.insert("beta.substack.com", "Beta");
-        let key = |u: &str| {
-            identity_keys_in(u, &pubs)
-                .into_iter()
-                .filter(|k| k.starts_with(PUBLICATION_KEY_PREFIX))
-                .collect::<Vec<_>>()
-        };
-        let a = key("https://custom.example/p/slug/?utm_source=x");
-        assert_eq!(a, vec!["cv-publication:Alpha:/p/slug".to_owned()]);
-        assert_eq!(key("https://open.substack.com/pub/alpha/p/slug"), a);
-        assert_ne!(key("https://beta.substack.com/p/slug"), a);
-        // A host of no publication yields exactly the plain keys.
-        let u = "https://other.example/p/slug";
-        assert_eq!(identity_keys_in(u, &pubs), identity_keys(u));
-        assert_eq!(
-            identity_keys_in("post-id-x", &pubs),
-            identity_keys("post-id-x")
-        );
-    }
     #[test]
     fn complete_existing_is_kept() {
         let d = decide(&side(STUB, Some(true)), &side(FULL, Some(true)), true, 80);

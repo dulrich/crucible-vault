@@ -3,7 +3,7 @@
 //! anchors against the note body, and render the edit — optional `## <chapter>` headings and one
 //! `> [!removed]-` fold callout at the end of the body. The top `> [!abstract]-` block is no longer
 //! written (plan abstract-removal-confidence-deletion WP-2, Decision 1); a legacy one is removed by
-//! every enrich write ([`enrich`]'s strip, [`strip_top`]).
+//! every enrich write ([`enrich_with`]'s strip, [`strip_top`]).
 //!
 //! Pure: no I/O, no clock. The daemon step (WP-3) owns provider calls, `enriched:` frontmatter
 //! and the forced/non-forced skip decision; banner detection is WP-5's.
@@ -48,19 +48,9 @@ pub use cv_text::blocks::ENRICH_OPEN as MARK_OPEN;
 /// Re-running on an enriched note replaces the generated blocks (a legacy top block is dropped,
 /// not re-rendered) and keeps prior folds. Runs the phases in order — resolve the fold, add
 /// banners under the half-body cap, plan headings, render the fold block, assemble — and merges
-/// their reports.
-pub fn enrich(
-    body: &str,
-    output: &EnrichOutput,
-    banners: &[BannerRef],
-    opts: EnrichOpts,
-) -> EnrichEdit {
-    enrich_with(body, output, banners, opts, Deletion::default())
-}
-
-/// [`enrich`] with the deletion tier (plan abstract-removal-confidence-deletion WP-3): a fold
-/// run [`pass::plan_deletion`] selects under `del` leaves the body with no fold copy and is
-/// counted in `lines_deleted` / `spans_deleted`. `del.threshold == 0` is exactly [`enrich`].
+/// their reports. The deletion tier (plan abstract-removal-confidence-deletion WP-3): a fold run
+/// [`pass::plan_deletion`] selects under `del` leaves the body with no fold copy and is counted
+/// in `lines_deleted` / `spans_deleted`; `del.threshold == 0` deletes nothing.
 pub fn enrich_with(
     body: &str,
     output: &EnrichOutput,
@@ -78,22 +68,20 @@ pub fn enrich_with(
         .iter()
         .map(|l| squeeze(crate::fold::unquote(l)))
         .collect();
-    let mut sure = pass::Sure::new();
-    let (spans, mut kinds, resolved) = resolve_fold(output, &sq, &prior, del.threshold, &mut sure);
+    let (spans, mut claims, resolved) = resolve_fold(output, &sq, &prior, del.threshold);
     rep.merge(&resolved);
-    let (fold, capped) = banners_and_cap(spans, &mut kinds, &mut sure, banners, &sq);
+    let (fold, capped) = banners_and_cap(spans, &mut claims, banners, &sq);
     rep.merge(&capped);
-    let deleted = plan_deletion(lines, &sq, &fold, &sure, &st.prior_meta, |l| {
+    let deleted = plan_deletion(lines, &sq, &fold, &claims, &st.prior_meta, |l| {
         del.labels.is_some_and(|lb| lb.is_kept(l))
     });
     let plan = plan_headings(output, opts, lines, &sq, &fold);
     rep.merge(&plan.report);
-    let (groups, spans_deleted) = plan_groups(lines, &sq, &fold, &kinds, &deleted);
+    let (groups, spans_deleted) = plan_groups(lines, &sq, &fold, &claims, &deleted);
     let (fold_block, fold_rep) = render_fold(&groups, &st.prior_meta, &st.prior_fold, lines);
     rep.merge(&fold_rep);
     rep.lines_deleted = deleted.len();
     rep.spans_deleted = spans_deleted;
-    rep.lines_folded -= deleted.len();
 
     if !st.had_generated && fold_block.is_empty() && plan.inserts.is_empty() && deleted.is_empty() {
         return EnrichEdit {

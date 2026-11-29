@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use cv_actions::sources::LearnedRow;
 use cv_actions::{ConfigSet, StepKind};
-use cv_ingest::identity::{MatchKeys, NoteFacts, PublicationHosts, intersects, note_keys};
+use cv_ingest::identity::{MatchFacts, MatchKeys, PublicationHosts, intersects, note_keys};
 use cv_note::{FrontmatterDoc, JsValue};
 use cv_text::resolver::Resolver;
 use cv_text::similar::Shingles;
@@ -180,10 +180,10 @@ pub(crate) fn match_keys(doc: &FrontmatterDoc, opts: &KeyOptions) -> MatchKeys {
         Some(s) => (vec![s], Vec::new()),
         None => (Vec::new(), nonempty(doc, "post-id").into_iter().collect()),
     };
-    let facts = NoteFacts {
+    let facts = MatchFacts {
         sources: &sources,
         post_ids: &post_ids,
-        ..NoteFacts::default()
+        ..MatchFacts::default()
     };
     note_keys(&facts, &opts.pubs, Some(&opts.post_id))
 }
