@@ -388,11 +388,13 @@ impl Shared {
     }
 
     /// `intake_retry` (plan intake-stage-jobs WP-5): clears every stage outcome row of the
-    /// intake note `p.id` (so an exhausted stage reads admissible again), then enqueues
-    /// [`RETRY_ACTION`] on it, whose one `intake_admit` step admits the admissible stages through
-    /// the stage seam, and waits (at most [`RETRY_WAIT`]) for that job. The retry runs no stage
-    /// body and ignores the sweep window. An id that is not a live intake note is `NOT_FOUND` and
-    /// clears nothing; so is a missing or disarmed admitting action, refused before any clear.
+    /// intake note `p.id` (so an exhausted stage reads admissible again) and enqueues
+    /// [`RETRY_ACTION`] on it in one transaction (plan tn-review-2026-11-28-remediation WP-R7: a
+    /// failed enqueue leaves the rows in place), whose one `intake_admit` step admits the
+    /// admissible stages through the stage seam, and waits (at most [`RETRY_WAIT`]) for that job.
+    /// The retry runs no stage body and ignores the sweep window. An id that is not a live intake
+    /// note is `NOT_FOUND` and clears nothing; so is a missing or disarmed admitting action, and
+    /// every other check of the run, refused before anything is written.
     pub(super) async fn intake_retry(
         &self,
         p: cv_protocol::IntakeRetryParams,
@@ -405,18 +407,19 @@ impl Shared {
             ));
         }
         let path = self.live_path(p.id)?;
-        let cleared = {
+        let target = {
             let reader = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
-            crate::steps::intake_admit::clear_for_retry(&mut lock(&self.state), &reader, &path)
+            crate::steps::intake_admit::retry_target(&lock(&self.state), &reader, &path)
                 .map_err(internal)?
         };
-        let Some(cleared) = cleared else {
+        let Some(clear) = target else {
             return Err(rpc_err(
                 error_codes::NOT_FOUND,
                 format!("not an intake note: {path}"),
             ));
         };
-        let started = crate::runner::run_action(
+        let mut cleared = 0;
+        let started = crate::runner::run_action_with(
             self,
             runner,
             cv_protocol::RunActionParams {
@@ -427,6 +430,11 @@ impl Shared {
                     active_id: Some(p.id),
                     ..cv_protocol::ActionContext::default()
                 },
+            },
+            |action, req| {
+                let (id, n) = runner.enqueue_clearing_outcomes(action, req, clear)?;
+                cleared = n;
+                Ok(id)
             },
         )
         .await?;

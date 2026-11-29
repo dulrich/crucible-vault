@@ -648,16 +648,10 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                         path = Some(p);
                     }
                 }
-                let inserted = record_with(ctx, &cand, outcome, full, None, path)?;
                 // In-place replacement: admit the survivor's stages whatever its date, unless the
                 // row is above its publication's tier (closed as not purchased; plan WP-6).
-                super::super::tier_close::close_or_admit(
-                    ctx,
-                    KIND,
-                    &key,
-                    &post.post_id,
-                    replaced.as_deref(),
-                );
+                let inserted =
+                    record_with(ctx, &cand, outcome, full, None, path, replaced.as_deref())?;
                 // Ticked only on the resolved body's predicate (audit M2), never on a match alone.
                 if inserted && outcome == TrackerOutcome::Note && cand.complete == Some(true) {
                     ctx.state()
@@ -698,14 +692,8 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                         full,
                         score,
                         Some(p.clone()),
-                    )?;
-                    super::super::tier_close::close_or_admit(
-                        ctx,
-                        KIND,
-                        &key,
-                        &post.post_id,
                         (r.action == SupersedeAction::Replaced).then_some(p.as_str()),
-                    );
+                    )?;
                     // Ticked only on the resolved body's predicate (audit M2).
                     if inserted && cand.complete == Some(true) {
                         ctx.state()
@@ -733,14 +721,8 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                     full,
                     score,
                     Some(path.clone()),
-                )?;
-                super::super::tier_close::close_or_admit(
-                    ctx,
-                    KIND,
-                    &key,
-                    &post.post_id,
                     written.then_some(path.as_str()),
-                );
+                )?;
                 // Auto-done when complete (plan auto-intake-sprint Decisions locked).
                 if inserted && ev.complete == Some(true) {
                     ctx.state()
@@ -749,8 +731,8 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
             } else if emit_line_with(ctx, &cand, full, &mut out.output_paths)?
                 != super::Emitted::AlreadyRecorded
             {
+                // The line's recording closed it when it is above its publication's tier.
                 lines += 1;
-                super::super::tier_close::close_or_admit(ctx, KIND, &key, &post.post_id, None);
             }
             evidence.push_back(post.has_body());
         }

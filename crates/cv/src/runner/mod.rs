@@ -50,6 +50,7 @@ pub use execute::apply_defaults;
 use execute::execute_steps;
 pub use holds::HoldsView;
 use holds::{Running, RunningJob};
+pub(crate) use rpc::run_action_with;
 pub use rpc::{actions_list, run_action};
 pub use seam::{AlwaysRun, StageExit, StageGuard, note_of_resource_key, note_resource_key};
 pub(crate) use seam::{CONVERGE_ACTION, SeamJob};
@@ -489,6 +490,22 @@ impl Runner {
     /// dedupe).
     pub fn enqueue(&self, action: &Action, req: RunRequest) -> Result<String, EnqueueError> {
         self.inner.enqueue(action, req)
+    }
+
+    /// [`Self::enqueue`] that first deletes every stage outcome row of `clear` in the enqueue's
+    /// transaction ([`cv_state::StateDb::enqueue_clearing_outcomes`]; `intake_retry`), so a failed
+    /// enqueue leaves the rows in place. Returns the job id and how many rows went.
+    pub fn enqueue_clearing_outcomes(
+        &self,
+        action: &Action,
+        req: RunRequest,
+        clear: Option<cv_protocol::NoteId>,
+    ) -> Result<(String, usize), EnqueueError> {
+        let job = self.inner.new_job(action, req)?;
+        let (out, cleared) = lock(&self.inner.state)
+            .enqueue_clearing_outcomes(job, clear, self.inner.clock.now_ms())
+            .map_err(|e| EnqueueError::State(e.to_string()))?;
+        Ok((self.inner.enqueued(out)?, cleared))
     }
 
     /// Requests cancellation of a job running in this runner; it stops before its next step.

@@ -38,6 +38,18 @@ pub async fn run_action(
     runner: &Runner,
     p: RunActionParams,
 ) -> Result<RunActionResult, RpcError> {
+    run_action_with(shared, runner, p, |a, r| runner.enqueue(a, r)).await
+}
+
+/// [`run_action`] whose enqueue is `enqueue` (`intake_retry` clears the note's outcome rows in
+/// the enqueue's transaction, [`Runner::enqueue_clearing_outcomes`]). Every check runs before
+/// `enqueue`, so a refused run writes nothing.
+pub(crate) async fn run_action_with(
+    shared: &Shared,
+    runner: &Runner,
+    p: RunActionParams,
+    enqueue: impl FnOnce(&cv_actions::Action, RunRequest) -> Result<String, EnqueueError>,
+) -> Result<RunActionResult, RpcError> {
     let config = runner.config();
     if !config.is_known(&p.action_id) {
         return Err(rpc_err(
@@ -104,7 +116,7 @@ pub async fn run_action(
     let mut updates: Option<broadcast::Receiver<Notification>> =
         (!action.durable).then(|| shared.subscribe());
     let req = RunRequest::command(params, p.context.clone());
-    let job_id = runner.enqueue(action, req).map_err(|e| match e {
+    let job_id = enqueue(action, req).map_err(|e| match e {
         EnqueueError::NoResourceKeys(m) | EnqueueError::Admission(m) => invalid(m),
         EnqueueError::State(m) => rpc_err(error_codes::INTERNAL_ERROR, m),
     })?;

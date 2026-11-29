@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The editor's intake chip now refreshes when a retry is answered while a stage read is still in flight; before, it kept showing the pre-retry state until the next five-second tick.
 - A convergence sweep's model-stage budget now applies only to the notes that sweep started: a note started by an earlier sweep no longer draws on the next sweep's budget unless that sweep starts it again, as D40 specifies ("until the next sweep").
+- Closing a note as not purchased is now all-or-nothing: its tracker rows are ticked and its stages recorded skipped in one transaction, so a failure part-way no longer leaves some rows ticked or some stages recorded.
+- `cv intake retry` now clears the note's recorded stage outcomes in the same transaction that enqueues its admitting job, so a retry whose enqueue fails leaves those outcomes in place instead of clearing them.
 
 ## 1.7.1 — 2026-11-28
 

@@ -507,6 +507,23 @@ fn handle(
     };
     if resolved.action != Action::New {
         cand.complete = resolved.complete;
+        let replaced = resolved
+            .path
+            .as_deref()
+            .filter(|_| resolved.action == Action::Replaced);
+        if let Some(p) = replaced {
+            out.push_output(p.to_owned());
+            if let Err(e) = localize::run(
+                &localize::Params::note(p.to_owned(), &ctx.config.vault().remote_media),
+                ctx,
+            ) {
+                tracing::warn!(path = %p, error = %e, "track_mail: inline localize failed");
+            }
+        }
+        // Replaced: the survivor took the body, so its stages are admitted whatever its date
+        // once the row is recorded, unless the matched blog row's access is above the tier (plan
+        // intake-stage-jobs WP-6). Kept: the row carries the matched blog row's access; above the
+        // tier it closes.
         record_with(
             ctx,
             &cand,
@@ -514,32 +531,20 @@ fn handle(
             None,
             None,
             resolved.path.clone(),
+            replaced,
         )?;
-        if resolved.action == Action::Replaced
-            && let Some(p) = &resolved.path
-        {
-            out.push_output(p.clone());
-            if let Err(e) = localize::run(
-                &localize::Params::note(p.clone(), &ctx.config.vault().remote_media),
-                ctx,
-            ) {
-                tracing::warn!(path = %p, error = %e, "track_mail: inline localize failed");
-            }
-            // The survivor took the body: admit its stages whatever its date (row recorded above),
-            // unless the matched blog row's access is above the tier (plan intake-stage-jobs WP-6).
-            super::tier_close::close_or_admit(ctx, KIND, &key, &post.message_id, Some(p));
-            return Ok(Handled::Replaced);
-        }
-        // Kept: the row carries the matched blog row's access; above the tier it closes.
-        super::tier_close::close_or_admit(ctx, KIND, &key, &post.message_id, None);
-        return Ok(Handled::Kept);
+        return Ok(if replaced.is_some() {
+            Handled::Replaced
+        } else {
+            Handled::Kept
+        });
     }
     // New: capture a note.
     let kind = nl.map_or("blog", Publication::kind_or_blog);
     let extra = nl.map(|n| n.tags.clone()).unwrap_or_default();
     let (folder, tags, kind_defined) = note_target(ctx, kind, &extra)?;
     let (path, exists) = note_path(ctx, &folder, &title, &post.message_id)?;
-    let mut captured = false;
+    let mut admit = None;
     if !exists {
         let created = now().format("%Y-%m-%d").to_string();
         let refs = NoteRefs {
@@ -568,7 +573,7 @@ fn handle(
                 &lint::Params::note(path.clone(), kind_defined.then(|| kind.to_owned())),
                 ctx,
             )?;
-            captured = true;
+            admit = Some(path.as_str());
         }
     }
     if let Some(u) = &canon {
@@ -583,13 +588,11 @@ fn handle(
         None,
         None,
         Some(path.clone()),
+        // Final form, row recorded: admit the note's stages (plan intake-stage-jobs WP-4; the
+        // inline localize and lint above are the fast path, read as evidence). A new mail carries
+        // no access of its own, so it is never above the tier here.
+        admit,
     )?;
-    // Final form, row recorded: admit the note's stages (plan intake-stage-jobs WP-4; the inline
-    // localize and lint above are the fast path, read as evidence).
-    // A new mail carries no access of its own, so it is never above the tier here.
-    if captured {
-        super::intake_admit::admit_or_log(ctx, &path);
-    }
     // Auto-done when complete; an unknown sender is left open for a human to look at.
     if inserted && nl.is_some() && complete == Some(true) {
         ctx.state()

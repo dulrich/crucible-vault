@@ -82,6 +82,30 @@ pub(crate) fn outcomes_for(conn: &Connection, ids: &[NoteId]) -> Result<Vec<Stag
     Ok(out)
 }
 
+/// Inserts or replaces the row for `(r.note_id, r.stage)` on `conn` (the handle's connection or
+/// an open transaction); an existing row keeps its `first_ms`.
+fn upsert(conn: &Connection, r: &StageOutcomeRow) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO stage_outcomes ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (note_id, stage) DO UPDATE SET outcome = excluded.outcome,
+                 reason = excluded.reason, attempts = excluded.attempts,
+                 fingerprint = excluded.fingerprint, updated_ms = excluded.updated_ms"
+        ),
+        params![
+            to_i64(r.note_id),
+            r.stage.as_str(),
+            r.outcome.as_str(),
+            r.reason,
+            i64::from(r.attempts),
+            r.fingerprint,
+            r.first_ms,
+            r.updated_ms
+        ],
+    )?;
+    Ok(())
+}
+
 impl StateDb {
     /// The outcome rows of `note_id`, by stage.
     pub fn stage_outcomes(&self, note_id: NoteId) -> Result<Vec<StageOutcomeRow>> {
@@ -96,25 +120,53 @@ impl StateDb {
     /// Inserts or replaces the row for `(r.note_id, r.stage)`; an existing row keeps its
     /// `first_ms`.
     pub fn upsert_stage_outcome(&mut self, r: &StageOutcomeRow) -> Result<()> {
-        self.conn().execute(
-            &format!(
-                "INSERT INTO stage_outcomes ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (note_id, stage) DO UPDATE SET outcome = excluded.outcome,
-                     reason = excluded.reason, attempts = excluded.attempts,
-                     fingerprint = excluded.fingerprint, updated_ms = excluded.updated_ms"
-            ),
-            params![
-                to_i64(r.note_id),
-                r.stage.as_str(),
-                r.outcome.as_str(),
-                r.reason,
-                i64::from(r.attempts),
-                r.fingerprint,
-                r.first_ms,
-                r.updated_ms
-            ],
-        )?;
-        Ok(())
+        upsert(self.conn(), r)
+    }
+
+    /// Closes a note as one fact, in one transaction (plan tn-review-2026-11-28-remediation
+    /// WP-R7, A7): ticks (`x`) every row of `rows` that is still open and, when `skip` names the
+    /// note's id, records a `skipped` outcome with `reason` and an empty fingerprint for every
+    /// stage ([`Stage::ALL`]). A failure part-way writes nothing. Returns how many rows were
+    /// ticked; raises the `tracker_items` change signal when any was.
+    pub fn close_tracker_note(
+        &mut self,
+        rows: &[crate::TrackerItem],
+        skip: Option<NoteId>,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<u32> {
+        let tx = self.conn().unchecked_transaction()?;
+        let mut ticked = 0u32;
+        for r in rows {
+            let n = tx.execute(
+                "UPDATE tracker_items SET status = 'x'
+                 WHERE source_kind = ?1 AND source_key = ?2 AND item_id = ?3 AND status IS NULL",
+                params![r.source_kind, r.source_key, r.item_id],
+            )?;
+            ticked += u32::from(n > 0);
+        }
+        if let Some(note_id) = skip {
+            for stage in Stage::ALL {
+                upsert(
+                    &tx,
+                    &StageOutcomeRow {
+                        note_id,
+                        stage,
+                        outcome: OutcomeKind::Skipped,
+                        reason: reason.to_owned(),
+                        attempts: 0,
+                        fingerprint: String::new(),
+                        first_ms: now_ms,
+                        updated_ms: now_ms,
+                    },
+                )?;
+            }
+        }
+        tx.commit()?;
+        if ticked > 0 {
+            self.changed("tracker_items");
+        }
+        Ok(ticked)
     }
 
     /// Deletes `note_id`'s row for `stage`, or every row of the note when `stage` is `None`;
@@ -209,6 +261,108 @@ mod tests {
         let un = got.iter().find(|g| g.stage == Stage::Enrich).unwrap();
         assert_eq!((un.outcome.as_str(), un.attempts), ("unfinished", 2));
         assert_eq!(s.clear_stage_outcomes(a, None).unwrap(), 2);
+        assert!(s.stage_outcomes(a).unwrap().is_empty());
+    }
+
+    fn tracker_row(id: &str) -> crate::TrackerItem {
+        crate::TrackerItem {
+            source_kind: "blog".into(),
+            source_key: "feed".into(),
+            item_id: id.into(),
+            title: "T".into(),
+            url: format!("https://x.example/{id}"),
+            first_seen_ms: 1,
+            day: "2026-11-28".into(),
+            outcome: cv_protocol::TrackerOutcome::Note,
+            score: None,
+            full_body: None,
+            note_path: Some("a.md".into()),
+            source_name: None,
+            duration_s: None,
+            word_count: None,
+            access: Some("paid".into()),
+            complete: None,
+            full_word_count: None,
+        }
+    }
+
+    /// Plan tn-review-2026-11-28-remediation WP-R7 (A7): a tier closure ticks the open rows and
+    /// records every stage skipped in one transaction; a failure part-way (here the eighth stage
+    /// row is refused) writes nothing, neither a tick nor a stage row.
+    #[test]
+    fn tier_closure_is_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
+        let a = s.note_id_bind("a.md").unwrap();
+        let rows = [tracker_row("p1"), tracker_row("p2")];
+        for r in &rows {
+            s.insert_tracker_item(r).unwrap();
+        }
+        s.set_tracker_item_status("blog", "feed", "p2", Some('x'))
+            .unwrap();
+        let refused = Stage::ALL[7].as_str();
+        s.conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON stage_outcomes WHEN NEW.stage = '{refused}'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            ))
+            .unwrap();
+        assert!(
+            s.close_tracker_note(&rows, Some(a), "not purchased", 5)
+                .is_err()
+        );
+        assert!(s.stage_outcomes(a).unwrap().is_empty(), "no stage row");
+        assert_eq!(
+            s.tracker_item_status("blog", "feed", "p1").unwrap(),
+            Some(None),
+            "no tick"
+        );
+        s.conn().execute_batch("DROP TRIGGER refuse;").unwrap();
+        assert_eq!(
+            s.close_tracker_note(&rows, Some(a), "not purchased", 6)
+                .unwrap(),
+            1,
+            "only the open row is ticked"
+        );
+        let got = s.stage_outcomes(a).unwrap();
+        assert_eq!(got.len(), Stage::ALL.len());
+        assert!(got.iter().all(|r| r.outcome == OutcomeKind::Skipped
+            && r.reason == "not purchased"
+            && r.fingerprint.is_empty()));
+    }
+
+    /// Plan tn-review-2026-11-28-remediation WP-R7 (A13): a retry whose enqueue fails (here the
+    /// job insert is refused) leaves the note's outcome rows in place; one that succeeds clears
+    /// them with the enqueue.
+    #[test]
+    fn a_retry_whose_enqueue_fails_keeps_the_outcome_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
+        let a = s.note_id_bind("a.md").unwrap();
+        s.upsert_stage_outcome(&row(a, "enrich", "failed", 5))
+            .unwrap();
+        s.upsert_stage_outcome(&row(a, "localize", "skipped", 5))
+            .unwrap();
+        let job = || crate::NewJob {
+            job_type: "clip-auto-file".into(),
+            lane: cv_protocol::Lane::User,
+            dedupe_key: None,
+            params: serde_json::json!({}),
+            resource_keys: vec![],
+            service: None,
+        };
+        s.conn()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON jobs
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(s.enqueue_clearing_outcomes(job(), Some(a), 6).is_err());
+        assert_eq!(s.stage_outcomes(a).unwrap().len(), 2, "rows in place");
+        s.conn().execute_batch("DROP TRIGGER refuse;").unwrap();
+        let (out, cleared) = s.enqueue_clearing_outcomes(job(), Some(a), 7).unwrap();
+        assert!(matches!(out, crate::EnqueueOutcome::Enqueued(_)));
+        assert_eq!(cleared, 2);
         assert!(s.stage_outcomes(a).unwrap().is_empty());
     }
 

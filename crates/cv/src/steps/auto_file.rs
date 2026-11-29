@@ -18,7 +18,7 @@
 //!       ([`SourcesConfig::matches`]: any record's URL prefix, then any record's host in canonical
 //!       form, then a prefix-less record's author, config order within each step). A prefix- or
 //!       author-matched record files as its `kind` when that is a `kinds.toml` key; one with an
-//!       undefined kind is skipped with a warning and the next match is tried (plan
+//!       undefined kind is skipped (logged at debug) and the next match is tried (plan
 //!       round-11-feedback-todos Decision 4). A host-matched record files as its `kind`, else
 //!       `blog`;
 //!    2. a YouTube video `source` (plan round-19-yt-cleanup-intake WP-2): `pipelines.toml`
@@ -284,24 +284,42 @@ fn filing_failed(ctx: &StepCtx<'_>, path: &str) -> Result<bool, StepError> {
 }
 
 /// Whether the clip already sits in `kind`'s folder (expanded as `file-as-kind`'s `move` does)
-/// and carries all of the kind's tags, so filing it would change nothing.
+/// and carries all of the kind's tags, so filing it would change nothing ([`filed_as`]).
 fn already_filed(ctx: &StepCtx<'_>, path: &str, kind: &str) -> Result<bool, StepError> {
     let def = kind_def(ctx.config, kind).map_err(StepError::failed)?;
-    let Some(folder) = get_str(def, "folder").map_err(StepError::failed)? else {
-        return Ok(false);
-    };
-    let folder = expand(ctx, &folder)?;
-    if cv_text::vpath::parent(path) != folder.trim().trim_matches('/') {
-        return Ok(false);
-    }
-    let want = get_str_list(def, "tags").map_err(StepError::failed)?;
     let Some((bytes, _)) = ctx.read(path)? else {
         return Ok(false);
     };
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(false);
     };
-    let have: Vec<String> = FrontmatterDoc::new(text.as_str())
+    filed_as(def, path, &FrontmatterDoc::new(text.as_str()), |f| {
+        expand(ctx, f).map(Some)
+    })
+}
+
+/// The one "filed under this kind" predicate (plan tn-review-2026-11-28-remediation WP-R7, A9):
+/// the note at `path` (frontmatter `doc`) carries every tag of the kind `def` and sits in its
+/// folder. `folder` resolves the kind's `folder` value: `Some` is the folder to compare (the
+/// step expands its placeholders for the run, as `file-as-kind`'s `move` does), `None` judges
+/// the note by its tags alone (the read-only facts path, which cannot date a placeholder
+/// folder). A kind with no `folder` is never filed (the step's answer).
+fn filed_as(
+    def: &toml::Table,
+    path: &str,
+    doc: &FrontmatterDoc,
+    folder: impl FnOnce(&str) -> Result<Option<String>, StepError>,
+) -> Result<bool, StepError> {
+    let Some(raw) = get_str(def, "folder").map_err(StepError::failed)? else {
+        return Ok(false);
+    };
+    if let Some(f) = folder(&raw)?
+        && cv_text::vpath::parent(path) != f.trim().trim_matches('/')
+    {
+        return Ok(false);
+    }
+    let want = get_str_list(def, "tags").map_err(StepError::failed)?;
+    let have: Vec<String> = doc
         .get_texts("tags")
         .iter()
         .map(|t| t.trim().trim_start_matches('#').to_owned())
@@ -333,8 +351,7 @@ pub(crate) fn filing_pending(config: &ConfigSet, path: &str, text: &str) -> bool
         return true;
     }
     let doc = FrontmatterDoc::new(text);
-    // Read-only and evaluated per facts read: an undefined serial kind logs at debug only.
-    let Ok((Some(kind), _)) = kind_rules_of(config, &clip_of(&doc), doc.body(), true) else {
+    let Ok((Some(kind), _)) = kind_rules(config, &clip_of(&doc), doc.body()) else {
         return false;
     };
     let Ok(def) = kind_def(config, &kind) else {
@@ -347,22 +364,10 @@ pub(crate) fn filing_pending(config: &ConfigSet, path: &str, text: &str) -> bool
     if !allowed {
         return false;
     }
-    let in_folder = match get_str(def, "folder") {
-        Ok(Some(f)) if !f.contains('{') => {
-            cv_text::vpath::parent(path) == f.trim().trim_matches('/')
-        }
-        _ => true,
-    };
-    let want = get_str_list(def, "tags").unwrap_or_default();
-    let have: Vec<String> = doc
-        .get_texts("tags")
-        .iter()
-        .map(|t| t.trim().trim_start_matches('#').to_owned())
-        .collect();
-    let tagged = want
-        .iter()
-        .all(|w| have.iter().any(|h| h == w.trim().trim_start_matches('#')));
-    !(in_folder && tagged)
+    // A placeholder folder is dated by the run, so it is judged by the tags alone here; a kind
+    // whose rows cannot be read reads filed (nothing to admit).
+    let static_folder = |f: &str| Ok((!f.contains('{')).then(|| f.to_owned()));
+    !filed_as(def, path, &doc, static_folder).unwrap_or(true)
 }
 
 /// Executes the step.
@@ -493,7 +498,7 @@ fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 vars.action = "transcript";
                 // The configured long kind whatever the host says; the publication rules still apply.
                 let long = ctx.config.pipelines().youtube.long_kind.trim().to_owned();
-                let (_, publication) = kind_rules(ctx, &clip, &body)?;
+                let (_, publication) = kind_rules(ctx.config, &clip, &body)?;
                 file_clip(ctx, &clip_path, &long, publication.as_deref(), &mut vars)?;
                 let final_path = final_clip_path(ctx, &clip_path, vars.kind.as_deref());
                 link_post_note(ctx, &pair, &target, &final_path, &clip_path)?;
@@ -528,7 +533,7 @@ fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     }
 
     // ---- kind ---------------------------------------------------------------------------------
-    let (kind, publication) = kind_rules(ctx, &clip, &body)?;
+    let (kind, publication) = kind_rules(ctx.config, &clip, &body)?;
     if let Some(kind) = kind {
         file_clip(ctx, &clip_path, &kind, publication.as_deref(), &mut vars)?;
     }
@@ -555,25 +560,15 @@ fn youtube_kind(yt: &cv_actions::pipelines::YoutubePipeline, body: &str) -> Stri
 }
 
 /// Step 2's kind rules: the clip's kind (first match wins, module doc) and the publication filing
-/// writes when absent (that of the record that gave the kind; none for the fallbacks).
+/// writes when absent (that of the record that gave the kind; none for the fallbacks). Reads the
+/// config alone, so the read-only facts path ([`filing_pending`]) shares it.
 fn kind_rules(
-    ctx: &StepCtx<'_>,
-    clip: &Clip,
-    body: &str,
-) -> Result<(Option<String>, Option<String>), StepError> {
-    kind_rules_of(ctx.config, clip, body, false)
-}
-
-/// [`kind_rules`] over the config alone (it reads nothing else); `quiet` logs an undefined serial
-/// kind at debug instead of warning (the read-only facts path).
-fn kind_rules_of(
     config: &ConfigSet,
     clip: &Clip,
     body: &str,
-    quiet: bool,
 ) -> Result<(Option<String>, Option<String>), StepError> {
     let sources: &SourcesConfig = config.sources();
-    if let Some((kind, p)) = record_kind(sources, clip, |k| kind_def(config, k).is_ok(), quiet) {
+    if let Some((kind, p)) = record_kind(sources, clip, |k| kind_def(config, k).is_ok()) {
         let publication = Some(p.publication().trim().to_owned()).filter(|p| !p.is_empty());
         return Ok((Some(kind), publication));
     }
@@ -589,13 +584,12 @@ fn kind_rules_of(
 
 /// The first record of [`SourcesConfig::matches`] for the clip that gives a kind, with that kind:
 /// a host match files as [`Publication::kind_or_blog`]; a prefix or author match needs a `kind`
-/// that `is_kind`, else it is skipped with a warning (never coerced).
-/// `quiet` logs a skipped row at debug instead of warning (the read-only facts path).
+/// that `is_kind`, else it is skipped with a debug log (never coerced; the read-only facts path
+/// evaluates it on every read, so it never warns).
 pub(in crate::steps) fn record_kind<'a>(
     sources: &'a SourcesConfig,
     clip: &Clip,
     is_kind: impl Fn(&str) -> bool,
-    quiet: bool,
 ) -> Option<(String, &'a Publication)> {
     let authors: Vec<&str> = clip.authors.iter().map(String::as_str).collect();
     sources
@@ -607,11 +601,7 @@ pub(in crate::steps) fn record_kind<'a>(
                 if is_kind(kind) {
                     Some((kind.to_owned(), p))
                 } else {
-                    if quiet {
-                        tracing::debug!(serial = %p.name, %kind, "auto_file: serial row kind is not defined in kinds.toml; row skipped");
-                    } else {
-                        tracing::warn!(serial = %p.name, %kind, "auto_file: serial row kind is not defined in kinds.toml; row skipped");
-                    }
+                    tracing::debug!(serial = %p.name, %kind, "auto_file: serial row kind is not defined in kinds.toml; row skipped");
                     None
                 }
             }

@@ -997,7 +997,7 @@ fn every_site(sources: &str, fm: &str, tracked: Option<&str>) -> [Option<String>
     [
         s.by_note(&authors, &clip.source)
             .map(|p| p.publication().to_owned()),
-        record_kind(&s, &clip, |k| k == "post" || k == "fanfic", false)
+        record_kind(&s, &clip, |k| k == "post" || k == "fanfic")
             .map(|(_, p)| p.publication().to_owned()),
         decide_publication(&s, &[], &d, tracked).map(|(p, _)| p),
         publication_for(&s, &[], &clip, tracked),
@@ -1086,6 +1086,56 @@ fn filing_eligibility_covers_day_folder_clips() {
         e.read(&p).as_deref(),
         Some(clip.as_str()),
         "nothing written"
+    );
+}
+
+/// Plan tn-review-2026-11-28-remediation WP-R7 (A9): `already_filed` and `filing_pending` share
+/// one `filed_as`. They differed on a kind with no `folder`: the step never read such a note as
+/// filed, while the facts read a tagged one as filed. The one predicate gives the step's answer:
+/// filing is pending. A placeholder folder keeps each caller's resolution (the step expands it,
+/// the facts judge by tags), so a tagged note in an earlier day folder still reads filed.
+#[test]
+fn a_kind_without_a_folder_is_never_filed() {
+    use super::auto_file::filing_pending;
+    let p = "notes/Ch8.md";
+    let tagged = doc(
+        "source: https://saga.example/ch8\ntags:\n  - clippings\n  - fanfic\n",
+        &words("g", 0, 30),
+    );
+    let e = world(&[(p, tagged.clone())]);
+    let ex = |n: &str| -> String {
+        std::fs::read_to_string(format!(
+            "{}/../../config/examples/{n}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    let kinds = ex("kinds.toml");
+    let kinds = kinds.replacen(
+        "works = true\nfolder = \"{period.day}\"\n",
+        "works = true\n",
+        1,
+    );
+    assert!(
+        !kinds.contains("works = true\nfolder"),
+        "fanfic's folder removed"
+    );
+    let (actions, captures) = (ex("actions.toml"), ex("captures.toml"));
+    let folderless = config_of(&[
+        ("actions.toml", &actions),
+        ("kinds.toml", &kinds),
+        ("captures.toml", &captures),
+        ("agents.toml", &ex("agents.toml")),
+        ("providers.toml", &ex("providers.toml")),
+        ("sources.toml", SOURCES),
+    ]);
+    assert!(
+        filing_pending(&folderless, p, &tagged),
+        "no folder: not filed"
+    );
+    assert!(
+        !filing_pending(&e.config, "daily/day/2020-01-01/Ch8.md", &tagged),
+        "a placeholder folder is judged by tags alone"
     );
 }
 

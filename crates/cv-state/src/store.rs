@@ -24,7 +24,7 @@ use crate::job::{
 use crate::migrate;
 use crate::query::{self, ListQuery, StatusCount};
 use crate::telemetry::{self, WaitCause};
-use cv_protocol::BreakerState;
+use cv_protocol::{BreakerState, NoteId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -219,6 +219,31 @@ impl StateDb {
         crate::runner_state::record_schedule_run(&tx, action_id, now_ms)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// An intake retry (plan tn-review-2026-11-28-remediation WP-R7, A13): deletes every stage
+    /// outcome row of `clear` (none when `None`: the note has no id yet) and enqueues `job`, in
+    /// one transaction, so a failed enqueue leaves the rows in place. Returns the enqueue outcome
+    /// and how many rows went.
+    pub fn enqueue_clearing_outcomes(
+        &mut self,
+        job: NewJob,
+        clear: Option<NoteId>,
+        now_ms: i64,
+    ) -> Result<(EnqueueOutcome, usize)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cleared = match clear {
+            Some(id) => tx.execute(
+                "DELETE FROM stage_outcomes WHERE note_id = ?1",
+                [crate::note_ids::to_i64(id)],
+            )?,
+            None => 0,
+        };
+        let out = Self::enqueue_tx(&tx, job, now_ms)?;
+        tx.commit()?;
+        Ok((out, cleared))
     }
 
     fn enqueue_tx(

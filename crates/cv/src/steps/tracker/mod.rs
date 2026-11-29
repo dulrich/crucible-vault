@@ -74,11 +74,16 @@ pub fn record(
     c: &Candidate,
     outcome: TrackerOutcome,
 ) -> Result<bool, StepError> {
-    record_with(ctx, c, outcome, None, None, None)
+    record_with(ctx, c, outcome, None, None, None, None)
 }
 
 /// [`record`] with the blog automatable evidence (`full_body`, WP-8), the importance `score`
 /// (WP-10) and a captured note's vault-relative path (`Note` outcomes, round-5 WP-11).
+///
+/// Every recording ends with the capture follow-up
+/// ([`super::tier_close::close_or_admit`]): the row closes when it is above its publication's
+/// tier, otherwise `admit` (a note in its final form) has its stages admitted. A row of no known
+/// publication never closes, so the follow-up is a no-op for it unless `admit` names a note.
 pub(crate) fn record_with(
     ctx: &StepCtx<'_>,
     c: &Candidate,
@@ -86,8 +91,10 @@ pub(crate) fn record_with(
     full_body: Option<bool>,
     score: Option<f64>,
     note_path: Option<String>,
+    admit: Option<&str>,
 ) -> Result<bool, StepError> {
-    ctx.state()
+    let inserted = ctx
+        .state()
         .insert_tracker_item(&TrackerItem {
             source_kind: c.source_kind.clone(),
             source_key: c.source_key.clone(),
@@ -107,7 +114,9 @@ pub(crate) fn record_with(
             complete: c.complete,
             full_word_count: c.full_word_count,
         })
-        .map_err(StepError::from)
+        .map_err(StepError::from)?;
+    super::tier_close::close_or_admit(ctx, &c.source_kind, &c.source_key, &c.item_id, admit);
+    Ok(inserted)
 }
 
 /// Name self-heal (plan `intake-view-source-length` WP-1): fills `source_name` on every row of
@@ -309,10 +318,10 @@ fn record_emitted(
     score: Option<f64>,
 ) -> Result<(), StepError> {
     if !cancelled {
-        record_with(ctx, c, TrackerOutcome::Line, full_body, score, None)?;
+        record_with(ctx, c, TrackerOutcome::Line, full_body, score, None, None)?;
         return Ok(());
     }
-    if record_with(ctx, c, TrackerOutcome::Ignored, full_body, None, None)? {
+    if record_with(ctx, c, TrackerOutcome::Ignored, full_body, None, None, None)? {
         ctx.state().set_tracker_item_status(
             &c.source_kind,
             &c.source_key,

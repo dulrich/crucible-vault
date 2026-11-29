@@ -23,9 +23,9 @@
 use cv_actions::SourcesConfig;
 use cv_actions::sources::Tier;
 use cv_ingest::access::{Access, stored_above_tier};
-use cv_ingest::stage::{NOT_PURCHASED, OutcomeKind, Stage};
-use cv_protocol::{NoteId, TrackerOutcome};
-use cv_state::{IntakeRead, StageOutcomeRow, StateDb, TrackerItem};
+use cv_ingest::stage::NOT_PURCHASED;
+use cv_protocol::TrackerOutcome;
+use cv_state::{IntakeRead, StateDb, TrackerItem};
 use serde::Serialize;
 
 use super::{StepCtx, StepError};
@@ -86,53 +86,39 @@ pub(crate) struct Closed {
     pub(crate) notes: u32,
 }
 
-/// Records the not-purchased skip of every stage for note `note_id`.
-fn record_skips(db: &mut StateDb, note_id: NoteId) -> Result<(), StepError> {
-    let now = crate::now_ms();
-    for stage in Stage::ALL {
-        db.upsert_stage_outcome(&StageOutcomeRow {
-            note_id,
-            stage,
-            outcome: OutcomeKind::Skipped,
-            reason: NOT_PURCHASED.to_owned(),
-            attempts: 0,
-            fingerprint: String::new(),
-            first_ms: now,
-            updated_ms: now,
-        })?;
-    }
-    Ok(())
-}
-
-/// Closes the note at `path` when its rows close it (module doc); `dry` writes nothing.
+/// Closes the note at `path` when its rows close it (module doc); `dry` writes nothing. The
+/// ticks and the stage skips are one transaction ([`StateDb::close_tracker_note`]).
 pub(crate) fn close_note(ctx: &StepCtx<'_>, path: &str, dry: bool) -> Result<Closed, StepError> {
     let rows = ctx.state().tracker_items_for_note(path)?;
     if !note_closes(ctx.config.sources(), &rows) {
         return Ok(Closed::default());
     }
-    if !dry
-        && let Some(w) = &ctx.writer
+    if dry {
+        let db = ctx.state();
+        let mut open = 0;
+        for r in &rows {
+            open += u32::from(is_open(&db, r)?);
+        }
+        return Ok(Closed {
+            rows: open,
+            notes: 1,
+        });
+    }
+    if let Some(w) = &ctx.writer
         && let Err(e) = w.bind_note(path)
     {
         tracing::info!(path, error = %e, "tier close: note not bound");
     }
     let mut db = ctx.state();
-    let mut out = Closed { rows: 0, notes: 1 };
-    for r in &rows {
-        if is_open(&db, r)? {
-            out.rows += 1;
-            if !dry {
-                db.set_tracker_item_status(&r.source_kind, &r.source_key, &r.item_id, Some('x'))?;
-            }
-        }
+    let id = IntakeRead::live_note_id(&*db, path)?;
+    if id.is_none() {
+        tracing::info!(path, "tier close: note has no id; stages not recorded");
     }
-    if !dry {
-        match IntakeRead::live_note_id(&*db, path)? {
-            Some(id) => record_skips(&mut db, id)?,
-            None => tracing::info!(path, "tier close: note has no id; stages not recorded"),
-        }
-    }
-    Ok(out)
+    let ticked = db.close_tracker_note(&rows, id, NOT_PURCHASED, crate::now_ms())?;
+    Ok(Closed {
+        rows: ticked,
+        notes: 1,
+    })
 }
 
 /// Closes the row `(kind, key, item)` (and its note, [`close_note`]) when it is above its tier.
