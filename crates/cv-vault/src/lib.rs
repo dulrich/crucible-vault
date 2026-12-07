@@ -34,4 +34,4 @@ pub use trash::{
     TrashRecord, TrashTarget, cv_owned_system_entries,
 };
 pub use watcher::{EventKind, Origin, Resync, VaultEvent, WatchConfig};
-pub use writer::{RenameOutcome, VaultWriter};
+pub use writer::{GenerationSink, RenameOutcome, VaultWriter};

@@ -101,6 +101,13 @@ fn an_external_gitignore_edit_walks_the_vault_once() {
     std::fs::write(vault.path().join("b.md"), "# B\n").unwrap();
     let (wh, rx) = spawn(vault.path(), idx.path());
     let g0 = wh.call(|w| w.index().generation().unwrap()).unwrap();
+    let (gtx, grx) = std::sync::mpsc::channel();
+    wh.call(move |w| {
+        w.set_generation_sink(Box::new(move |n| {
+            let _ = gtx.send(n);
+        }))
+    })
+    .unwrap();
     let before = cv_index::walk_count(vault.path());
     std::fs::write(vault.path().join(".gitignore"), "b.md\n").unwrap();
     let end = Instant::now() + Duration::from_secs(5);
@@ -117,7 +124,9 @@ fn an_external_gitignore_edit_walks_the_vault_once() {
         .call(|w| w.ignore_rebuild(Origin::External))
         .unwrap()
         .unwrap();
-    assert!(g > g0, "a new generation is published ({g0} -> {g})");
+    assert!(g > g0, "a new generation is committed ({g0} -> {g})");
+    // The writer's one publisher announced it exactly once (the resync's rebuild, reused here).
+    assert_eq!(grx.try_iter().collect::<Vec<_>>(), vec![g]);
     while rx.recv_timeout(DEB * 5).is_ok() {}
     let indexed = wh
         .call(|w| w.index().query().file("b.md").unwrap().is_some())

@@ -826,6 +826,97 @@ async fn write_attachment_is_content_addressed_and_idempotent() {
     d.shutdown().await.unwrap();
 }
 
+/// Every `IndexGeneration` up to a quiet second after the first (waits up to 10 s for that): the
+/// sequence is strictly increasing (no repeat, never backwards) and ends at the current generation
+/// (plan index-generation-always-published I1/I2).
+fn generations(sub: &mut Client, base: &std::path::Path) -> Vec<u64> {
+    let Notification::IndexGeneration { n } =
+        wait_for(sub, |x| matches!(x, Notification::IndexGeneration { .. }))
+    else {
+        unreachable!()
+    };
+    let mut seen = vec![n];
+    while let Some(x) = sub.next_notification(Duration::from_millis(1000)).unwrap() {
+        if let Notification::IndexGeneration { n } = x {
+            seen.push(n);
+        }
+    }
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    assert_eq!(
+        Some(*seen.last().unwrap()),
+        cv_index::current_generation(base).unwrap(),
+        "{seen:?}"
+    );
+    seen
+}
+
+/// Plan index-generation-always-published (a): a `.gitignore` in a skipped folder rebuilds the
+/// index without emitting a vault event; the generation is still published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skipped_dir_gitignore_publishes_its_generation() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.vault().join(".obsidian")).unwrap();
+    let d = start(&env).await;
+    let mut sub = client(&env);
+    sub.request(Request::Subscribe(SubscribeParams {
+        topics: vec![Topic::IndexGeneration],
+    }))
+    .unwrap();
+    let base = PathBuf::from(&env.vars["CV_INDEX_DB"]);
+    let g0 = cv_index::current_generation(&base).unwrap().unwrap();
+    std::fs::write(env.vault().join(".obsidian/.gitignore"), "x\n").unwrap();
+    let seen = generations(&mut sub, &base);
+    assert!(seen[0] > g0, "{g0} then {seen:?}");
+    drop(sub);
+    d.shutdown().await.unwrap();
+}
+
+/// Plan index-generation-always-published (c): a view whose reader is open before a case-(a)
+/// rebuild shows a frontmatter boolean flipped after it (the reader follows the new generation).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn view_follows_a_skipped_dir_gitignore_rebuild() {
+    let env = Env::new();
+    let views = PathBuf::from(&env.vars["CV_CONFIG_DIR"]).join("views");
+    std::fs::create_dir_all(&views).unwrap();
+    std::fs::write(
+        views.join("d.toml"),
+        "[[views]]\ntype='table'\nname='Done'\nfilters='note.done == true'\norder=['file.name']\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.vault().join(".obsidian")).unwrap();
+    std::fs::write(env.vault().join("flip.md"), "---\ndone: false\n---\n# F\n").unwrap();
+    let d = start(&env).await;
+    let c = client(&env);
+    let mut sub = client(&env);
+    sub.request(Request::Subscribe(SubscribeParams {
+        topics: vec![Topic::IndexGeneration],
+    }))
+    .unwrap();
+    let run = || {
+        c.request(Request::ViewRun(ViewRunParams {
+            view_id: "d#Done".into(),
+            this_path: None,
+            sort: None,
+            select: None,
+        }))
+        .unwrap()
+        .to_string()
+    };
+    // The view reader opens now, on the start-up generation.
+    assert!(!run().contains("flip.md"));
+    let base = PathBuf::from(&env.vars["CV_INDEX_DB"]);
+    std::fs::write(env.vault().join(".obsidian/.gitignore"), "x\n").unwrap();
+    generations(&mut sub, &base);
+    std::fs::write(env.vault().join("flip.md"), "---\ndone: true\n---\n# F\n").unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !run().contains("flip.md") {
+        assert!(Instant::now() < end, "the view still shows the stale index");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop((c, sub));
+    d.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gitignore_change_rebuilds_index() {
     let env = Env::new();
@@ -847,20 +938,13 @@ async fn gitignore_change_rebuilds_index() {
             .is_some()
     };
     std::fs::write(env.vault().join(".gitignore"), "drop/\n").unwrap();
-    let Notification::IndexGeneration { n } = wait_for(&mut sub, |x| {
-        matches!(x, Notification::IndexGeneration { .. })
-    }) else {
-        unreachable!()
-    };
+    let first = generations(&mut sub, &base);
+    let n = *first.last().unwrap();
     assert!(!has(n, "drop/x.md") && has(n, "a.md"));
     std::fs::remove_file(env.vault().join(".gitignore")).unwrap();
-    let Notification::IndexGeneration { n } = wait_for(
-        &mut sub,
-        |x| matches!(x, Notification::IndexGeneration { n: m } if *m > n),
-    ) else {
-        unreachable!()
-    };
-    assert!(has(n, "drop/x.md"));
+    let second = generations(&mut sub, &base);
+    assert!(second[0] > n, "{first:?} then {second:?}");
+    assert!(has(*second.last().unwrap(), "drop/x.md"));
     drop(sub);
     d.shutdown().await.unwrap();
 }

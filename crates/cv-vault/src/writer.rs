@@ -79,9 +79,20 @@ pub struct VaultWriter {
     /// seed at start-up, its resync after a `.gitignore` rebuild): one walk serves both.
     walked: Option<Vec<DiscoveredFile>>,
     /// The generation the watcher's resync rebuilt for a `.gitignore` change, until the event
-    /// bridge publishes it ([`Self::ignore_rebuild`]).
+    /// bridge's [`Self::ignore_rebuild`] takes it instead of rebuilding again. Publication is
+    /// not its job: every committed generation goes through [`Self::publish_generation`].
     ignore_generation: Option<u64>,
+    /// The one publisher of committed generations (plan index-generation-always-published).
+    generation_sink: Option<GenerationSink>,
+    /// The newest generation handed to `generation_sink` (or the baseline at install), so an
+    /// older one is never announced after a newer one.
+    published_generation: u64,
 }
+
+/// Receives each index generation the writer commits after [`VaultWriter::set_generation_sink`]
+/// (the daemon broadcasts `index_generation{n}`), strictly increasing. Runs on the writer
+/// thread: it must only hand the number off (e.g. a channel send), never block.
+pub type GenerationSink = Box<dyn FnMut(u64) + Send>;
 
 /// Receives each [`TrashRecord`] right after its move (the daemon persists it to `trash_entries`).
 /// Runs on the writer thread: it must only hand the record off (e.g. a channel send), never block.
@@ -114,6 +125,8 @@ impl VaultWriter {
             watch_resync: None,
             walked: None,
             ignore_generation: None,
+            generation_sink: None,
+            published_generation: 0,
         }
     }
 
@@ -232,7 +245,10 @@ impl VaultWriter {
     fn rebuilt_or_reopened(&mut self, r: cv_index::Result<u64>) -> Result<u64> {
         let root = self.fs.root().to_path_buf();
         match r {
-            Ok(g) => Ok(g),
+            Ok(g) => {
+                self.publish_generation(g);
+                Ok(g)
+            }
             Err(e) => {
                 let base = self.index.base_path().to_path_buf();
                 match Index::open(&base) {
@@ -245,11 +261,34 @@ impl VaultWriter {
                             }
                         }
                         self.index = i;
+                        // Recovery may adopt a generation newer than the last announced one.
+                        if let Ok(g) = self.index.generation() {
+                            self.publish_generation(g);
+                        }
                     }
                     Err(e2) => tracing::warn!(error = %e2, "reopening index after failed rebuild"),
                 }
                 Err(e.into())
             }
+        }
+    }
+
+    /// Installs the generation publisher. The current generation (the one `open` created or
+    /// reopened) is the baseline and is not announced; each later commit newer than the last
+    /// announced generation is.
+    pub fn set_generation_sink(&mut self, sink: GenerationSink) {
+        self.published_generation = self.index.generation().unwrap_or(0);
+        self.generation_sink = Some(sink);
+    }
+
+    /// Hands `g` to the generation sink when it is newer than the last one announced.
+    fn publish_generation(&mut self, g: u64) {
+        if g <= self.published_generation {
+            return;
+        }
+        if let Some(sink) = &mut self.generation_sink {
+            self.published_generation = g;
+            sink(g);
         }
     }
 

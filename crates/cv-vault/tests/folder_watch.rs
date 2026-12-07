@@ -284,6 +284,14 @@ fn a_gitignore_edit_inside_a_linked_subtree_updates_ownership() {
     fw.put("n.md", "N");
     fw.link(fw.repo.path(), "ext");
     let (wh, rx) = fw.spawn();
+    let g0 = wh.call(|w| w.index().generation().unwrap()).unwrap();
+    let (gtx, grx) = std::sync::mpsc::channel();
+    wh.call(move |w| {
+        w.set_generation_sink(Box::new(move |n| {
+            let _ = gtx.send(n);
+        }))
+    })
+    .unwrap();
     let owned = |wh: &WriterHandle| {
         wh.call(|w| w.index().ownership().canonical_of("ext/sub").is_some())
             .unwrap()
@@ -295,6 +303,12 @@ fn a_gitignore_edit_inside_a_linked_subtree_updates_ownership() {
         let _ = rx.recv_timeout(DEB);
     }
     assert!(!owned(&wh), "ext/sub still owned after the .gitignore edit");
+    // The rebuild was published without waiting for any event, newer each time.
+    let gens: Vec<u64> = grx.try_iter().collect();
+    assert!(!gens.is_empty() && gens[0] > g0, "{g0} then {gens:?}");
+    assert!(gens.windows(2).all(|w| w[0] < w[1]), "{gens:?}");
+    let current = wh.call(|w| w.index().generation().unwrap()).unwrap();
+    assert_eq!(gens.last(), Some(&current));
     drain(&rx);
     fw.put("sub/s2.md", "S2");
     fw.put("n2.md", "N2");

@@ -23,7 +23,8 @@ pub(super) fn start_event_bridge(
 }
 
 /// One vault event → `file_changed` notifications (published at once), a non-blocking send to
-/// read-sync ([`read_sync::read_sync_listener`]), plus a `.gitignore` rebuild.
+/// read-sync ([`read_sync::read_sync_listener`]), plus a `.gitignore` rebuild (published by the
+/// writer's generation sink).
 fn forward(
     weak: &std::sync::Weak<Shared>,
     events: &broadcast::Sender<Notification>,
@@ -44,11 +45,10 @@ fn forward(
     if ignore_changed && let Some(w) = weak.upgrade().and_then(|s| s.writer()) {
         // One discovery serves the rebuild and the watch refresh (the watcher's one resync seam,
         // plan folder-links-follow WP-2b, cycle-1 M2): for an external edit the watcher's resync
-        // already rebuilt from it; the generation is published either way (audit M9).
+        // already rebuilt from it. The writer publishes the generation itself (plan
+        // index-generation-always-published, I2).
         match w.call(move |vw| vw.ignore_rebuild(origin)) {
-            Ok(Ok(n)) => {
-                let _ = events.send(Notification::IndexGeneration { n });
-            }
+            Ok(Ok(_)) => {}
             Ok(Err(e)) => {
                 tracing::error!(error = %e, "index rebuild after .gitignore change failed");
             }

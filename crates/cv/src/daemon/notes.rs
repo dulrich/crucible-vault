@@ -38,14 +38,11 @@ impl Shared {
         }
     }
 
-    /// Rebuilds the index; on success broadcasts `index_generation{n}`. On failure the writer
+    /// Rebuilds the index; the writer's generation sink broadcasts `index_generation{n}`. On failure the writer
     /// has already re-opened the newest generation (`VaultWriter::rebuild`); the error is logged.
     pub async fn rebuild_index(&self) -> Result<u64, RpcError> {
         match self.with_writer(|w| w.rebuild()).await? {
-            Ok(n) => {
-                self.publish(Notification::IndexGeneration { n });
-                Ok(n)
-            }
+            Ok(n) => Ok(n),
             Err(e) => {
                 tracing::error!(error = %e, "index rebuild failed; writer reopened current");
                 Err(rpc_from_vault(e))

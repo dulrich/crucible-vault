@@ -215,6 +215,13 @@ impl Daemon {
         // writer thread at the same transition sites (the sink above); rows whose file vanished
         // while the daemon was down are retired here.
         crate::note_id::install(&writer, &state);
+        // Plan index-generation-always-published: the writer is the one publisher of every
+        // generation it commits from here on (the one `open` produced is the baseline `hello`
+        // reports). A broadcast send never blocks the writer thread.
+        let gen_events = events.clone();
+        writer.set_generation_sink(Box::new(move |n| {
+            let _ = gen_events.send(Notification::IndexGeneration { n });
+        }));
         let (handle, vault_events, writer_join) =
             cv_vault::spawn_writer_with_watcher(writer, opts.watch).context("starting writer")?;
         let views = ViewRegistry::start(

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- Views and the editor no longer keep showing a stale index after the daemon rebuilds its index on its own (for example after a `.gitignore` change in a hidden folder such as `.obsidian/`): every rebuild is now announced, so a daemon restart is no longer needed to recover.
+
 ## 1.7.2 — 2026-11-28
 
 ### Changed
