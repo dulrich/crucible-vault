@@ -190,9 +190,9 @@ printf "%d %d %d %d %d\n", $main, $v[0] // 0, $v[1] // 0, $sum, scalar @v;
 ```
 {
  "variants": [
-  {"name": "base-a", "group": "base-a", "argv": ["sh", "<code-root>/crucible-vault/runs/spike/glibc-mxfast/run-block.sh", "base"]},
-  {"name": "base-b", "group": "base-b", "argv": ["sh", "<code-root>/crucible-vault/runs/spike/glibc-mxfast/run-block.sh", "base"]},
-  {"name": "mx0", "group": "mx0", "argv": ["sh", "<code-root>/crucible-vault/runs/spike/glibc-mxfast/run-block.sh", "mx0"]}
+  {"name": "base-a", "group": "base-a", "argv": ["sh", "docs/spikes/glibc-mxfast/run-block.sh", "base"]},
+  {"name": "base-b", "group": "base-b", "argv": ["sh", "docs/spikes/glibc-mxfast/run-block.sh", "base"]},
+  {"name": "mx0", "group": "mx0", "argv": ["sh", "docs/spikes/glibc-mxfast/run-block.sh", "mx0"]}
  ],
  "invocations": 30, "warmup": 1, "padMax": 0,
  "aa": ["base-a", "base-b"], "baseline": "base-a", "seed": 20261115,
@@ -213,8 +213,8 @@ printf "%d %d %d %d %d\n", $main, $v[0] // 0, $v[1] // 0, $sum, scalar @v;
 
 ```
 {"variants": [
-  {"name": "status30", "group": "status30", "argv": ["env", "BADMIB=66", "sh", "<code-root>/crucible-vault/runs/spike/glibc-mxfast/run-block.sh", "base"]},
-  {"name": "nostatus", "group": "nostatus", "argv": ["env", "BADMIB=66", "NOSTATUS=1", "sh", "<code-root>/crucible-vault/runs/spike/glibc-mxfast/run-block.sh", "base"]}],
+  {"name": "status30", "group": "status30", "argv": ["env", "BADMIB=66", "sh", "docs/spikes/glibc-mxfast/run-block.sh", "base"]},
+  {"name": "nostatus", "group": "nostatus", "argv": ["env", "BADMIB=66", "NOSTATUS=1", "sh", "docs/spikes/glibc-mxfast/run-block.sh", "base"]}],
  "invocations": 8, "warmup": 0, "padMax": 0, "baseline": "status30", "seed": 20261111,
  "metrics": {"bad_i30": {"kind": "rate", "better": "lower"}, "bad_i60": {"kind": "rate", "better": "lower"}, "bad_i90": {"kind": "rate", "better": "lower"}, "bad_i120": {"kind": "rate", "better": "lower"}, "bad_poke": {"kind": "rate", "better": "lower"}}}
 ```
