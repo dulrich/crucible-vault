@@ -10,7 +10,7 @@ publish.workspace = true
 # WPs never edit manifests or Cargo.lock. A bump is a deliberate change of its own.
 thiserror = "=2.0.21"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 tracing = "=0.1.44"
 regex = "=1.13.1"
 cv-providers = { path = "../cv-providers" }

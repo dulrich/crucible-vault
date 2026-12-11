@@ -9,7 +9,7 @@ publish.workspace = true
 # Exact `=x.y.z` pins, all declared up front at WP-1 of `plans/v0-core-daemon.md` so later
 # WPs never edit manifests or Cargo.lock. A bump is a deliberate change of its own.
 thiserror = "=2.0.21"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 tracing = "=0.1.44"
 sha2 = "=0.11.1"

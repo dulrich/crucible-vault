@@ -13,7 +13,7 @@ publish.workspace = true
 # is crate-private, so the evaluator needs its own read-only connection on the generation file.
 thiserror = "=2.0.21"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 toml = "=1.1.8"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
