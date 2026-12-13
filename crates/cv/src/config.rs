@@ -35,7 +35,11 @@ pub struct Config {
     /// `CV_SOCKET`.
     pub socket: PathBuf,
     /// `CV_OPEN_CMD`: optional program run with the absolute note path on an unclaimed
-    /// `obsidian://open` (never through a shell).
+    /// `obsidian://open` (never through a shell). The daemon spawns it, so it inherits the
+    /// hardened `crucible-vault.service` sandbox (read-only home except the vault/state dirs,
+    /// `NoNewPrivileges`, syscall filter): no writes elsewhere, no setuid helpers. Before setting
+    /// it, probe the program under the unit's properties (`systemd-run --user -p …`), or point it
+    /// at a launcher that hands off outside the daemon (`systemd-run --user`, D-Bus).
     pub open_cmd: Option<PathBuf>,
     /// `CV_CLIPBOARD_CMD`: program + whitespace-separated args (default [`DEFAULT_CLIPBOARD_CMD`]
     /// when `WAYLAND_DISPLAY` is set, else [`DEFAULT_CLIPBOARD_CMD_X11`]).
