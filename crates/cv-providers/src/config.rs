@@ -153,9 +153,12 @@ impl ProvidersConfig {
                 )));
             }
             if let Some(h) = &p.auth_header {
-                if p.kind != ProviderKind::Anthropic {
+                if !matches!(
+                    p.kind,
+                    ProviderKind::Anthropic | ProviderKind::OpenaiCompatible
+                ) {
                     return Err(ProviderError::Config(format!(
-                        "provider {:?}: `auth_header` is only supported on kind \"anthropic\"",
+                        "provider {:?}: `auth_header` is only supported on kinds \"anthropic\" and \"openai-compatible\"",
                         p.id
                     )));
                 }
@@ -242,6 +245,18 @@ command = "codex"
     }
 
     #[test]
+    fn openai_compatible_accepts_auth_header() {
+        let cfg = ProvidersConfig::from_toml(
+            "[[provider]]\nid = \"a\"\nkind = \"openai-compatible\"\nauth_header = \"x-gateway-key\"",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.get("a").unwrap().auth_header.as_deref(),
+            Some("x-gateway-key")
+        );
+    }
+
+    #[test]
     fn rejects_bad_configs() {
         for bad in [
             "[[provider]]\nid = \"a\"\nkind = \"bogus\"",
@@ -251,7 +266,8 @@ command = "codex"
             "[[provider]]\nid = \"c\"\nkind = \"cli\"",
             "[[provider]]\nid = \"a\"\nkind = \"anthropic\"\nauth_header = \"\"",
             "[[provider]]\nid = \"a\"\nkind = \"anthropic\"\nauth_header = \"x gateway\"",
-            "[[provider]]\nid = \"a\"\nkind = \"openai-compatible\"\nauth_header = \"x-gateway-key\"",
+            "[[provider]]\nid = \"a\"\nkind = \"ollama\"\nauth_header = \"x-gateway-key\"",
+            "[[provider]]\nid = \"a\"\nkind = \"openai-compatible\"\nauth_header = \"\"",
         ] {
             assert!(
                 matches!(

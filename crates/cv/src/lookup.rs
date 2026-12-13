@@ -244,6 +244,11 @@ impl Lookups {
                 .collect(),
             live: false,
         };
+        // A provider that declares `models` is bounded to them: a gateway's full listing (labels,
+        // utility rows, other protocols) must never populate its picker, so discovery is skipped.
+        if !p.models.is_empty() {
+            return Ok(declared());
+        }
         let key = resolve_api_key(p, &self.secrets).ok().flatten();
         let client = self.client()?;
         match catalog::list_models(&client, p, key.as_deref()).await {
@@ -373,6 +378,59 @@ mod tests {
             error_codes::NOT_FOUND
         );
         assert!(l.geocode("  ").await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Loopback server answering every request with a `/v1/models`-style listing; returns the
+    /// base url and a request counter.
+    async fn gateway() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                h.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"label-a"},{"id":"bge-m3"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (url, hits)
+    }
+
+    #[tokio::test]
+    async fn declared_models_bound_the_picker_and_undeclared_still_discover() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("cv-lookup-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, hits) = gateway().await;
+        std::fs::write(
+            dir.join("providers.toml"),
+            format!(
+                "[[provider]]\nid = \"bounded\"\nkind = \"openai-compatible\"\nbase_url = \"{url}\"\nmodels = [{{ id = \"bge-m3\" }}]\n\n[[provider]]\nid = \"open\"\nkind = \"openai-compatible\"\nbase_url = \"{url}\"\n"
+            ),
+        )
+        .unwrap();
+        let l = service(&dir);
+        let r = l.models("bounded").await.unwrap();
+        let ids: Vec<&str> = r.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((r.live, ids), (false, vec!["bge-m3"]));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let r = l.models("open").await.unwrap();
+        let ids: Vec<&str> = r.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((r.live, ids), (true, vec!["label-a", "bge-m3"]));
+        assert!(hits.load(Ordering::SeqCst) > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

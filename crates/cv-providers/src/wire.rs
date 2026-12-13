@@ -63,12 +63,20 @@ pub fn base_url(p: &ProviderConfig) -> String {
         .to_owned()
 }
 
-fn json_headers(bearer: Option<&str>) -> Vec<(String, String)> {
+/// The credential header of an openai-compatible request: `Authorization: Bearer <key>`, or the
+/// provider's `auth_header` carrying the bare key (no Bearer, no `Authorization`) when set.
+/// `None` when no key is present (local servers may run without auth).
+pub fn key_header(p: &ProviderConfig, key: Option<&str>) -> Option<(String, String)> {
+    let k = key?;
+    Some(match p.auth_header.as_deref() {
+        Some(name) => (name.to_owned(), k.to_owned()),
+        None => ("authorization".to_owned(), format!("Bearer {k}")),
+    })
+}
+
+fn json_headers(p: &ProviderConfig, key: Option<&str>) -> Vec<(String, String)> {
     let mut h = vec![("content-type".to_owned(), "application/json".to_owned())];
-    // Local servers may run without auth; only send the header when a key is present.
-    if let Some(k) = bearer {
-        h.push(("authorization".to_owned(), format!("Bearer {k}")));
-    }
+    h.extend(key_header(p, key));
     h
 }
 
@@ -178,7 +186,7 @@ pub fn build_completion(
             };
             WireRequest {
                 url: format!("{base}/chat/completions"),
-                headers: json_headers(api_key),
+                headers: json_headers(p, api_key),
                 body: json!({
                     "model": model,
                     "messages": chat_messages(system, content, has_images),
@@ -266,7 +274,7 @@ pub fn build_completion(
             }
             WireRequest {
                 url: format!("{base}/api/chat"),
-                headers: json_headers(None),
+                headers: json_headers(p, None),
                 body: json!({
                     "model": model,
                     "messages": messages,
@@ -370,12 +378,12 @@ pub fn build_embed(
     match p.kind {
         ProviderKind::OpenaiCompatible => Ok(WireRequest {
             url: format!("{base}/embeddings"),
-            headers: json_headers(api_key),
+            headers: json_headers(p, api_key),
             body: json!({"model": model, "input": inputs}),
         }),
         ProviderKind::Ollama => Ok(WireRequest {
             url: format!("{base}/api/embed"),
-            headers: json_headers(None),
+            headers: json_headers(p, None),
             body: json!({"model": model, "input": inputs}),
         }),
         k => Err(ProviderError::Unsupported {
@@ -450,7 +458,7 @@ pub fn build_rerank(
 ) -> WireRequest {
     WireRequest {
         url: format!("{}/rerank", base_url(p)),
-        headers: json_headers(api_key),
+        headers: json_headers(p, api_key),
         body: json!({"model": model, "query": query, "documents": documents}),
     }
 }
@@ -687,6 +695,32 @@ mod image_wire_tests {
             names(&p),
             ["content-type", "x-gateway-key", "anthropic-version"]
         );
+    }
+
+    #[test]
+    fn openai_compatible_auth_header_replaces_bearer_on_every_request() {
+        let names = |p: &ProviderConfig| {
+            let reqs = [
+                build_completion(p, Some("k"), "m", "S", "U", &[], 7).unwrap(),
+                build_embed(p, Some("k"), "m", &["x".to_owned()]).unwrap(),
+                build_rerank(p, Some("k"), "m", "q", &["d".to_owned()]),
+            ];
+            reqs.map(|w| w.headers)
+        };
+        let bearer = ("authorization".to_owned(), "Bearer k".to_owned());
+        for h in names(&prov("openai-compatible")) {
+            assert_eq!(h.len(), 2);
+            assert!(h.contains(&bearer));
+        }
+        let mut p = prov("openai-compatible");
+        p.auth_header = Some("x-gateway-key".into());
+        for h in names(&p) {
+            assert!(h.contains(&("x-gateway-key".to_owned(), "k".to_owned())));
+            assert!(
+                !h.iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+            );
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::config::{ProviderConfig, ProviderKind};
 use crate::web::{FetchError, FetchRequest, WebClient, decode_json};
-use crate::wire::base_url;
+use crate::wire::{base_url, key_header};
 
 /// Breaker key for catalog fetches.
 pub const SERVICE: &str = "model-catalog";
@@ -104,13 +104,20 @@ fn host_root(base: &str) -> Option<String> {
     Some(root)
 }
 
-async fn get(client: &WebClient, url: &str, key: Option<&str>) -> Result<Vec<u8>, FetchError> {
+/// A discovery GET: the key goes under the provider's `auth_header` when set, else as Bearer.
+fn discovery_request<'a>(p: &ProviderConfig, url: &'a str, key: Option<&str>) -> FetchRequest<'a> {
     let mut req = FetchRequest::get(SERVICE, url);
-    if let Some(k) = key {
-        req.headers
-            .push(("authorization".to_owned(), format!("Bearer {k}")));
-    }
-    client.fetch(req).await
+    req.headers.extend(key_header(p, key));
+    req
+}
+
+async fn get(
+    client: &WebClient,
+    p: &ProviderConfig,
+    url: &str,
+    key: Option<&str>,
+) -> Result<Vec<u8>, FetchError> {
+    client.fetch(discovery_request(p, url, key)).await
 }
 
 /// Lists `p`'s models live. `Ok(None)` = the kind has no listing endpoint (anthropic, google,
@@ -124,17 +131,17 @@ pub async fn list_models(
     match p.kind {
         ProviderKind::OpenaiCompatible => {
             if let Some(root) = host_root(&base)
-                && let Ok(body) = get(client, &format!("{root}/api/v0/models"), key).await
+                && let Ok(body) = get(client, p, &format!("{root}/api/v0/models"), key).await
                 && let Ok(list) = parse_data_list(&body)
                 && !list.is_empty()
             {
                 return Ok(Some(list));
             }
-            let body = get(client, &format!("{base}/models"), key).await?;
+            let body = get(client, p, &format!("{base}/models"), key).await?;
             parse_data_list(&body).map(Some)
         }
         ProviderKind::Ollama => {
-            let body = get(client, &format!("{base}/api/tags"), None).await?;
+            let body = get(client, p, &format!("{base}/api/tags"), None).await?;
             parse_ollama_tags(&body).map(Some)
         }
         ProviderKind::Anthropic | ProviderKind::Google | ProviderKind::Cli => Ok(None),
@@ -153,6 +160,32 @@ mod tests {
         assert_eq!(m[0].display_name.as_deref(), Some("OpenAI: GPT-5"));
         assert_eq!(m[1].display_name, None);
         assert_eq!(m[2].display_name.as_deref(), Some("bge-m3-f16"));
+    }
+
+    #[test]
+    fn discovery_sends_named_header_without_bearer() {
+        let mk = |extra: &str| {
+            crate::config::ProvidersConfig::from_toml(&format!(
+                "[[provider]]\nid = \"p\"\nkind = \"openai-compatible\"\n{extra}"
+            ))
+            .unwrap()
+            .providers
+            .remove(0)
+        };
+        let plain = discovery_request(&mk(""), "http://h/models", Some("k"));
+        assert_eq!(
+            plain.headers,
+            [("authorization".to_owned(), "Bearer k".to_owned())]
+        );
+        let named = discovery_request(
+            &mk("auth_header = \"x-gateway-key\"\n"),
+            "http://h/models",
+            Some("k"),
+        );
+        assert_eq!(
+            named.headers,
+            [("x-gateway-key".to_owned(), "k".to_owned())]
+        );
     }
 
     #[test]

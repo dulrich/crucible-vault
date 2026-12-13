@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- `auth_header` is now accepted on `openai-compatible` providers (still rejected elsewhere): the key travels under that header, with no `Authorization: Bearer`, on every chat, embed, rerank and model-discovery request. Unset keeps the Bearer wire byte for byte.
+- A provider that declares `models` offers only those ids in the model picker (`lookup_models` skips live discovery for it), so a gateway's full `/v1/models` listing never populates it; providers without declared models discover as before.
+
 ### Security
 
 - tokio 1.53.2 → 1.53.3 (RUSTSEC-2026-0386; exact pins in `cv`, `editor`, `cv-providers`), rustix 1.1.5 → 1.1.6 (RUSTSEC-2026-0486); no behaviour change.
