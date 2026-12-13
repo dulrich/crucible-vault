@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Security
+
+- tokio 1.53.2 → 1.53.3 (RUSTSEC-2026-0386; exact pins in `cv`, `editor`, `cv-providers`), rustix 1.1.5 → 1.1.6 (RUSTSEC-2026-0486); no behaviour change.
+
 ## 1.7.4 — 2026-12-11
 
 ### Security
