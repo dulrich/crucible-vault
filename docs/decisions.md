@@ -345,3 +345,9 @@ Settled with the maintainer in the feature-planning stream. Questions came from 
 - **Rollout:** owner migration `0045` edits the live `actions.toml` and `schedules.toml` (stopped phase only; `file-as-kind`'s hand-off becomes `intake_admit` at the same step index so a checkpointed job resumes into admission); it does not touch `state.db` or `pipelines.toml`.
 - **Process:** WP-4 to WP-8 were each dispatched as two workers; the splits are dispatch decisions, not plan changes.
 - **Unchanged:** D32 (note identity is the note id), D36 (publication precedence), D39 Decisions 4 to 7 (match keys and learned hosts).
+
+## D41 — lru RUSTSEC-2026-0253 held until iced 0.15 (2026-12-13; user hold)
+
+- **Decision:** keep `lru` 0.16.4 (pulled in by `cryoglyph` 0.1.0 ← `iced_wgpu` 0.14.0) and do not patch `cryoglyph`; drop the hold at the iced 0.15 upgrade, whose `cryoglyph` takes `lru` ≥ 0.18.2.
+- **Not reachable:** the advisory is a panic-safety bug in `LruCache::pop(&k)`, which drops the key before unlinking the node, so a panicking key `Drop` leaves a dangling node. `cryoglyph` never calls `pop`; it evicts only through `pop_lru()`, which unlinks first. Its key, cosmic-text's `CacheKey`, is `Copy`, so it has no `Drop` that could panic. `cryoglyph` is `lru`'s only user here.
+- **Why not patch:** no `cryoglyph` release takes `lru` 0.18; upstream's fix (iced-rs/cryoglyph `a7a4b4b5`) sits on a branch that moved to wgpu 29+, which iced 0.14 (wgpu 27) cannot use. A vendored 0.1.0 with the one-line `lru` bump passed every gate, but it would be owned code for a bug that cannot be reached.
