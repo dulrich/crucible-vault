@@ -21,6 +21,12 @@ pub static MODEL: Record = Record {
                 choices: &["chat", "embed", "rerank"],
             },
         ),
+        field(
+            "wire_id",
+            "Wire id",
+            "Id sent to the server; absent = id",
+            Node::Str,
+        ),
     ],
     rules: &[],
     summary: None,

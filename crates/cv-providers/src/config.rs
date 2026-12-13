@@ -69,6 +69,10 @@ pub struct ModelConfig {
     /// Absent means chat-only (Crucible's legacy default, `providerRefs.test.mjs:182`); an
     /// explicit empty list means no capability.
     pub capabilities: Option<Vec<Capability>>,
+    /// The id sent on the wire instead of `id` (absent = `id`). Keeps a stored identifier stable
+    /// when the serving endpoint names the same model differently, e.g. the search index's
+    /// embedding space `bge-m3-f16` served by the router as `bge-m3`.
+    pub wire_id: Option<String>,
 }
 
 impl ModelConfig {
@@ -119,6 +123,13 @@ impl ProviderConfig {
     pub fn model(&self, id: &str) -> Option<&ModelConfig> {
         self.models.iter().find(|m| m.id == id)
     }
+
+    /// The model id to send on the wire for configured id `id`: its declared `wire_id`, else `id`.
+    pub fn wire_model<'a>(&'a self, id: &'a str) -> &'a str {
+        self.model(id)
+            .and_then(|m| m.wire_id.as_deref())
+            .unwrap_or(id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -168,6 +179,16 @@ impl ProvidersConfig {
                         p.id
                     )));
                 }
+            }
+            if let Some(m) = p
+                .models
+                .iter()
+                .find(|m| m.wire_id.as_deref().is_some_and(|w| w.trim().is_empty()))
+            {
+                return Err(ProviderError::Config(format!(
+                    "provider {:?} model {:?}: `wire_id` must be non-empty",
+                    p.id, m.id
+                )));
             }
         }
         Ok(cfg)
@@ -242,6 +263,20 @@ command = "codex"
             Some("x-gateway-key")
         );
         assert_eq!(local.auth_header, None);
+    }
+
+    #[test]
+    fn wire_id_maps_the_configured_id_and_must_be_non_empty() {
+        let cfg = ProvidersConfig::from_toml(
+            "[[provider]]\nid = \"r\"\nkind = \"openai-compatible\"\nmodels = [{ id = \"bge-m3-f16\", wire_id = \"bge-m3\", capabilities = [\"embed\"] }, { id = \"q\" }]\n",
+        )
+        .unwrap();
+        let r = cfg.get("r").unwrap();
+        assert_eq!(r.wire_model("bge-m3-f16"), "bge-m3");
+        assert_eq!(r.wire_model("q"), "q");
+        assert_eq!(r.wire_model("undeclared"), "undeclared");
+        let empty = "[[provider]]\nid = \"r\"\nkind = \"openai-compatible\"\nmodels = [{ id = \"m\", wire_id = \" \" }]\n";
+        assert!(ProvidersConfig::from_toml(empty).is_err());
     }
 
     #[test]

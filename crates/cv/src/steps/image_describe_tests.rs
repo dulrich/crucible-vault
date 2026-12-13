@@ -498,6 +498,27 @@ async fn remote_body_carries_no_new_fields_and_old_cap() {
     assert!(seen.bodies().iter().all(|b| b["max_tokens"] == 800));
 }
 
+/// The router provider of plan tower-retrieval-relay-and-vault-cutover WP-3 (`router-oai`:
+/// `local = true`, `auth_header`): both describe passes carry `reasoning_effort: "none"`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn router_provider_sends_reasoning_none_on_both_passes() {
+    let (base, seen) = fake_provider(vec![ok("A."), ok("T.")]).await;
+    let e = Arc::new(clip_env(png(8, 8), &[]));
+    let cfg = config_with(
+        &base,
+        true,
+        "fake",
+        "local = true\nauth_header = \"x-gateway-key\"",
+        "",
+    );
+    exec_async(Arc::clone(&e), cfg, "").await.unwrap();
+    let bodies = seen.bodies();
+    assert_eq!(bodies.len(), 2, "narrative + extraction");
+    for b in &bodies {
+        assert_eq!(b["reasoning_effort"], "none");
+    }
+}
+
 #[test]
 fn repetition_loop_detector() {
     // Multi-line loop: 3 unique lines out of 39.

@@ -275,6 +275,27 @@ async fn http_error_status_surfaces() {
     assert!(e.contains("HTTP 500"), "{e}");
 }
 
+// A declared `wire_id` is what the server sees; the caller keeps the configured id.
+#[tokio::test]
+async fn wire_id_is_sent_for_embed_rerank_and_completion() {
+    let m = mock(fixed(
+        200,
+        json!({"data": [{"index": 0, "embedding": [1.0]}]}),
+    ))
+    .await;
+    let models = "[[provider.models]]\nid = \"bge-m3-f16\"\nwire_id = \"bge-m3\"\ncapabilities = [\"embed\"]\n[[provider.models]]\nid = \"rr\"\nwire_id = \"bge-reranker-v2\"\ncapabilities = [\"rerank\"]\n[[provider.models]]\nid = \"chat\"\nwire_id = \"claude-local/x\"\n";
+    let p = provider("openai-compatible", &m.base, models);
+    let mgr = manager();
+    mgr.embed(&p, "bge-m3-f16", &["x".into()]).await.unwrap();
+    let _ = mgr.rerank(&p, "rr", "q", &["d".into()]).await;
+    let _ = mgr.complete(&p, "chat", req(None)).await;
+    let log = m.log();
+    assert_eq!(log[0].body["model"], "bge-m3");
+    assert_eq!(log[1].path, "/rerank");
+    assert_eq!(log[1].body["model"], "bge-reranker-v2");
+    assert_eq!(log[2].body["model"], "claude-local/x");
+}
+
 // providerRerank.test.mjs:73 — native rerank maps by index.
 #[tokio::test]
 async fn native_rerank_request_and_index_mapping() {

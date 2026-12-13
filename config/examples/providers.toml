@@ -25,6 +25,28 @@ capabilities = ["embed"]
 id = "local-rerank-model"
 capabilities = ["rerank"]
 
+# A local OpenAI-compatible gateway that authenticates with a named header (`auth_header`) instead
+# of `Authorization: Bearer`. A provider that declares `models` offers only those in pickers.
+# `wire_id` sends a different id to the server while config and the search index keep `id` — here
+# an index recorded as `bge-m3-f16` stays valid behind a gateway that serves the model as `bge-m3`.
+[[provider]]
+id = "router-oai"
+kind = "openai-compatible"
+name = "Inference router (OpenAI)"
+base_url = "http://127.0.0.1:4813/v1"
+api_key_env = "CV_ROUTER_GATEWAY_KEY"
+auth_header = "x-gateway-key"
+local = true
+
+[[provider.models]]
+id = "bge-m3-f16"
+wire_id = "bge-m3"
+capabilities = ["embed"]
+
+[[provider.models]]
+id = "bge-reranker-v2"
+capabilities = ["rerank"]
+
 # OpenRouter (hosted, OpenAI-compatible). The key comes from the env var named by `api_key_env`.
 # Model ids are OpenRouter ids; `label` is what pickers show.
 [[provider]]

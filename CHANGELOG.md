@@ -2,12 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 1.8.0 — 2026-12-13
 
 ### Added
 
 - `auth_header` is now accepted on `openai-compatible` providers (still rejected elsewhere): the key travels under that header, with no `Authorization: Bearer`, on every chat, embed, rerank and model-discovery request. Unset keeps the Bearer wire byte for byte.
+- A declared provider model may set `wire_id`: the id sent to the server, while config, the picker and the search index keep the model's `id` (absent = `id`, unchanged wire).
 - A provider that declares `models` offers only those ids in the model picker (`lookup_models` skips live discovery for it), so a gateway's full `/v1/models` listing never populates it; providers without declared models discover as before.
+
+### Changed
+
+- Migration 0047 moves every local model use behind the inference router (`:4813`) and retires the direct `local` provider: a new `router-oai` provider (OpenAI-compatible, `x-gateway-key`), both `search_upsert` embeds, transcript refinement (action choices and default, agent model) and image description. The search index's embedding space is kept (`bge-m3-f16` with `wire_id = "bge-m3"`), so search keeps its semantic branch with no rebuild or re-embed.
 
 ### Security
 

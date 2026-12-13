@@ -110,7 +110,7 @@ impl ProviderManager {
             .filter(|n| *n > 0)
             .unwrap_or(DEFAULT_MAX_TOKENS);
         let limit = resolve_concurrency_limit(p);
-        let (p2, model) = (p.clone(), model.to_owned());
+        let (p2, model) = (p.clone(), p.wire_model(model).to_owned());
         if p.kind == ProviderKind::Cli {
             if !req.images.is_empty() {
                 return Err(ProviderError::Unsupported {
@@ -157,7 +157,7 @@ impl ProviderManager {
         inputs: &[String],
     ) -> Result<Embeddings> {
         let key = resolve_api_key(p, self.secrets.as_ref())?;
-        let req = wire::build_embed(p, key.as_deref(), model, inputs)?;
+        let req = wire::build_embed(p, key.as_deref(), p.wire_model(model), inputs)?;
         let v = post(&self.http, "embeddings API", request_timeout(p), req).await?;
         wire::parse_embed(p.kind, &v, inputs.len())
     }
@@ -173,7 +173,7 @@ impl ProviderManager {
     ) -> Result<Vec<RerankItem>> {
         if p.kind == ProviderKind::OpenaiCompatible {
             let key = resolve_api_key(p, self.secrets.as_ref())?;
-            let req = wire::build_rerank(p, key.as_deref(), model, query, documents);
+            let req = wire::build_rerank(p, key.as_deref(), p.wire_model(model), query, documents);
             let v = post(&self.http, "rerank API", request_timeout(p), req).await?;
             return wire::normalize_rerank(&v, documents.len());
         }

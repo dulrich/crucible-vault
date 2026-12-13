@@ -100,6 +100,11 @@ const NOTE_A: &str = "---\nauthor: Synthetic Author\n---\n# Alpha\nFirst synthet
 const NOTE_B: &str = "# Beta\nSecond synthetic note.";
 
 fn world() -> World {
+    world_with("")
+}
+
+/// `world()` plus extra `providers.toml` text (`{base}` = the fake embedder's URL).
+fn world_with(extra_providers: &str) -> World {
     let fx = LiveFixture::builder()
         .file("notes/a.md", NOTE_A)
         .file("notes/b.md", NOTE_B)
@@ -113,8 +118,9 @@ fn world() -> World {
     let fake = fake();
     let actions = "[[action]]\nid = \"s\"\n[[action.steps]]\ntype = \"search_upsert\"\n";
     let providers = format!(
-        "[[provider]]\nid = \"emb\"\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n",
-        fake.http.url()
+        "[[provider]]\nid = \"emb\"\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n{}",
+        fake.http.url(),
+        extra_providers.replace("{base}", &fake.http.url())
     );
     let config = config_of(&[("actions.toml", actions), ("providers.toml", &providers)]);
     let search = SearchDb::new(fx.root().join("state").join("search.db"));
@@ -326,4 +332,61 @@ fn search_refresh_example_step_arms() {
     );
     assert!(c.errors().is_empty(), "{:?}", c.errors());
     assert!(c.armed("search-refresh").is_some());
+}
+
+/// The router cutover (plan tower-retrieval-relay-and-vault-cutover WP-3, migration 0047): an
+/// index recorded as `bge-m3-f16` by the retired `local` provider keeps taking feed writes and
+/// answering semantic queries through `router-oai:bge-m3-f16`, whose `wire_id` sends `bge-m3`,
+/// with no rebuild and no re-embed of the unchanged note.
+#[test]
+fn router_cutover_keeps_the_bge_m3_f16_space() {
+    let router = "[[provider]]\nid = \"router-oai\"\nkind = \"openai-compatible\"\nbase_url = \"{base}\"\nlocal = true\n[[provider.models]]\nid = \"bge-m3-f16\"\nwire_id = \"bge-m3\"\ncapabilities = [\"embed\"]\n";
+    let w = world_with(router);
+    // The fixture index: written by the pre-cutover provider, space `bge-m3-f16`.
+    w.run(&w.upsert("embed = \"emb:bge-m3-f16\""), Some("notes/b.md"))
+        .unwrap();
+    let before = w.states();
+    assert_eq!(
+        w.search.shared().unwrap().lock().unwrap().space(),
+        Some(&Space::new("bge-m3-f16", 3))
+    );
+    let calls = w.fake.embed_calls();
+
+    // Post-cutover: an unchanged note is matched with no re-embed, a new note is written
+    // (no SpaceMismatch) and the wire carries the router id.
+    let embed = "embed = \"router-oai:bge-m3-f16\"";
+    let o = w.run(&w.upsert(embed), Some("notes/b.md")).unwrap();
+    assert_eq!((var(&o, "matched"), var(&o, "upserted")), (1, 0));
+    assert_eq!(w.fake.embed_calls(), calls, "no re-embed");
+    let o = w.run(&w.upsert(embed), Some("notes/a.md")).unwrap();
+    assert_eq!(var(&o, "upserted"), 1);
+    let reqs = w.fake.http.requests();
+    let last: Value = serde_json::from_slice(&reqs.last().unwrap().body).unwrap();
+    assert_eq!(last["model"], "bge-m3");
+    let after = w.states();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1], before[0], "b.md untouched: no rebuild");
+    assert_eq!(
+        w.search.shared().unwrap().lock().unwrap().space(),
+        Some(&Space::new("bge-m3-f16", 3))
+    );
+
+    // The query path resolves the same space and keeps its vector branch on.
+    let providers = router.replace("{base}", &w.fake.http.url());
+    let actions =
+        format!("[[action]]\nid = \"s\"\n[[action.steps]]\ntype = \"search_upsert\"\n{embed}\n");
+    let qcfg = config_of(&[("actions.toml", &actions), ("providers.toml", &providers)]);
+    let res =
+        w.rt.block_on(crate::search_query::search(
+            &w.search,
+            &qcfg,
+            &w.mgr,
+            &cv_protocol::SearchParams {
+                query: "synthetic".into(),
+                limit: 5,
+            },
+        ))
+        .unwrap();
+    assert!(res.semantic, "vector branch on after the cutover");
+    assert!(!res.hits.is_empty());
 }
