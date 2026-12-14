@@ -207,12 +207,9 @@ impl Memory {
 /// Registers the daemon gauges; each holds only a `Weak` to the shared state.
 pub(super) fn register_gauges(shared: &Arc<Shared>) {
     let reg = &shared.memory.registry;
-    let mut errs = Vec::new();
-    let mut add =
+    let add =
         |name: &str, kind: GaugeKind, f: Box<dyn Fn() -> memstat::GaugeResult + Send + Sync>| {
-            if let Err(e) = reg.register(name, kind, f) {
-                errs.push(format!("{name}: {e}"));
-            }
+            reg.register(name, kind, f);
         };
     add(
         "malloc_in_use_bytes",
@@ -270,9 +267,6 @@ pub(super) fn register_gauges(shared: &Arc<Shared>) {
                 .sum())
         }),
     );
-    for e in errs {
-        tracing::warn!(target: "cv::memory", error = %e, "registering gauge");
-    }
 }
 
 fn upgrade(w: &Weak<Shared>) -> Result<Arc<Shared>, String> {

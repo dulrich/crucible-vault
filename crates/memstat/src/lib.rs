@@ -9,7 +9,7 @@
 //! as that gauge's `error` field.
 
 use serde::Serialize;
-use std::sync::RwLock;
+use std::sync::{PoisonError, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// What a gauge measures; serialized as `"count"` / `"bytes"`.
@@ -81,9 +81,6 @@ pub struct Snapshot {
     /// startup, so this stands in for process start time; true process start
     /// (`/proc/self/stat` starttime) needs `CLK_TCK` via libc and is not derived.
     pub registry_started_unix: u64,
-    /// Set when the registry lock was poisoned (gauges then empty).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub registry_error: Option<String>,
 }
 
 /// Thread-safe registry of named gauges. Create once at startup, share (e.g. in an `Arc`
@@ -113,25 +110,23 @@ impl Registry {
         }
     }
 
-    /// Register a named gauge. The closure must not panic (see crate docs).
-    /// Returns `Err` only if the registry lock was poisoned.
-    pub fn register<F>(&self, name: &str, kind: GaugeKind, read: F) -> Result<(), String>
+    /// Register a named gauge. The closure must not panic (see crate docs). A poisoned
+    /// registry lock is recovered: the only mutation under it is a completed `push`, so the
+    /// gauge list is never observed half-written.
+    pub fn register<F>(&self, name: &str, kind: GaugeKind, read: F)
     where
         F: Fn() -> GaugeResult + Send + Sync + 'static,
     {
-        let mut g = self
-            .gauges
-            .write()
-            .map_err(|_| "memstat registry lock poisoned".to_string())?;
+        let mut g = self.gauges.write().unwrap_or_else(PoisonError::into_inner);
         g.push(Gauge {
             name: name.to_string(),
             kind,
             read: Box::new(read),
         });
-        Ok(())
     }
 
-    /// Read `/proc/self/{status,smaps_rollup}` and evaluate every gauge.
+    /// Read `/proc/self/{status,smaps_rollup}` and evaluate every gauge. A poisoned
+    /// registry lock is recovered and every registered gauge is read.
     pub fn snapshot(&self) -> Snapshot {
         let status = std::fs::read_to_string("/proc/self/status")
             .ok()
@@ -139,20 +134,19 @@ impl Registry {
         let smaps_rollup = std::fs::read_to_string("/proc/self/smaps_rollup")
             .ok()
             .map(|s| parse_smaps_rollup(&s));
-        let (gauges, registry_error) = match self.gauges.read() {
-            Ok(g) => (g.iter().map(read_gauge).collect(), None),
-            Err(_) => (
-                Vec::new(),
-                Some("memstat registry lock poisoned".to_string()),
-            ),
-        };
+        let gauges = self
+            .gauges
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(read_gauge)
+            .collect();
         Snapshot {
             status,
             smaps_rollup,
             gauges,
             uptime_secs: self.created.elapsed().as_secs_f64(),
             registry_started_unix: self.created_unix,
-            registry_error,
         }
     }
 }
@@ -258,13 +252,11 @@ mod tests {
     #[test]
     fn snapshot_reports_gauge_values_and_errors() {
         let r = Registry::new();
-        r.register("cache", GaugeKind::Count, || Ok(3)).unwrap();
-        r.register("broken", GaugeKind::Bytes, || Err("lock poisoned".into()))
-            .unwrap();
+        r.register("cache", GaugeKind::Count, || Ok(3));
+        r.register("broken", GaugeKind::Bytes, || Err("lock poisoned".into()));
         let s = r.snapshot();
         assert_eq!(s.gauges[0].value, Some(3));
         assert_eq!(s.gauges[1].error.as_deref(), Some("lock poisoned"));
-        assert!(s.registry_error.is_none());
         if cfg!(target_os = "linux") {
             assert!(s.status.as_ref().and_then(|m| m.vm_rss).is_some());
         }
@@ -273,14 +265,47 @@ mod tests {
     #[test]
     fn snapshot_serializes_camel_case() {
         let r = Registry::new();
-        r.register("entries", GaugeKind::Count, || Ok(1)).unwrap();
+        r.register("entries", GaugeKind::Count, || Ok(1));
         let v = serde_json::to_value(r.snapshot()).unwrap();
-        assert!(v.get("uptimeSecs").is_some());
-        assert!(v.get("registryStartedUnix").is_some());
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "gauges",
+                "registryStartedUnix",
+                "smapsRollup",
+                "status",
+                "uptimeSecs"
+            ]
+        );
+        assert!(v.get("registryError").is_none());
         assert_eq!(v["gauges"][0]["kind"], "count");
         assert!(v["gauges"][0].get("error").is_none());
         if cfg!(target_os = "linux") {
             assert!(v["status"].get("rssAnon").is_some());
         }
+    }
+
+    #[test]
+    fn poisoned_registry_lock_is_recovered() {
+        let r = std::sync::Arc::new(Registry::new());
+        r.register("before", GaugeKind::Count, || Ok(1));
+        let poisoner = std::sync::Arc::clone(&r);
+        let joined = std::thread::spawn(move || {
+            let _guard = poisoner.gauges.write();
+            panic!("poison the registry lock");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(r.gauges.is_poisoned());
+        r.register("after", GaugeKind::Bytes, || Ok(2));
+        let s = r.snapshot();
+        let read: Vec<(&str, Option<u64>)> = s
+            .gauges
+            .iter()
+            .map(|g| (g.name.as_str(), g.value))
+            .collect();
+        assert_eq!(read, [("before", Some(1)), ("after", Some(2))]);
     }
 }

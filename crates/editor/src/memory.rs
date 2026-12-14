@@ -88,14 +88,12 @@ fn to_u64(n: usize) -> u64 {
 }
 
 impl Memory {
-    /// Builds the registry with the editor's gauges (a registration failure is logged, never fatal).
+    /// Builds the registry with the editor's gauges.
     pub fn new() -> Self {
         let counts = Arc::new(Counts::default());
         let registry = Registry::new();
         let add = |name: &str, kind: GaugeKind, f: Box<dyn Fn() -> GaugeResult + Send + Sync>| {
-            if let Err(e) = registry.register(name, kind, f) {
-                tracing::warn!(target: "cv::memory", error = %e, gauge = name, "registering gauge");
-            }
+            registry.register(name, kind, f);
         };
         add(
             "malloc_in_use_bytes",
@@ -197,8 +195,7 @@ mod tests {
     fn report_carries_every_gauge_and_survives_a_failing_one() {
         let m = Memory::new();
         m.registry
-            .register("broken", GaugeKind::Count, || Err("boom".into()))
-            .expect("register");
+            .register("broken", GaugeKind::Count, || Err("boom".into()));
         let r = m.report();
         let get = |n: &str| r.gauges.iter().find(|g| g.name == n);
         for n in [

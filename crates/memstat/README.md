@@ -1,8 +1,8 @@
 # memstat
 
-In-process memory snapshot for fleet Rust services: process memory from `/proc/self/status` (`VmRSS`, `RssAnon`, `RssFile`, `RssShmem`, `VmSwap`, `VmHWM`) and `/proc/self/smaps_rollup` (`Pss`, `Pss_Anon`, `Pss_File`, `Pss_Shmem`, `Swap`), plus a registry of named gauges the tool reports (e.g. cache entry counts). Framework-agnostic: each tool mounts its own route. Dependencies: `std` + `serde` + `serde_json` only. No background thread; the only I/O is the two `/proc` reads made on each `snapshot()` call. A missing/unreadable file is an absent (`null`) field, never a panic.
+In-process memory snapshot for fleet Rust services: process memory from `/proc/self/status` (`VmRSS`, `RssAnon`, `RssFile`, `RssShmem`, `VmSwap`, `VmHWM`) and `/proc/self/smaps_rollup` (`Pss`, `Pss_Anon`, `Pss_File`, `Pss_Shmem`, `Swap`), plus a registry of named gauges the tool reports (e.g. cache entry counts). Framework-agnostic: each tool mounts its own route. Runtime dependencies: `std` + `serde` only (`serde_json` is a dev-dependency, used by tests). No background thread; the only I/O is the two `/proc` reads made on each `snapshot()` call. A missing/unreadable file is an absent (`null`) field, never a panic.
 
-This directory is canonical. Consumers get a byte-identical vendored copy at `<tool>/crates/memstat/` via `install.sh`; never edit a copy.
+This directory is canonical. Consumers get a byte-identical vendored copy at `<tool>/crates/memstat/` via `install.sh`, a thin sh wrapper over the shared bun core `scripts/kit-install.mjs` driven by `memstat/kit.json` (running it needs bun on the development machine); never edit a copy.
 
 ## API
 
@@ -16,17 +16,17 @@ let reg = MEMSTAT.get_or_init(Registry::new);
 let cache = Arc::clone(&my_cache);
 reg.register("meterCacheEntries", GaugeKind::Count, move || {
     cache.lock().map(|c| c.len() as u64).map_err(|_| "meter cache lock poisoned".into())
-})?; // Err only if the registry lock itself was poisoned
+});
 
 // in the route handler:
 let snap: memstat::Snapshot = reg.snapshot(); // impl Serialize, camelCase JSON
 ```
 
-Public items: `Registry::{new, register, snapshot}`, `GaugeKind::{Count, Bytes}`, `GaugeResult = Result<u64, String>`, `Snapshot { status, smapsRollup, gauges, uptimeSecs, registryStartedUnix, registryError? }`, `StatusMem`, `RollupMem`, `GaugeReading { name, kind, value?, error? }`, and the pure parsers `parse_status(&str)` / `parse_smaps_rollup(&str)`. All memory fields are bytes. `registryStartedUnix` is the registry's creation time (create it at startup; it stands in for process start).
+Public items: `Registry::{new, register, snapshot}`, `GaugeKind::{Count, Bytes}`, `GaugeResult = Result<u64, String>`, `Snapshot { status, smapsRollup, gauges, uptimeSecs, registryStartedUnix }`, `StatusMem`, `RollupMem`, `GaugeReading { name, kind, value?, error? }`, and the pure parsers `parse_status(&str)` / `parse_smaps_rollup(&str)`. All memory fields are bytes. `registryStartedUnix` is the registry's creation time (create it at startup; it stands in for process start).
 
 ## Gauges must not panic
 
-Fleet release builds use `panic = "abort"`, so a panicking gauge kills the process — it cannot be caught. A gauge closure returns `Result<u64, String>`: use `lock().map_err(..)`, `try_into().map_err(..)` etc., never `unwrap`/`expect`/indexing that can fail. An `Err` appears in the snapshot as that gauge's `error` field. A poisoned registry lock is reported as `registryError`, not a panic.
+Fleet release builds use `panic = "abort"`, so a panicking gauge kills the process — it cannot be caught. A gauge closure returns `Result<u64, String>`: use `lock().map_err(..)`, `try_into().map_err(..)` etc., never `unwrap`/`expect`/indexing that can fail. An `Err` appears in the snapshot as that gauge's `error` field. A poisoned registry lock is recovered: `register` and `snapshot` keep working and every registered gauge is read. A gauge that panics still aborts a release build.
 
 ## Consumer integration
 
@@ -44,4 +44,4 @@ Each consumer adds to its `package.json` scripts and prescribed gates:
 "memstat:verify": "bash ../memstat/install.sh --verify --dest ."
 ```
 
-`install.sh --verify` checks the copy against its `.manifest` (local edits) and against this source (unsynced changes); with no `--dest` it verifies every consumer in `consumers.txt`. Canonical gate: `cd memstat && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings`.
+`install.sh --verify` checks the copy against its `.manifest` (local edits) and against this source (unsynced changes), and fails on any top-level entry in the copy that is neither payload (`Cargo.toml`, `README.md`, `.gitignore`, `src`) nor `.manifest`; a consumer directory that does not exist is skipped with a warning. With no `--dest` it verifies every consumer in `consumers.txt` (`--all` prints a summary). Canonical gate: `cd memstat && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings`.

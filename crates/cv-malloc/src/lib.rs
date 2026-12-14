@@ -181,7 +181,7 @@ pub fn release_above(figure: Figure, threshold: u64) -> Option<Release> {
 #[must_use]
 pub fn to_report(snap: &memstat::Snapshot, malloc: MallocInfo) -> cv_protocol::MemoryReport {
     let status = snap.status.as_ref();
-    let mut gauges: Vec<cv_protocol::GaugeValue> = snap
+    let gauges: Vec<cv_protocol::GaugeValue> = snap
         .gauges
         .iter()
         .map(|g| cv_protocol::GaugeValue {
@@ -190,13 +190,6 @@ pub fn to_report(snap: &memstat::Snapshot, malloc: MallocInfo) -> cv_protocol::M
             error: g.error.clone(),
         })
         .collect();
-    if let Some(e) = &snap.registry_error {
-        gauges.push(cv_protocol::GaugeValue {
-            name: "registry".into(),
-            value: None,
-            error: Some(e.clone()),
-        });
-    }
     let nonzero = |v: u64| (v > 0).then_some(v);
     cv_protocol::MemoryReport {
         uptime_secs: if snap.uptime_secs.is_finite() && snap.uptime_secs > 0.0 {
@@ -254,14 +247,12 @@ mod tests {
     #[test]
     fn report_maps_snapshot_and_survives_unreadable_proc() {
         let reg = memstat::Registry::new();
-        reg.register("ok", memstat::GaugeKind::Count, || Ok(3))
-            .expect("register");
+        reg.register("ok", memstat::GaugeKind::Count, || Ok(3));
         reg.register(
             "bad",
             memstat::GaugeKind::Count,
             || Err("unreadable".into()),
-        )
-        .expect("register");
+        );
         let mut snap = reg.snapshot();
         // `/proc/self/smaps_rollup` (and status) unreadable: absent fields, no panic.
         snap.status = None;
