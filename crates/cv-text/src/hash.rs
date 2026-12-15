@@ -20,12 +20,22 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     fnv1a64_extend(OFFSET_64, bytes)
 }
 
+const OFFSET_32: u32 = 0x811c_9dc5;
+const PRIME_32: u32 = 0x0100_0193;
+
+/// FNV-1a 32 of `bytes`.
+#[must_use]
+pub fn fnv1a32(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(OFFSET_32, |h, &b| (h ^ u32::from(b)).wrapping_mul(PRIME_32))
+}
+
 /// FNV-1a 32 over the UTF-16 code units of `s` (Crucible's `fnv1a` over JavaScript strings).
 #[must_use]
 pub fn fnv1a32_utf16(s: &str) -> u32 {
-    s.encode_utf16().fold(0x811c_9dc5_u32, |h, u| {
-        (h ^ u32::from(u)).wrapping_mul(0x0100_0193)
-    })
+    s.encode_utf16()
+        .fold(OFFSET_32, |h, u| (h ^ u32::from(u)).wrapping_mul(PRIME_32))
 }
 
 #[cfg(test)]
@@ -39,5 +49,7 @@ mod tests {
         assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(fnv1a64_extend(fnv1a64(b"foo"), b"bar"), fnv1a64(b"foobar"));
         assert_eq!(fnv1a32_utf16("a"), 0xe40c_292c);
+        assert_eq!(fnv1a32(b""), 0x811c_9dc5);
+        assert_eq!(fnv1a32(b"a"), 0xe40c_292c);
     }
 }

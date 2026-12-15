@@ -121,18 +121,11 @@ fn mix(mut z: u64) -> u64 {
 /// The deterministic pick key of span `idx` of `path` under `seed`: FNV-1a 64 over
 /// `seed ‖ path ‖ idx`, finished with splitmix64.
 fn pick_key(seed: u64, path: &str, idx: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let bytes = seed
-        .to_le_bytes()
-        .into_iter()
-        .chain(path.bytes())
-        .chain([0u8])
-        .chain((idx as u64).to_le_bytes());
-    for b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    mix(h)
+    use cv_text::hash::{fnv1a64, fnv1a64_extend};
+    let h = fnv1a64(&seed.to_le_bytes());
+    let h = fnv1a64_extend(h, path.as_bytes());
+    let h = fnv1a64_extend(h, &[0]);
+    mix(fnv1a64_extend(h, &(idx as u64).to_le_bytes()))
 }
 
 /// One removed span of one note.
@@ -424,4 +417,17 @@ fn score(p: &Params, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod pick_key_pin {
+    /// `pick_key` feeds the stored sample choice; its value is pinned so the shared FNV
+    /// primitive can replace the hand-rolled loop without moving a pick.
+    #[test]
+    fn pick_key_is_pinned() {
+        assert_eq!(
+            super::pick_key(7, "notes/a.md", 3),
+            17_877_918_697_657_658_036
+        );
+    }
 }

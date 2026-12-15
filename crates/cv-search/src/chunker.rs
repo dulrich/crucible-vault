@@ -293,12 +293,7 @@ pub fn is_search_indexable_path(path: &str) -> bool {
 /// hex digits.
 #[must_use]
 pub fn hash_string(value: &str) -> String {
-    let mut hash: u32 = 0x811c_9dc5;
-    for &b in value.as_bytes() {
-        hash ^= u32::from(b);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    format!("{hash:08x}")
+    format!("{:08x}", cv_text::hash::fnv1a32(value.as_bytes()))
 }
 
 /// `stableChunkId` (`chunker.ts:496-498`): `path#ordinal:hashString(vaultId\npath\nheading\nordinal)`.
@@ -812,4 +807,13 @@ pub fn build_search_chunks(input: &BuildChunksInput) -> Vec<SearchChunk> {
         emit(&heading, linked_text, &mut chunks);
     }
     chunks
+}
+
+#[cfg(test)]
+mod hash_string_pin {
+    /// `hash_string` is part of stored chunk ids; pinned across the shared-primitive swap.
+    #[test]
+    fn hash_string_is_pinned() {
+        assert_eq!(super::hash_string("caf\u{e9}"), "a82b5049");
+    }
 }

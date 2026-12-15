@@ -266,12 +266,7 @@ fn detect_youtube_channel_hint(path: &str) -> Option<String> {
 
 /// FNV-1a over UTF-16 code units, first 4 hex chars (matches Crucible's `shortHash`).
 pub fn short_hash(input: &str) -> String {
-    let mut h: u32 = 0x811c_9dc5;
-    for unit in input.encode_utf16() {
-        h ^= u32::from(unit);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    format!("{h:08x}")[..4].to_owned()
+    format!("{:08x}", crate::hash::fnv1a32_utf16(input))[..4].to_owned()
 }
 
 fn clean_slug(s: &str) -> String {
@@ -574,6 +569,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `short_hash` is part of stored canonical ids; pinned across the shared-primitive swap.
+    #[test]
+    fn short_hash_is_pinned() {
+        assert_eq!(short_hash("example"), "8bf2");
+        assert_eq!(short_hash("caf\u{e9}\u{1f600}"), "6064");
+    }
 
     const HANDLE: &str = "PandaAshwinee";
     const STATUS_ID: &str = "2078296458122645635";

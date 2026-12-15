@@ -997,6 +997,7 @@ version = "1.8.0"
 dependencies = [
  "cv-providers",
  "cv-state",
+ "cv-text",
  "regex",
  "semsearch",
  "serde",

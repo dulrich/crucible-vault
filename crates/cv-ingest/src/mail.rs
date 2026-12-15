@@ -58,12 +58,7 @@ pub struct MailPost {
 /// A stable 64-bit FNV-1a hex digest of `bytes` (the synthetic message id of a message without a
 /// `Message-ID`; wide enough that two distinct messages do not collide in practice).
 fn digest(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", cv_text::hash::fnv1a64(bytes))
 }
 
 /// Parses `.eml` bytes. `None` when the bytes are not a message (no headers at all).

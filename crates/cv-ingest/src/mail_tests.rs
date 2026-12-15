@@ -374,3 +374,9 @@ fn a_link_on_a_listed_publication_host_is_proven() {
     );
     assert_eq!(canonical_post_url_in(&other, None, &hosts), None);
 }
+
+/// `digest` is the stored synthetic message id; pinned across the shared-primitive swap.
+#[test]
+fn digest_is_pinned() {
+    assert_eq!(digest(b"Subject: x\r\n\r\nbody"), "27383fe54d33832b");
+}

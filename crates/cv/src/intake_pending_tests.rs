@@ -49,12 +49,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, u64> {
         let p = e.unwrap().path();
         if p.is_file() {
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let digest = std::fs::read(&p)
-                .unwrap()
-                .iter()
-                .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-                    (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-                });
+            let digest = cv_text::hash::fnv1a64(&std::fs::read(&p).unwrap());
             out.insert(name, digest);
         }
     }
