@@ -4344,6 +4344,7 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 [[package]]
 name = "semsearch"
 version = "0.3.2"
+source = "git+https://github.com/dulrich/semsearch?tag=v0.3.2#a0dc8f391ec71a4ba001fc295a513b5e4212b6a9"
 dependencies = [
  "rusqlite",
  "thiserror 2.0.21",

@@ -15,8 +15,9 @@ tracing = "=0.1.44"
 regex = "=1.13.1"
 cv-providers = { path = "../cv-providers" }
 cv-state = { path = "../cv-state" }
-# The in-process search index (plan semsearch-crate; D22), a path dep like `ofm` in cv-index.
-semsearch = { path = "../../../semsearch/crates/semsearch", version = "0.3" }
+# The in-process search index (plan semsearch-crate; D22): the public repo, pinned to a release tag
+# (Cargo.lock pins the commit). A new semsearch release is a tag + version bump here.
+semsearch = { git = "https://github.com/dulrich/semsearch", tag = "v0.3.2", version = "=0.3.2" }
 
 [lints]
 workspace = true

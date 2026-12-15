@@ -6,17 +6,16 @@ Status: 1.0.0. Design decisions are recorded in `docs/decisions.md`; the newslet
 
 ## Build
 
-The OFM parser and the semantic-search crate are path dependencies, so clone them as siblings of this checkout:
+The OFM parser is a path dependency, so clone it as a sibling of this checkout (the semantic-search crate, `semsearch`, is a git dependency pinned to a release tag and is fetched by cargo):
 
 ```bash
 git clone https://github.com/dulrich/crucible-tui
-git clone https://github.com/dulrich/semsearch
 git clone https://github.com/dulrich/crucible-vault
 cd crucible-vault
 cargo build --workspace --release
 ```
 
-The expected layout is `../crucible-tui/crates/ofm` and `../semsearch` next to this directory. The editor builds with the wgpu GPU renderer by default (the `gpu` feature); set `WGPU_BACKEND` or `ICED_BACKEND` to pick a backend, or build the software renderer with `cargo install --path crates/editor --no-default-features --features cpu`.
+The expected layout is `../crucible-tui/crates/ofm` next to this directory. The editor builds with the wgpu GPU renderer by default (the `gpu` feature); set `WGPU_BACKEND` or `ICED_BACKEND` to pick a backend, or build the software renderer with `cargo install --path crates/editor --no-default-features --features cpu`.
 
 ## Install and configure
 
