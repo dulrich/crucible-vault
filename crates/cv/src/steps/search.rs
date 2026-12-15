@@ -173,6 +173,7 @@ struct Vars {
     matched: usize,
     mismatched: usize,
     missing_index: usize,
+    empty: usize,
     missing_local: usize,
     embedding_mismatch: usize,
     #[serde(flatten)]
@@ -195,6 +196,7 @@ fn vars(report: &FeedReport, live: bool) -> StepOutcome {
         matched: c.matched,
         mismatched: c.mismatched,
         missing_index: c.missing_index,
+        empty: c.empty,
         missing_local: c.missing_local,
         embedding_mismatch: c.embedding_mismatch,
         live: live.then_some(LiveVars {
@@ -276,6 +278,7 @@ pub(crate) fn run(
         matched = report.counts.matched,
         mismatched = report.counts.mismatched,
         missing_index = report.counts.missing_index,
+        empty = report.counts.empty,
         missing_local = report.counts.missing_local,
         embedding_mismatch = report.counts.embedding_mismatch,
         "search feed step done"

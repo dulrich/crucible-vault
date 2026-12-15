@@ -84,8 +84,12 @@ pub struct FeedCounts {
     pub matched: usize,
     /// Hash differs.
     pub mismatched: usize,
-    /// Local path the index does not hold.
+    /// Local path the index does not hold (and that yields chunks; see `empty`).
     pub missing_index: usize,
+    /// Local path with no indexable content (zero chunks: an empty file, or frontmatter only)
+    /// that the index rightly does not hold. Live runs only: a report-only run never chunks, so
+    /// it counts these as `missing_index`.
+    pub empty: usize,
     /// Indexed path the vault no longer has.
     pub missing_local: usize,
     /// Hash equal but vectors missing, partial or in another space.
@@ -297,6 +301,10 @@ async fn write_notes(
         if n == 0 {
             if idx.delete_source(&path)? {
                 report.deleted += 1;
+            } else if report.counts.missing_index > 0 {
+                // Never indexed and nothing to index: not a gap (missing_index stays real).
+                report.counts.missing_index -= 1;
+                report.counts.empty += 1;
             }
             continue;
         }

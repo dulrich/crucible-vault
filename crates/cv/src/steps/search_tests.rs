@@ -105,11 +105,19 @@ fn world() -> World {
 
 /// `world()` plus extra `providers.toml` text (`{base}` = the fake embedder's URL).
 fn world_with(extra_providers: &str) -> World {
-    let fx = LiveFixture::builder()
+    world_files(extra_providers, &[])
+}
+
+/// `world_with` plus extra vault files.
+fn world_files(extra_providers: &str, files: &[(&str, &str)]) -> World {
+    let mut b = LiveFixture::builder()
         .file("notes/a.md", NOTE_A)
         .file("notes/b.md", NOTE_B)
-        .file("att/0123456789abcdef0123456789abcdef_MD5.png", b"png")
-        .build();
+        .file("att/0123456789abcdef0123456789abcdef_MD5.png", b"png");
+    for (path, body) in files {
+        b = b.file(path, *body);
+    }
+    let fx = b.build();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -299,6 +307,25 @@ fn live_round_trip_skips_unchanged_and_fails_on_space_drift() {
     assert_eq!(var(&o, "deleted"), 1);
     let held: Vec<String> = w.states().into_iter().map(|s| s.0).collect();
     assert_eq!(held, ["notes/a.md"]);
+}
+
+/// An empty note (zero bytes, or frontmatter only) yields no chunks and is never indexed: it is
+/// counted as `empty`, not as a `missing_index` gap, on every reconcile.
+#[test]
+fn empty_notes_are_not_missing_index() {
+    let w = world_files(
+        "",
+        &[("notes/empty.md", ""), ("notes/fm.md", "---\nk: 1\n---\n")],
+    );
+    let o = w.run(&w.upsert(""), None).unwrap();
+    assert_eq!(var(&o, "missing_index"), 2, "a.md and b.md");
+    assert_eq!(var(&o, "empty"), 2);
+    let o = w.run(&w.upsert(""), None).unwrap();
+    assert_eq!(var(&o, "missing_index"), 0);
+    assert_eq!(var(&o, "empty"), 2);
+    assert_eq!(var(&o, "matched"), 2);
+    let held: Vec<String> = w.states().into_iter().map(|s| s.0).collect();
+    assert_eq!(held, ["notes/a.md", "notes/b.md"]);
 }
 
 #[test]

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- The search refresh log and the `search_upsert` step outputs now count notes with no indexable content (an empty file, or frontmatter only) as `empty` instead of `missing_index`, so `missing_index` only reports real gaps. A report-only run still counts them as `missing_index`.
 - Building no longer needs a `semsearch` checkout next to this one: cargo fetches it from its public `v0.3.2` release tag. `crucible-tui` is still cloned as a sibling for `ofm`.
 
 ## 1.8.0 — 2026-12-13
