@@ -370,6 +370,45 @@ impl FrontmatterDoc {
         }
     }
 
+    /// `key`'s lines as written (without its trailing column-0 comments and blank lines).
+    pub(crate) fn raw_entry(&self, key: &str) -> Option<&str> {
+        let (_, entries) = self.scan().ok()?;
+        let e = entries.iter().find(|e| e.key == key)?;
+        Some(&self.text[e.start..e.end])
+    }
+
+    /// Put `raw` (whole lines, from [`Self::raw_entry`] of another version of the note) in place
+    /// of `key`'s entry. An absent key goes after `after`'s lines, or at the end of the block; a
+    /// note without frontmatter gets a new block.
+    pub(crate) fn set_raw_entry(
+        &mut self,
+        key: &str,
+        raw: &str,
+        after: Option<&str>,
+    ) -> Result<(), FmError> {
+        let (block, entries) = self.scan()?;
+        let find = |k: &str| entries.iter().find(|e| e.key == k);
+        if let Some(e) = find(key) {
+            self.splice(e.start, e.end, raw);
+        } else if let Some(a) = after.and_then(find) {
+            self.splice(a.end, a.end, raw);
+        } else {
+            let raw = raw.trim_end_matches(['\r', '\n']);
+            self.append_entry(block, raw);
+        }
+        Ok(())
+    }
+
+    /// Whether a top-level key line appears twice in the block (such a block may not parse).
+    pub(crate) fn repeats_key(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.raw_block()
+            .unwrap_or("")
+            .lines()
+            .filter_map(key_of_line)
+            .any(|k| !seen.insert(k))
+    }
+
     /// [`Self::set`] as one minimal splice `(range of the current text, replacement)` instead of
     /// an in-place edit, so an editor buffer applies it as a single undo step (B10: the
     /// editor's frontmatter toggle and the daemon's `NoteSetBool` share this writer). A

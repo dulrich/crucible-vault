@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `cv vault merge <commit>` builds the merge of the vault repository's `HEAD` with another host's commit and prints the resulting commit id. It changes no ref, index or file and needs no daemon. Notes merge by frontmatter key and by line; where both sides changed the same thing, the other host's version stays and the local one is saved beside it as a conflict copy that carries `conflict-of`. Period notes keep the lines of both sides.
+
 ## 1.9.1 — 2026-12-22
 
 ### Changed
