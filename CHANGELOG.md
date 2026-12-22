@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- Migration 0049 gives the search embedder its own provider, `router-embed` (the same router and key as `router-oai`), and points both `search_upsert` embeds at it, so failures of other models on `router-oai` no longer hold search indexing. It also turns image descriptions off (`[image_describe] enabled = false`); they stay off until you turn them on again. The embed model id stays `bge-m3-f16`, so there is no rebuild or re-embed. A vault that already has a `router-embed` provider is not changed.
+
 ## 1.9.0 — 2026-12-21
 
 ### Added

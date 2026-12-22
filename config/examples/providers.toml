@@ -47,6 +47,22 @@ capabilities = ["embed"]
 id = "bge-reranker-v2"
 capabilities = ["rerank"]
 
+# A provider id is also the unit of the health breaker: an embedder that must stay up while other
+# models behind the same gateway are down gets its own entry.
+[[provider]]
+id = "router-embed"
+kind = "openai-compatible"
+name = "Inference router (embeddings)"
+base_url = "http://127.0.0.1:4813/v1"
+api_key_env = "CV_ROUTER_GATEWAY_KEY"
+auth_header = "x-gateway-key"
+local = true
+
+[[provider.models]]
+id = "bge-m3-f16"
+wire_id = "bge-m3"
+capabilities = ["embed"]
+
 # OpenRouter (hosted, OpenAI-compatible). The key comes from the env var named by `api_key_env`.
 # Model ids are OpenRouter ids; `label` is what pickers show.
 [[provider]]
