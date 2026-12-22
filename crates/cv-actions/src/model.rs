@@ -157,10 +157,10 @@ macro_rules! step_kinds {
 }
 
 // A2: a pipeline step counts as mutating (fails closed) except `guard`, `run_action` (enqueues a
-// child), `search_upsert` / `search_delete` (the search index), `link_scan`, `intake_finalize`
-// and `cancel_source_intake` (`state.db` only). `x_discover`/`x_backfill` ensure metadata inline
-// and append to source notes' `x-metadata` lists (plan `v0-automation-pipelines` WP-5), so they
-// mutate.
+// child), `search_upsert` / `search_delete` (the search index), `link_scan`, `intake_finalize`,
+// `cancel_source_intake` and `tracker_seed` (`state.db` only). `x_discover`/`x_backfill` ensure
+// metadata inline and append to source notes' `x-metadata` lists (plan `v0-automation-pipelines`
+// WP-5), so they mutate.
 step_kinds! {
     Guard = "guard", false, false;
     Capture = "capture", true, false;
@@ -188,6 +188,9 @@ step_kinds! {
     ImageDescribe = "image_describe", true, true;
     TrackYoutube = "track_youtube", true, false;
     TrackBlogs = "track_blogs", true, false;
+    /// Records what the trackers would surface from before a cutoff as seen (plan
+    /// `multi-host-hub` WP-4); writes `state.db` and a report beside it, never a note.
+    TrackerSeed = "tracker_seed", false, false;
     /// Maildir newsletter intake (plan `auto-intake-sprint` WP-4).
     TrackMail = "track_mail", true, false;
     /// Clip dedup + kind auto-filing (plan `auto-intake-sprint` WP-5).

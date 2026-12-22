@@ -25,6 +25,11 @@ pub enum Command {
         days: Option<u32>,
         verbose: bool,
     },
+    /// `cv tracker seed --before <time> [--apply]` (`before` is checked when the command runs).
+    TrackerSeed {
+        before: String,
+        apply: bool,
+    },
     /// `cv sources rescan [--dry-run]`: the sources-only reconcile.
     SourcesRescan {
         dry_run: bool,
@@ -171,6 +176,23 @@ pub fn parse(args: &[String]) -> Option<Command> {
         }
         ["intake", "reconcile"] => Some(Command::IntakeReconcile { dry_run: false }),
         ["intake", "reconcile", "--dry-run"] => Some(Command::IntakeReconcile { dry_run: true }),
+        ["tracker", "seed", rest @ ..] => {
+            let (mut before, mut apply) = (None, false);
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match *a {
+                    "--apply" if !apply => apply = true,
+                    "--before" if before.is_none() => {
+                        before = Some(it.next().filter(|v| !v.starts_with("--"))?);
+                    }
+                    _ => return None,
+                }
+            }
+            Some(Command::TrackerSeed {
+                before: (*before?).to_owned(),
+                apply,
+            })
+        }
         ["sources", "rescan"] => Some(Command::SourcesRescan { dry_run: false }),
         ["sources", "rescan", "--dry-run"] => Some(Command::SourcesRescan { dry_run: true }),
         ["run", action, rest @ ..] if !action.starts_with('-') => {

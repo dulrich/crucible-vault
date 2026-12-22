@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `./install.sh --first-install` sets up a host that has no `state.db` yet: it records the migrations the vault already carries (the `baseline` file of the migrations directory) without running them, installs and enables the unit, and holds automation off. `--daemon-only` installs `cv` without the editor, and `--automation off|on` writes or removes the drop-in that sets `CV_AUTOMATION=off`.
 - `CV_AUTOMATION=off` in the daemon's environment holds everything the daemon starts on its own: schedules, event starters, the mail watch, the start-up sweep and the re-match after a `sources.toml` change. Runs you ask for still work, and jobs already queued or interrupted still finish. `cv status` prints `automation: off` while it is held. Unset or `on` changes nothing; any other value is an error.
+- `cv tracker seed --before <time> [--apply]` starts the YouTube and blog trackers from a cutoff. It sorts what they would surface into already seen, older than the cutoff, new and undated, and writes a TSV of the new and undated items beside `state.db`. Without `--apply` it records nothing; with it, the older items are recorded as seen, so only the rest comes in. A source that cannot be read is listed, gets nothing recorded, and makes the command exit 1. Migration 0048 adds the `tracker-seed` action.
 
 ### Changed
 

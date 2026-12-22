@@ -195,6 +195,10 @@ pub enum Request {
     /// Runs the `intake-reconcile` action and waits (bounded) for it (plan auto-intake-sprint
     /// WP-6) → [`ReconcileIntakeResult`]. An unknown action is `NOT_FOUND`.
     ReconcileIntake(ReconcileIntakeParams),
+    /// Runs the `tracker-seed` action and waits (bounded) for it (plan multi-host-hub WP-4) →
+    /// [`TrackerSeedResult`]. An unknown action is `NOT_FOUND`; a `before` that is not an RFC 3339
+    /// time with an offset is `INVALID_PARAMS`.
+    TrackerSeed(TrackerSeedParams),
     /// Clears every recorded stage outcome of the intake note `id`, then admits its
     /// admissible stages through the `clip-auto-file` action and waits (bounded) for that job
     /// (plan intake-stage-jobs WP-5) → [`IntakeRetryResult`]. The only way an exhausted stage is
@@ -341,6 +345,80 @@ pub struct ReconcileIntakeResult {
     /// The step's outcome vars (`null_paths`, `linked`, …); empty unless the job completed.
     #[serde(default)]
     pub counts: serde_json::Map<String, Value>,
+}
+
+/// `tracker_seed` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSeedParams {
+    /// The cutoff: an RFC 3339 time with an offset.
+    pub before: String,
+    /// Record the items from before the cutoff as seen; false is a preview.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+/// `tracker_seed` result: the job's terminal (or, after the bounded wait, last) state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSeedResult {
+    pub job_id: String,
+    pub status: JobState,
+    /// The failure text of a failed job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// What the run found; `None` unless the job completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TrackerSeedOutcome>,
+}
+
+/// What a tracker seed found (the step's outcome vars; never an item title).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSeedOutcome {
+    pub apply: bool,
+    /// The cutoff as given.
+    pub before: String,
+    /// One entry per tracker.
+    pub kinds: Vec<TrackerSeedKind>,
+    /// The sources that could not be read; nothing was recorded for them.
+    #[serde(default)]
+    pub failed_sources: Vec<TrackerSeedFailure>,
+    /// Absolute path of the TSV listing the `undated` and `new` items.
+    pub report: String,
+}
+
+/// One tracker's counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSeedKind {
+    /// `youtube` | `blog`.
+    pub kind: String,
+    /// The tracker is switched off: nothing was fetched or written.
+    #[serde(default)]
+    pub disabled: bool,
+    /// Sources fetched (failed ones included).
+    pub sources: usize,
+    /// Sources the config excludes (`skip` / `ignore`).
+    pub excluded: usize,
+    /// Sources the tracker cannot fetch (unsupported method, bad link or id).
+    pub invalid: usize,
+    pub failed: usize,
+    /// Items the tracker already skips.
+    pub seen: usize,
+    /// Unseen items from before the cutoff (recorded on `apply`).
+    pub old: usize,
+    /// Unseen items from the cutoff on; the next tracker run surfaces them.
+    pub new: usize,
+    /// Unseen items without a usable publish time; surfaced like `new`.
+    pub undated: usize,
+}
+
+/// One source a tracker seed could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSeedFailure {
+    /// `youtube` | `blog`.
+    pub kind: String,
+    /// The source's display name.
+    pub name: String,
+    /// Short cause (no feed content).
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

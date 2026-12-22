@@ -67,8 +67,30 @@ fn parse_accepts_and_rejects() {
         parse(&a(&["jobs", "retry", "j1"])),
         Some(Command::JobRetry("j1".into()))
     );
+    let before = "2026-12-19T20:40:23-06:00";
+    for (args, apply) in [
+        (&["tracker", "seed", "--before", before][..], false),
+        (&["tracker", "seed", "--before", before, "--apply"], true),
+        (&["tracker", "seed", "--apply", "--before", before], true),
+    ] {
+        assert_eq!(
+            parse(&a(args)),
+            Some(Command::TrackerSeed {
+                before: before.into(),
+                apply
+            })
+        );
+    }
     for bad in [
-        &["jobs"][..],
+        &["tracker"][..],
+        &["tracker", "seed"],
+        &["tracker", "seed", "--apply"],
+        &["tracker", "seed", "--before"],
+        &["tracker", "seed", "--before", "--apply"],
+        &["tracker", "seed", "--before", before, "--before", before],
+        &["tracker", "seed", "--before", before, "--apply", "--apply"],
+        &["tracker", "seed", "--before", before, "--dry-run"],
+        &["jobs"],
         &["jobs", "list", "--limit"],
         &["jobs", "list", "--limit", "x"],
         &["jobs", "list", "--bogus", "1"],
@@ -129,6 +151,13 @@ fn unreachable_daemon_exits_1() {
     ] {
         assert_eq!(execute(&config, &cmd), 1);
     }
+    // A bad cutoff is refused before the daemon is asked.
+    let bad = Command::TrackerSeed {
+        before: "2026-12-19".into(),
+        apply: true,
+    };
+    let err = call(&config, &bad).unwrap_err().to_string();
+    assert!(err.starts_with("--before: \"2026-12-19\" is not"), "{err}");
     assert!(
         !config.spool_dir().exists(),
         "nothing spooled for an unreachable daemon"

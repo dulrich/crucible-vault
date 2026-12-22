@@ -75,6 +75,7 @@ pub static STEP: Union = Union {
         Variant::of(&IMAGE_DESCRIBE, "Describe images"),
         Variant::of(&TRACK_YOUTUBE, "Track YouTube"),
         Variant::of(&TRACK_BLOGS, "Track blogs"),
+        Variant::of(&TRACKER_SEED, "Seed trackers"),
         Variant::of(&TRACK_MAIL, "Track mail"),
         Variant::of(&AUTO_FILE, "Auto-file clip"),
         Variant::of(&INTAKE_RECONCILE, "Reconcile intake"),

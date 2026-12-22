@@ -18,6 +18,7 @@
 //! | `ImageDescribe` | [`image_describe`] | A2 WP-6 |
 //! | `TrackYoutube` | [`tracker::youtube`] | A2 WP-7 |
 //! | `TrackBlogs` | [`tracker::blogs`] | A2 WP-8 |
+//! | `TrackerSeed` | [`tracker::seed`] | multi-host-hub WP-4 |
 //! | `TrackMail` | [`mail`] | auto-intake-sprint WP-4 |
 //! | `AutoFile` | [`auto_file`] | auto-intake-sprint WP-5 |
 //! | `IntakeReconcile` | [`reconcile`] | auto-intake-sprint WP-6 |
@@ -735,6 +736,7 @@ step_modules! {
     ImageDescribe => image_describe::ImageDescribe,
     TrackYoutube => tracker::youtube::TrackYoutube,
     TrackBlogs => tracker::blogs::TrackBlogs,
+    TrackerSeed => tracker::seed::TrackerSeed,
     TrackMail => mail::TrackMail,
     AutoFile => auto_file::AutoFile,
     IntakeReconcile => reconcile::IntakeReconcile,

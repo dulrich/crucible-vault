@@ -19,6 +19,7 @@
 //! prop query replaces it).
 
 pub mod blogs;
+pub(crate) mod seed;
 pub mod substack;
 pub mod youtube;
 
@@ -158,31 +159,56 @@ impl SeenSet {
         prop: &str,
         seed: impl FnOnce(&StepCtx<'_>) -> BTreeSet<String>,
     ) -> Result<Self, StepError> {
-        let first = !ctx.state().has_tracker_items(kind)?;
-        if first {
-            let seeds = seed(ctx);
+        if let Some(seeds) = first_run_seeds(ctx, kind, seed)? {
             tracing::info!(
                 kind,
                 seeded = seeds.len(),
                 "tracker first run: seen-set seeded"
             );
-            for id in seeds {
-                let c = Candidate {
+            let (first_seen_ms, day) = (now_ms(), local_day());
+            let rows: Vec<TrackerItem> = seeds
+                .into_iter()
+                .map(|item_id| TrackerItem {
                     source_kind: kind.to_owned(),
                     source_key: "seed".into(),
-                    source_name: String::new(),
-                    item_id: id,
+                    item_id,
                     title: String::new(),
                     url: String::new(),
+                    first_seen_ms,
+                    day: day.clone(),
+                    outcome: TrackerOutcome::Skipped,
+                    score: None,
+                    full_body: None,
+                    note_path: None,
+                    source_name: None,
                     duration_s: None,
                     word_count: None,
                     access: None,
                     complete: None,
                     full_word_count: None,
-                };
-                record(ctx, &c, TrackerOutcome::Skipped)?;
-            }
+                })
+                .collect();
+            // All or nothing: one row of a half-written seed would end the first run for good.
+            ctx.state().insert_tracker_items(&rows, None)?;
         }
+        Self::from_state(ctx, kind, prop)
+    }
+
+    /// [`Self::load`] without a write: the first run's seed ids are held in memory only.
+    pub(crate) fn preview(
+        ctx: &StepCtx<'_>,
+        kind: &str,
+        prop: &str,
+        seed: impl FnOnce(&StepCtx<'_>) -> BTreeSet<String>,
+    ) -> Result<Self, StepError> {
+        let seeds = first_run_seeds(ctx, kind, seed)?;
+        let mut seen = Self::from_state(ctx, kind, prop)?;
+        seen.ids.extend(seeds.into_iter().flatten());
+        Ok(seen)
+    }
+
+    /// The seen-set as `state.db` and the index hold it now.
+    fn from_state(ctx: &StepCtx<'_>, kind: &str, prop: &str) -> Result<Self, StepError> {
         let (mut ids, ignored) = {
             let s = ctx.state();
             (s.tracker_item_ids(kind)?, s.ignored_ids(kind)?)
@@ -219,6 +245,16 @@ impl SeenSet {
     pub fn insert(&mut self, id: &str) {
         self.ids.insert(id.to_owned());
     }
+}
+
+/// The ids `seed` supplies when this is `kind`'s first run (no `tracker_items` rows), else `None`.
+fn first_run_seeds(
+    ctx: &StepCtx<'_>,
+    kind: &str,
+    seed: impl FnOnce(&StepCtx<'_>) -> BTreeSet<String>,
+) -> Result<Option<BTreeSet<String>>, StepError> {
+    let first = !ctx.state().has_tracker_items(kind)?;
+    Ok(first.then(|| seed(ctx)))
 }
 
 /// The `capture` params that write intake lines: the `tracker-intake` preset when

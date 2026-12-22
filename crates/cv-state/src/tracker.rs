@@ -223,38 +223,67 @@ pub(crate) fn status_of(
         .map(|s| s.and_then(|s| s.chars().next())))
 }
 
+/// Inserts one row unless its key exists. Returns whether it was inserted.
+fn insert_row(conn: &Connection, item: &TrackerItem, status: Option<char>) -> Result<bool> {
+    let n = conn.execute(
+        &format!(
+            "INSERT INTO tracker_items ({COLS}, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT DO NOTHING"
+        ),
+        params![
+            item.source_kind,
+            item.source_key,
+            item.item_id,
+            item.title,
+            item.url,
+            item.first_seen_ms,
+            item.day,
+            item.outcome.as_str(),
+            item.score,
+            item.full_body,
+            item.note_path,
+            item.source_name,
+            item.duration_s,
+            item.word_count,
+            item.access,
+            item.complete,
+            item.full_word_count,
+            status.map(String::from),
+        ],
+    )?;
+    Ok(n > 0)
+}
+
 impl StateDb {
     /// Inserts `item` unless its key exists (first sighting wins). Returns `true` when inserted.
     pub fn insert_tracker_item(&mut self, item: &TrackerItem) -> Result<bool> {
-        let n = self.conn().execute(
-            &format!(
-                "INSERT INTO tracker_items ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT DO NOTHING"
-            ),
-            params![
-                item.source_kind,
-                item.source_key,
-                item.item_id,
-                item.title,
-                item.url,
-                item.first_seen_ms,
-                item.day,
-                item.outcome.as_str(),
-                item.score,
-                item.full_body,
-                item.note_path,
-                item.source_name,
-                item.duration_s,
-                item.word_count,
-                item.access,
-                item.complete,
-                item.full_word_count,
-            ],
-        )?;
+        let inserted = insert_row(self.conn(), item, None)?;
+        if inserted {
+            self.changed("tracker_items");
+        }
+        Ok(inserted)
+    }
+
+    /// Inserts `items` in one transaction, each with `status` set by the insert itself (`None`:
+    /// open), so a crash leaves either every row or none, and never a row short of its status
+    /// (plan multi-host-hub WP-4: the tracker seed's closed rows and a kind's first-run seed). An
+    /// existing key is left untouched. Returns the rows inserted; raises the `tracker_items`
+    /// change signal once, only when there were some.
+    pub fn insert_tracker_items(
+        &mut self,
+        items: &[TrackerItem],
+        status: Option<char>,
+    ) -> Result<usize> {
+        let tx = self.conn().unchecked_transaction()?;
+        let mut n = 0;
+        for item in items {
+            n += usize::from(insert_row(&tx, item, status)?);
+        }
+        tx.commit()?;
         if n > 0 {
             self.changed("tracker_items");
         }
-        Ok(n > 0)
+        Ok(n)
     }
 
     /// Sets `source_name` on one source's rows where it is NULL (the name self-heal for rows

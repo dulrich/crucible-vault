@@ -303,7 +303,7 @@ impl FactPaths {
     }
 }
 
-/// Longest `reconcile_intake` waits for its job (plan auto-intake-sprint WP-6).
+/// Longest `reconcile_intake` and `tracker_seed` wait for their job (plan auto-intake-sprint WP-6).
 pub(super) const RECONCILE_WAIT: Duration = Duration::from_secs(600);
 
 /// The action `intake_retry` enqueues on the note: one `intake_admit` step (`fast`, `needs =
@@ -342,31 +342,65 @@ impl Shared {
         if p.sources_only {
             crate::steps::reconcile::insert_only_sources(&mut params);
         }
+        let (status, vars) = self.run_and_settle("intake-reconcile", params).await?;
+        Ok(cv_protocol::ReconcileIntakeResult {
+            job_id: status.job_id,
+            status: status.status,
+            message: status.message,
+            counts: vars.unwrap_or_default(),
+        })
+    }
+
+    /// `tracker_seed` (plan multi-host-hub WP-4): enqueues the `tracker-seed` action, waits (at
+    /// most [`RECONCILE_WAIT`]) for it to settle and returns its outcome.
+    pub(super) async fn tracker_seed(
+        &self,
+        p: cv_protocol::TrackerSeedParams,
+    ) -> Result<cv_protocol::TrackerSeedResult, RpcError> {
+        crate::steps::tracker::seed::parse_cutoff(&p.before)
+            .map_err(|m| rpc_err(error_codes::INVALID_PARAMS, format!("before: {m}")))?;
+        let mut params = serde_json::Map::new();
+        params.insert("before".into(), Value::String(p.before));
+        params.insert("apply".into(), Value::Bool(p.apply));
+        let (status, vars) = self.run_and_settle("tracker-seed", params).await?;
+        Ok(cv_protocol::TrackerSeedResult {
+            job_id: status.job_id,
+            status: status.status,
+            message: status.message,
+            outcome: vars
+                .map(|v| serde_json::from_value(Value::Object(v)))
+                .transpose()
+                .map_err(internal)?,
+        })
+    }
+
+    /// Runs `action_id` with `params`, waits (at most [`RECONCILE_WAIT`]) for the job and returns
+    /// its last status with, only when it is done, the outcome vars of its checkpoints.
+    async fn run_and_settle(
+        &self,
+        action_id: &str,
+        params: serde_json::Map<String, Value>,
+    ) -> Result<(JobStatus, Option<serde_json::Map<String, Value>>), RpcError> {
         let started = crate::runner::run_action(
             self,
             self.runner_or_err()?,
             cv_protocol::RunActionParams {
-                action_id: "intake-reconcile".into(),
+                action_id: action_id.to_owned(),
                 params,
                 context: cv_protocol::ActionContext::default(),
             },
         )
         .await?;
         let status = self.settle_job(&started.job_id, RECONCILE_WAIT).await?;
-        let counts = if status.status == cv_protocol::JobState::Done {
+        let vars = if status.status == cv_protocol::JobState::Done {
             let cps = lock(&self.state)
                 .checkpoints(&started.job_id)
                 .map_err(rpc_from_state)?;
-            checkpoint_vars(&cps)
+            Some(checkpoint_vars(&cps))
         } else {
-            serde_json::Map::new()
+            None
         };
-        Ok(cv_protocol::ReconcileIntakeResult {
-            job_id: started.job_id,
-            status: status.status,
-            message: status.message,
-            counts,
-        })
+        Ok((status, vars))
     }
 
     /// Polls job `job_id` until it is done, failed or cancelled, or `wait` has passed; returns

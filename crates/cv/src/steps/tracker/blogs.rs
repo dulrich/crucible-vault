@@ -39,7 +39,9 @@ use cv_actions::pipelines::{BlogCanon, BodyMode, Priority, SourcesConfig};
 use cv_actions::{ConfigSet, StepKind};
 use cv_ingest::access::{self, Access};
 use cv_ingest::blogs::{self as policy, BlogPost};
+use cv_ingest::feed::FeedItem;
 use cv_protocol::TrackerOutcome;
+use cv_providers::web::FetchError;
 use serde::Serialize;
 
 use super::super::cancel_source::{blog_keys, orphans_pass};
@@ -123,8 +125,8 @@ fn body_mode(m: BodyMode) -> policy::BodyMode {
 /// One tracked feed: a publication record's feed with the record's feed settings (plan
 /// sources-publication-model WP-2; the tracker `source_key` stays the feed link).
 #[derive(Debug, Clone)]
-struct BlogSource {
-    name: String,
+pub(super) struct BlogSource {
+    pub(super) name: String,
     link: String,
     method: String,
     tags: Vec<String>,
@@ -139,6 +141,80 @@ impl BlogSource {
     fn publication(&self) -> &str {
         &self.publication
     }
+
+    /// The tracker `source_key`: the feed link.
+    pub(super) fn key(&self) -> &str {
+        self.link.trim()
+    }
+
+    /// The posts of parsed feed `items` under this source's canon and body mode. An item without
+    /// a URL yields none, so pair a post with its item by passing one item at a time.
+    pub(super) fn posts(&self, items: &[FeedItem]) -> Vec<BlogPost> {
+        policy::posts_from_feed(items, self.canon.method(), body_mode(self.body))
+    }
+}
+
+/// The word count of a post's body (`None`: no body).
+pub(super) fn body_words(post: &BlogPost) -> Option<i64> {
+    post.body_html
+        .as_deref()
+        .map(|h| i64::try_from(cv_ingest::word_count(h)).unwrap_or(i64::MAX))
+}
+
+/// The configured feeds as the tracker sorts them.
+pub(super) struct Sources {
+    /// The feeds a run fetches.
+    pub(super) rows: Vec<BlogSource>,
+    /// Feeds of `skip`/`ignore` records.
+    pub(super) excluded: usize,
+    /// Feeds with an unsupported method or link (each logged).
+    pub(super) invalid: usize,
+}
+
+/// Which configured feeds a run fetches (shared with the tracker seed).
+pub(super) fn tracked_sources(ctx: &StepCtx<'_>) -> Sources {
+    let mut s = Sources {
+        rows: Vec::new(),
+        excluded: 0,
+        invalid: 0,
+    };
+    for r in blog_rows(ctx.config.sources()) {
+        if r.priority.is_excluded() {
+            s.excluded += 1;
+        } else if let Err(e) = row_is_valid(&r) {
+            s.invalid += 1;
+            tracing::warn!(source = %r.name, error = %e, "track_blogs: invalid row skipped");
+        } else {
+            s.rows.push(r);
+        }
+    }
+    s
+}
+
+/// GETs every feed of `rows` (bounded); results in row order.
+pub(super) fn fetch_feeds(
+    rows: &[BlogSource],
+) -> Result<Vec<Result<String, FetchError>>, StepError> {
+    let c = client()?;
+    fetch_bounded(
+        rows.iter().map(|r| r.key().to_owned()).collect(),
+        |u| async move { c.get_text(SERVICE, &u).await },
+    )
+}
+
+/// The canonical-identity index of the seen check (plan auto-intake-sprint WP-3); empty when it
+/// cannot be built.
+pub(super) fn identity_index(ctx: &StepCtx<'_>) -> SupersedeIndex {
+    SupersedeIndex::build(ctx).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "track_blogs: supersede index unavailable");
+        SupersedeIndex::default()
+    })
+}
+
+/// Whether `post` was already surfaced: its id or URL id is in the seen-set (which holds every
+/// recorded post id), or a note has its canonical identity.
+pub(super) fn is_seen(seen: &SeenSet, sidx: &SupersedeIndex, post: &BlogPost) -> bool {
+    seen.contains(&post.post_id) || seen.contains(&post.url_id) || sidx.has_identity(&post.url)
 }
 
 /// One [`BlogSource`] per feed of every publication record, in record order.
@@ -482,39 +558,16 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
         return Ok(out);
     }
     let window = usize::try_from(cfg.automatable_window.max(1)).unwrap_or(usize::MAX);
-    let mut invalid = 0;
-    let rows: Vec<BlogSource> = blog_rows(ctx.config.sources())
-        .into_iter()
-        .filter(|r| !r.priority.is_excluded())
-        .filter(|r| match row_is_valid(r) {
-            Ok(()) => true,
-            Err(e) => {
-                invalid += 1;
-                tracing::warn!(source = %r.name, error = %e, "track_blogs: invalid row skipped");
-                false
-            }
-        })
-        .collect();
+    let Sources { rows, invalid, .. } = tracked_sources(ctx);
     let mut seen = SeenSet::load(ctx, KIND, PROP, |_| BTreeSet::new())?;
-    super::heal_source_names(
-        ctx,
-        KIND,
-        rows.iter().map(|r| (r.link.trim(), r.name.as_str())),
-    )?;
+    super::heal_source_names(ctx, KIND, rows.iter().map(|r| (r.key(), r.name.as_str())))?;
     // Canonical identity seen-check (plan auto-intake-sprint WP-3): an index note whose
     // canonicalized `source`/`post-id` matches the post URL. Built once per run.
-    let sidx = SupersedeIndex::build(ctx).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "track_blogs: supersede index unavailable");
-        SupersedeIndex::default()
-    });
+    let sidx = identity_index(ctx);
     let sup_cfg = ctx.config.pipelines().supersede.clone();
     let source_seen = |url: &str| sidx.has_identity(url);
 
-    let c = client()?;
-    let bodies = fetch_bounded(
-        rows.iter().map(|r| r.link.trim().to_owned()).collect(),
-        |u| async move { c.get_text(SERVICE, &u).await },
-    )?;
+    let bodies = fetch_feeds(&rows)?;
 
     let (mut new, mut lines, mut notes, mut failed, mut localize_failed) = (0, 0, 0, 0, 0);
     let mut probe_failed = 0;
@@ -540,8 +593,8 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 continue;
             }
         };
-        let key = row.link.trim().to_owned();
-        let posts = policy::posts_from_feed(&items, row.canon.method(), body_mode(row.body));
+        let key = row.key().to_owned();
+        let posts = row.posts(&items);
         // Stored evidence, oldest → newest.
         let mut evidence: VecDeque<bool> = ctx
             .state()
@@ -551,9 +604,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
             .rev()
             .filter_map(|r| r.full_body)
             .collect();
-        let probes = probe_new_posts(ctx, &posts, &key, |p| {
-            seen.contains(&p.post_id) || seen.contains(&p.url_id) || source_seen(&p.url)
-        })?;
+        let probes = probe_new_posts(ctx, &posts, &key, |p| is_seen(&seen, &sidx, p))?;
         // Feeds list newest first; surface oldest first.
         for post in posts.into_iter().rev() {
             let mut cand = Candidate {
@@ -564,10 +615,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 title: post.title.clone(),
                 url: post.url.clone(),
                 duration_s: None,
-                word_count: post
-                    .body_html
-                    .as_deref()
-                    .map(|h| i64::try_from(cv_ingest::word_count(h)).unwrap_or(i64::MAX)),
+                word_count: body_words(&post),
                 access: None,
                 complete: None,
                 full_word_count: None,
@@ -598,9 +646,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 }
                 continue;
             }
-            let already = seen.contains(&post.post_id)
-                || seen.contains(&post.url_id)
-                || source_seen(&post.url);
+            let already = is_seen(&seen, &sidx, &post);
             let auto = automatable(row.body, &evidence, window) && post.has_body();
             if already {
                 // Replay: this run's own captured note (crash between write and record).

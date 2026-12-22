@@ -13,7 +13,7 @@
 # Step `type`s: guard, capture, materialize, move, copy, set_props, remove_props, upsert_tags,
 # lint, localize, agent, mark_forwarded, run_action, search_upsert, search_delete, link_scan,
 # yt_metadata, yt_channel_enrich, x_discover, x_metadata, x_backfill, image_describe,
-# track_youtube, track_blogs, track_mail, auto_file, intake_reconcile, ignore_video, daily_brief,
+# track_youtube, track_blogs, tracker_seed, track_mail, auto_file, intake_reconcile, ignore_video, daily_brief,
 # dupes_scan, dupes_resolve, tidy, intake_enrich.
 # Each step's other keys belong to its module (WP-10..13 document them; WP-10's in
 # crates/cv/src/steps/{materialize,capture,file,lint}.rs). Step string params take single-brace
@@ -808,6 +808,16 @@ group = "Ingest"
 resources = { note = false, keys = ["tracker::blogs"] }
 [[action.steps]]
 type = "track_blogs"
+
+# Cutoff seed of both trackers (plan multi-host-hub WP-4), run by `cv tracker seed --before <time>
+# [--apply]`, which passes the cutoff; it holds both tracker keys, so no tracker runs beside it.
+[[action]]
+id = "tracker-seed"
+label = "Seed trackers from a cutoff"
+group = "Ingest"
+resources = { note = false, keys = ["tracker::youtube", "tracker::blogs"] }
+[[action.steps]]
+type = "tracker_seed"
 
 # Maildir newsletter intake (plan auto-intake-sprint WP-4): pipelines.toml [mail] + sources.toml
 # [[newsletter]] configure it. The step itself holds the `intake::identity` key.

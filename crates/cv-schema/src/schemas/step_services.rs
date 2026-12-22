@@ -269,6 +269,14 @@ pub static TRACK_BLOGS: Record = Record {
     summary: None,
 };
 
+/// `tracker_seed` — `crates/cv/src/steps/tracker/seed.rs` (no params; the job params `before` and `apply` come from `cv tracker seed`).
+pub static TRACKER_SEED: Record = Record {
+    name: "tracker_seed",
+    fields: &[],
+    rules: &[],
+    summary: None,
+};
+
 /// `track_mail` — `crates/cv/src/steps/mail.rs` (no params; config from `pipelines.toml` `[mail]` + `sources.toml` `[[newsletter]]`).
 pub static TRACK_MAIL: Record = Record {
     name: "track_mail",

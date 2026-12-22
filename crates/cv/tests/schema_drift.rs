@@ -203,6 +203,7 @@ const STEPS: &[(&str, &str)] = &[
     ),
     ("track_youtube", "limit_per_source = 25"),
     ("track_blogs", ""),
+    ("tracker_seed", ""),
     ("track_mail", ""),
     ("auto_file", ""),
     ("intake_reconcile", "dry_run = true"),

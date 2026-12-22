@@ -524,6 +524,7 @@ impl Shared {
             Request::ReconcileIntake(p) => {
                 reply::<m::ReconcileIntake>(self.reconcile_intake(p).await)
             }
+            Request::TrackerSeed(p) => reply::<m::TrackerSeed>(self.tracker_seed(p).await),
             Request::IntakeRetry(p) => reply::<m::IntakeRetry>(self.intake_retry(p).await),
             Request::NoteStages(p) => reply::<m::NoteStages>(self.note_stages(&p)),
             Request::Uri(p) => reply::<m::Uri>(self.intake(&p.url).await),

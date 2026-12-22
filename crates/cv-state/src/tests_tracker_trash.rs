@@ -133,6 +133,49 @@ fn tracker_open_rows_and_rows_of_source_ignore_outcome() {
     );
 }
 
+/// Plan multi-host-hub WP-4: a batch lands closed (never an open row), signals once, leaves an
+/// existing row alone, and changes nothing the second time.
+#[test]
+fn insert_tracker_items_is_closed_ordered_and_idempotent() {
+    let (_d, mut s) = db();
+    let mk = |id: &str, seen: i64| TrackerItem {
+        source_kind: "blog".into(),
+        outcome: TrackerOutcome::Skipped,
+        full_body: Some(true),
+        first_seen_ms: seen,
+        ..mail_row("feed", id)
+    };
+    let mut known = mk("known", 5);
+    known.outcome = TrackerOutcome::Line;
+    known.title = "Kept".into();
+    s.insert_tracker_item(&known).unwrap();
+    let signals = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let sink = signals.clone();
+    s.set_change_hook(Box::new(move |_| *sink.lock().unwrap() += 1));
+
+    let batch = [mk("old", 10), mk("known", 11), mk("newer", 12)];
+    assert_eq!(s.insert_tracker_items(&batch, Some('-')).unwrap(), 2);
+    assert_eq!(*signals.lock().unwrap(), 1);
+    for id in ["old", "newer"] {
+        assert_eq!(
+            s.tracker_item_status("blog", "feed", id).unwrap(),
+            Some(Some('-'))
+        );
+    }
+    let open = s.tracker_open_rows("blog").unwrap();
+    assert_eq!(open, vec![known.clone()], "only the row that was open");
+    let rows = s.tracker_items_for_source("blog", "feed", 10).unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.item_id.as_str()).collect();
+    assert_eq!(ids, ["newer", "old", "known"], "newest first");
+
+    assert_eq!(s.insert_tracker_items(&batch, Some('-')).unwrap(), 0);
+    assert_eq!(*signals.lock().unwrap(), 1, "nothing inserted, no signal");
+    assert_eq!(
+        s.tracker_items_for_source("blog", "feed", 10).unwrap(),
+        rows
+    );
+}
+
 /// Plan intake-round-2-clean-dedupe-reading WP-6: the note-linked rows, and nothing else.
 #[test]
 fn tracker_items_with_note_lists_only_linked_rows() {

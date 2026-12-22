@@ -19,6 +19,7 @@ use crate::config::Config;
 
 pub mod cli;
 mod render;
+mod seed;
 pub mod wire;
 
 pub use cli::{Command, Since, parse, parse_since};
@@ -35,7 +36,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 500;
 
 /// Usage lines (also appended to the top-level `cv --help`).
-pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
+pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv tracker seed --before <RFC 3339 time> [--apply]   sort what the YouTube and blog trackers would surface by publish time against the cutoff; prints counts as key=value and a report path\n                   without --apply nothing is recorded; with it, the older items are recorded as seen\n                   exits 1 when a source could not be read (it is listed, and nothing is recorded for it)\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
 
 fn page_limit(l: Option<u32>) -> u32 {
     l.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
@@ -70,6 +71,9 @@ pub fn execute(config: &Config, cmd: &Command) -> i32 {
             0
         }
         Err(e) => {
+            if let Some(p) = e.downcast_ref::<seed::Partial>() {
+                print!("{}", p.text);
+            }
             eprintln!("cv: {e:#}");
             1
         }
@@ -78,6 +82,9 @@ pub fn execute(config: &Config, cmd: &Command) -> i32 {
 
 /// Runs `cmd` against the daemon and returns its text output (what [`execute`] prints).
 pub fn call(config: &Config, cmd: &Command) -> Result<String> {
+    if let Command::TrackerSeed { before, .. } = cmd {
+        crate::steps::tracker::seed::parse_cutoff(before).map_err(|m| anyhow!("--before: {m}"))?;
+    }
     let client = match Client::connect(&config.socket, "cv-jobs", cv_index::SCHEMA_VERSION) {
         Ok(c) => c,
         Err(ClientError::Io(e)) => {
@@ -128,6 +135,17 @@ pub fn call(config: &Config, cmd: &Command) -> Result<String> {
         }
         Command::IntakeReconcile { dry_run } => reconcile(&client, *dry_run, false)?,
         Command::SourcesRescan { dry_run } => reconcile(&client, *dry_run, true)?,
+        Command::TrackerSeed { before, apply } => seed::render(
+            client
+                .call_within::<methods::TrackerSeed>(
+                    cv_protocol::TrackerSeedParams {
+                        before: before.clone(),
+                        apply: *apply,
+                    },
+                    RECONCILE_CALL_WAIT,
+                )
+                .map_err(e)?,
+        )?,
         Command::IntakeRetry(path) => retry(&client, path)?,
         Command::IntakePending { .. } => {
             return Err(anyhow!("cv intake pending runs without the daemon"));
@@ -152,7 +170,7 @@ pub fn call(config: &Config, cmd: &Command) -> Result<String> {
     })
 }
 
-/// How long `cv intake reconcile` waits for the daemon (its own bounded wait is 10 min).
+/// How long `cv intake reconcile` and `cv tracker seed` wait for the daemon (its own bounded wait is 10 min).
 const RECONCILE_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(660);
 
 /// Runs the reconcile job through the daemon and renders its counts as `key=value` lines; a job

@@ -1233,3 +1233,83 @@ fn loop_reloaded(c: &mut Client) -> Vec<String> {
         }
     }
 }
+
+/// Plan multi-host-hub WP-4: `cv tracker seed` over the socket, with automation off. A failed
+/// feed beside a good one is a completed job whose output is printed, and an error exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tracker_seed_reports_a_failed_source_and_exits_non_zero() {
+    let feed = "<rss><channel><item><title>Secret title</title><link>https://b.example/1</link><pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>";
+    let http = MockHttp::start(move |req| match req.target.as_str() {
+        "/good" => Reply::new(200, feed.to_owned()),
+        _ => Reply::new(404, Vec::new()),
+    });
+    let mut env = Env::new(include_str!("../../../../config/examples/actions.toml"));
+    env.vars.insert("CV_AUTOMATION".into(), "off".into());
+    for (name, text) in [
+        (
+            "captures.toml",
+            include_str!("../../../../config/examples/captures.toml").to_owned(),
+        ),
+        (
+            "kinds.toml",
+            include_str!("../../../../config/examples/kinds.toml").to_owned(),
+        ),
+        ("pipelines.toml", "[blogs]\nenabled = true\n".to_owned()),
+        (
+            "sources.toml",
+            format!(
+                "[[blog]]\nname = \"Good\"\nlink = \"{0}/good\"\n[[blog]]\nname = \"Gone\"\nlink = \"{0}/gone\"\n",
+                http.url()
+            ),
+        ),
+    ] {
+        std::fs::write(env.root.join("config").join(name), text).unwrap();
+    }
+    let d = start(&env, Arc::new(super::ProductionExecutor)).await;
+    let config = env.config();
+    let (exit, err) = tokio::task::spawn_blocking(move || {
+        let cmd = crate::jobs::Command::TrackerSeed {
+            before: "2026-12-10T12:00:00-06:00".into(),
+            apply: true,
+        };
+        let exit = crate::jobs::execute(&config, &cmd);
+        (exit, crate::jobs::call(&config, &cmd).unwrap_err())
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!(
+        err.to_string(),
+        "1 source(s) could not be read; nothing was recorded for them"
+    );
+    let rows = cv_state::StateReader::open(&env.config().state_db)
+        .unwrap()
+        .tracker_items_with_status(&cv_state::IntakeQuery::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, Some('-'));
+    // The typed result: the counts, the failed source, and no item title.
+    let c = env.client();
+    let r = c
+        .call::<cv_protocol::methods::TrackerSeed>(cv_protocol::TrackerSeedParams {
+            before: "2026-12-10T12:00:00-06:00".into(),
+            apply: false,
+        })
+        .unwrap();
+    assert_eq!(r.status, JobState::Done);
+    assert!(!serde_json::to_string(&r).unwrap().contains("Secret title"));
+    let o = r.outcome.unwrap();
+    assert_eq!((o.kinds[1].seen, o.kinds[1].failed), (1, 1));
+    assert_eq!(o.failed_sources[0].name, "Gone");
+    assert_eq!(
+        rpc_code(
+            c.request(Request::TrackerSeed(cv_protocol::TrackerSeedParams {
+                before: "2026-12-10".into(),
+                apply: false,
+            }))
+        ),
+        error_codes::INVALID_PARAMS
+    );
+    drop(c);
+    d.shutdown().await.unwrap();
+}

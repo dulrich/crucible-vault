@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use cv_actions::pipelines::Publication;
 use cv_actions::{ConfigSet, StepKind};
 use cv_ingest::tracker::{is_ignored_short, uploads_playlist_id};
 use cv_ingest::youtube::{parse_iso8601_duration, watch_url};
@@ -44,7 +45,8 @@ pub const PROP: &str = "yt-video-id";
 
 const DEFAULT_LIMIT: u32 = 50;
 
-fn limit(t: &toml::Table) -> Result<u32, String> {
+/// The `limit_per_source` of a `track_youtube` step (shared with the tracker seed).
+pub(super) fn limit(t: &toml::Table) -> Result<u32, String> {
     match t.get("limit_per_source") {
         None => Ok(DEFAULT_LIMIT),
         Some(toml::Value::Integer(n)) if (1..=50).contains(n) => {
@@ -90,8 +92,91 @@ struct Vars {
     failed: usize,
 }
 
+/// One tracked channel.
+pub(super) struct Channel {
+    /// Channel id (the tracker `source_key`).
+    pub(super) id: String,
+    /// Its publication record.
+    pub(super) record: Publication,
+    playlist: String,
+}
+
+/// The configured channels as the tracker sorts them.
+pub(super) struct Sources {
+    /// The channels a run lists.
+    pub(super) rows: Vec<Channel>,
+    /// Channels of `skip`/`ignore` records.
+    pub(super) excluded: usize,
+    /// Channels whose id has no uploads playlist (not `UC…`).
+    pub(super) invalid: usize,
+}
+
+/// Which configured channels a run lists (shared with the tracker seed).
+pub(super) fn tracked_sources(ctx: &StepCtx<'_>) -> Sources {
+    let mut s = Sources {
+        rows: Vec::new(),
+        excluded: 0,
+        invalid: 0,
+    };
+    for (id, r) in ctx.config.sources().channels() {
+        if r.priority().is_excluded() {
+            s.excluded += 1;
+        } else if let Some(playlist) = uploads_playlist_id(id) {
+            s.rows.push(Channel {
+                id: id.to_owned(),
+                record: r.clone(),
+                playlist,
+            });
+        } else {
+            s.invalid += 1;
+        }
+    }
+    s
+}
+
+/// One channel's uploads listing, or why it failed.
+pub(super) type Uploads = Result<Vec<PlaylistItem>, FetchError>;
+
+/// Lists the newest `max` uploads of every channel of `rows` (bounded); results in row order.
+pub(super) fn fetch_uploads(
+    key: &str,
+    rows: &[Channel],
+    max: u32,
+) -> Result<Vec<Uploads>, StepError> {
+    let c = client()?;
+    fetch_bounded(rows.iter().map(|r| r.playlist.clone()).collect(), |pl| {
+        let k = key.to_owned();
+        let yt = youtube();
+        async move { yt.playlist_items(c, &k, &pl, max).await }
+    })
+}
+
+/// Records the quota unit of one listing (a 404 costs one too).
+pub(super) fn record_listing(ctx: &StepCtx<'_>, list: &Uploads) {
+    if matches!(list, Ok(_) | Err(FetchError::NotFound { .. })) {
+        record_usage(ctx, api::SERVICE, 1);
+    }
+}
+
+/// The uploads of one listing not in `seen`, each with its video id, oldest first (a listing is
+/// newest first); an item without an id and a repeated id are dropped.
+pub(super) fn fresh_uploads(
+    items: Vec<PlaylistItem>,
+    seen: &SeenSet,
+) -> Vec<(String, PlaylistItem)> {
+    let mut fresh: Vec<(String, PlaylistItem)> = Vec::new();
+    for it in items.into_iter().rev() {
+        let id = it.content_details.video_id.trim().to_owned();
+        if id.is_empty() || fresh.iter().any(|(f, _)| *f == id) || seen.contains(&id) {
+            continue;
+        }
+        fresh.push((id, it));
+    }
+    fresh
+}
+
 /// First-run seed: ids of existing `_yt_metadata/**/<id>.md` notes.
-fn seed(ctx: &StepCtx<'_>) -> BTreeSet<String> {
+pub(super) fn seed(ctx: &StepCtx<'_>) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for p in md_files_under(ctx, &metadata_root(ctx)) {
         let stem = cv_text::vpath::stem(&p);
@@ -199,30 +284,18 @@ pub(crate) fn run(max: u32, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepEr
         });
         return Ok(out);
     }
-    let rows: Vec<_> = ctx
-        .config
-        .sources()
-        .channels()
-        .filter(|(_, r)| !r.priority().is_excluded())
-        .filter_map(|(id, r)| uploads_playlist_id(id).map(|pl| ((id.to_owned(), r.clone()), pl)))
-        .collect();
+    let rows = tracked_sources(ctx).rows;
     let key = secret(API_KEY_SECRET).ok_or_else(no_key)?;
     let mut seen = SeenSet::load(ctx, KIND, PROP, seed)?;
     super::heal_source_names(
         ctx,
         KIND,
-        rows.iter()
-            .map(|((id, r), _)| (id.as_str(), r.name.as_str())),
+        rows.iter().map(|r| (r.id.as_str(), r.record.name.as_str())),
     )?;
     let shorts = ctx.config.pipelines().ignore_shorts.clone();
 
     let c = client()?;
-    let k2 = key.clone();
-    let lists = fetch_bounded(rows.iter().map(|(_, pl)| pl.clone()).collect(), |pl| {
-        let k = k2.clone();
-        let yt = youtube();
-        async move { yt.playlist_items(c, &k, &pl, max).await }
-    })?;
+    let lists = fetch_uploads(&key, &rows, max)?;
 
     let (mut new, mut lines, mut ignored, mut failed) = (0, 0, 0, 0);
     let mut deferred = None;
@@ -234,29 +307,18 @@ pub(crate) fn run(max: u32, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepEr
             deferred = Some(d);
         }
     };
-    for (((row_id, row), _), list) in rows.iter().zip(lists) {
-        let items: Vec<PlaylistItem> = match list {
-            Ok(v) => {
-                record_usage(ctx, api::SERVICE, 1);
-                v
-            }
+    for (channel, list) in rows.iter().zip(lists) {
+        let (row_id, row) = (&channel.id, &channel.record);
+        record_listing(ctx, &list);
+        let items = match list {
+            Ok(v) => v,
             Err(e) => {
-                if matches!(e, FetchError::NotFound { .. }) {
-                    record_usage(ctx, api::SERVICE, 1);
-                }
                 fail(&e, &mut failed);
                 continue;
             }
         };
         // Oldest first, so the day's lines read chronologically.
-        let mut fresh: Vec<(String, String)> = Vec::new();
-        for it in items.into_iter().rev() {
-            let id = it.content_details.video_id.trim().to_owned();
-            if id.is_empty() || fresh.iter().any(|(f, _)| *f == id) || seen.contains(&id) {
-                continue;
-            }
-            fresh.push((id, it.snippet.title));
-        }
+        let fresh = fresh_uploads(items, &seen);
         if fresh.is_empty() {
             continue;
         }
@@ -279,7 +341,7 @@ pub(crate) fn run(max: u32, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepEr
             fail(&e, &mut failed);
             continue;
         }
-        for (id, feed_title) in fresh {
+        for (id, upload) in fresh {
             new += 1;
             let video = videos.remove(&id);
             let duration = video
@@ -293,7 +355,7 @@ pub(crate) fn run(max: u32, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepEr
                 .as_ref()
                 .map(|v| v.snippet.title.clone())
                 .filter(|t| !t.trim().is_empty())
-                .unwrap_or(feed_title);
+                .unwrap_or(upload.snippet.title);
             let available = video.is_some();
             if find_metadata_note(ctx, &id)?.is_none() {
                 write_metadata_note(ctx, &id, video, Some(row.publication()))?;
