@@ -52,6 +52,7 @@ fn staged(f: &Fixture, files: &[(&str, &str)], log: &Arc<Mutex<Vec<String>>>) ->
         config_dir: f._dir.path().join("config"),
         search_db: f._dir.path().join("search.db"),
         data_home: None,
+        automation: cv_protocol::Automation::On,
     });
     load_examples(&r);
     r.set_stage_guard(Arc::new(ModelGuard::new(

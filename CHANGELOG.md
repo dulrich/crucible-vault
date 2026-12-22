@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `./install.sh --first-install` sets up a host that has no `state.db` yet: it records the migrations the vault already carries (the `baseline` file of the migrations directory) without running them, installs and enables the unit, and holds automation off. `--daemon-only` installs `cv` without the editor, and `--automation off|on` writes or removes the drop-in that sets `CV_AUTOMATION=off`.
+- `CV_AUTOMATION=off` in the daemon's environment holds everything the daemon starts on its own: schedules, event starters, the mail watch, the start-up sweep and the re-match after a `sources.toml` change. Runs you ask for still work, and jobs already queued or interrupted still finish. `cv status` prints `automation: off` while it is held. Unset or `on` changes nothing; any other value is an error.
 
 ### Changed
 

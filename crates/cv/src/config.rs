@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use cv_protocol::Automation;
 
 /// Default clipboard command in a Wayland session (`WAYLAND_DISPLAY` set; plan decision
 /// "wl-paste"); split on whitespace, never a shell.
@@ -52,11 +53,19 @@ pub struct Config {
     /// tidiness-trash-orphans WP-1; used only when `vault.toml` `[trash] location = "system"`).
     /// `None` when neither is set (a `system` location then falls back to the vault `.trash/`).
     pub data_home: Option<PathBuf>,
+    /// `CV_AUTOMATION`: `on` (default) or `off`. Off: the daemon starts no run on its own (no
+    /// scheduler, event starters, mail watch, start-up sweep or reload re-match); queued,
+    /// interrupted and client-requested jobs still run.
+    pub automation: Automation,
 }
 
 impl Config {
     /// Resolves from the real process environment.
     pub fn from_env() -> Result<Self> {
+        // `resolve` sees a non-UTF-8 value as unset, which would silently mean `on`.
+        if let Err(std::env::VarError::NotUnicode(v)) = std::env::var("CV_AUTOMATION") {
+            bail!("CV_AUTOMATION must be `on` or `off`, got {v:?}");
+        }
         Self::resolve(|k| std::env::var(k).ok())
     }
 
@@ -141,6 +150,7 @@ impl Config {
             clipboard_cmd,
             link_write_roots,
             data_home: xdg("XDG_DATA_HOME", ".local/share").ok(),
+            automation: parse_automation(get("CV_AUTOMATION").as_deref())?,
         })
     }
 
@@ -179,6 +189,15 @@ impl Config {
                 .with_context(|| format!("creating {}", sock.display()))?;
         }
         Ok(())
+    }
+}
+
+/// `CV_AUTOMATION` (`None` = unset or empty): exactly `on` or `off`.
+fn parse_automation(value: Option<&str>) -> Result<Automation> {
+    match value {
+        None | Some("on") => Ok(Automation::On),
+        Some("off") => Ok(Automation::Off),
+        Some(v) => bail!("CV_AUTOMATION must be `on` or `off`, got {v:?}"),
     }
 }
 
@@ -302,6 +321,26 @@ mod tests {
         let o =
             Config::resolve(env(&[base[0], base[1], base[2], ("CV_CONFIG_DIR", "/o")])).unwrap();
         assert_eq!(o.config_dir, PathBuf::from("/o"));
+    }
+
+    #[test]
+    fn automation_is_exactly_on_or_off() {
+        let resolve = |value: Option<&str>| {
+            let mut pairs = vec![("HOME", "/h"), ("CV_SOCKET", "/s")];
+            pairs.extend(value.map(|v| ("CV_AUTOMATION", v)));
+            Config::resolve(env(&pairs)).map(|c| c.automation)
+        };
+        assert_eq!(resolve(None).unwrap(), Automation::On);
+        assert_eq!(resolve(Some("")).unwrap(), Automation::On);
+        assert_eq!(resolve(Some("on")).unwrap(), Automation::On);
+        assert_eq!(resolve(Some("off")).unwrap(), Automation::Off);
+        for bad in ["OFF", "On", "0", "false", " off", "off\n"] {
+            let e = resolve(Some(bad)).unwrap_err().to_string();
+            assert!(
+                e.contains("CV_AUTOMATION") && e.contains(&format!("{bad:?}")),
+                "{e}"
+            );
+        }
     }
 
     #[test]

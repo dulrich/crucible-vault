@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use cv_actions::{Action, ConfigSet, LaneChoice, Step};
-use cv_protocol::Lane;
 use cv_protocol::{ActionContext, JobState, JobStatus, Notification};
+use cv_protocol::{Automation, Lane};
 use cv_state::{BreakerFailure, EnqueueOutcome, JobResult, NewJob, StateDb};
 use cv_vault::WriterHandle;
 use serde::{Deserialize, Serialize};
@@ -327,6 +327,9 @@ pub struct RunnerDeps {
     /// `Config::data_home` (`XDG_DATA_HOME`): the system trash is `<data_home>/Trash`, the same
     /// root moves to the system trash use; steps read it as `StepCtx::system_trash`.
     pub data_home: Option<PathBuf>,
+    /// `Config::automation`: off holds the re-match a hot reload would enqueue (the daemon
+    /// holds the other triggers by not starting them).
+    pub automation: Automation,
 }
 
 pub(crate) struct Inner {
@@ -341,6 +344,7 @@ pub(crate) struct Inner {
     index_db: PathBuf,
     config_dir: PathBuf,
     system_trash: Option<PathBuf>,
+    automation: Automation,
     /// The one shared `semsearch` handle per process (Decision 7).
     search: cv_search::SearchDb,
     config: RwLock<Arc<ConfigSet>>,
@@ -391,6 +395,7 @@ impl Runner {
                 index_db: deps.index_db,
                 config_dir: deps.config_dir,
                 system_trash: deps.data_home.map(|h| h.join("Trash")),
+                automation: deps.automation,
                 search: cv_search::SearchDb::new(deps.search_db),
                 config: RwLock::new(Arc::new(ConfigSet::new())),
                 stage_guard: RwLock::new(Arc::new(AlwaysRun)),
@@ -444,12 +449,15 @@ impl Runner {
 
     /// [`Self::reload_config`] for an observed change (the config watcher): when the reload
     /// changed the typed `sources.toml`, enqueues the sources-only re-match (plan
-    /// sources-publication-model WP-4). Start-up uses [`Self::reload_config`] and never enqueues.
+    /// sources-publication-model WP-4) unless automation is off. Start-up uses [`Self::reload_config`]
+    /// and never enqueues.
     pub fn reload_config_observed(&self) -> Vec<String> {
         let (errors, sources_changed) = self.reload();
         if sources_changed {
             self.prune_learned_hosts();
-            self.enqueue_sources_rematch();
+            if self.inner.automation == Automation::On {
+                self.enqueue_sources_rematch();
+            }
         }
         errors
     }

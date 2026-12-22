@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use cv_protocol::{
-    CreateNoteResult, DeleteMode, DeleteNoteParams, DeleteNoteResult, DeleteParams,
+    Automation, CreateNoteResult, DeleteMode, DeleteNoteParams, DeleteNoteResult, DeleteParams,
     DeletePreviewItem, DeletePreviewResult, DeleteResult, HelloResult, IntakeListResult, JobStatus,
     JobsListResult, Method, Notification, PROTOCOL_VERSION, PathParams, RenameParams, RenameResult,
     Request, RpcError, StatusResult, UriResult, ViewsListResult, WriteAttachmentParams,
@@ -292,6 +292,7 @@ impl Daemon {
             config_dir: shared.config.config_dir.clone(),
             search_db: shared.config.search_db.clone(),
             data_home: shared.config.data_home.clone(),
+            automation: shared.config.automation,
         });
         // Plan intake-stage-jobs WP-2: a fresh stage job runs only when the stage model admits it.
         runner.set_stage_guard(Arc::new(crate::runner::ModelGuard::new(
@@ -314,16 +315,23 @@ impl Daemon {
         trash::start_prune(&shared);
         shared.views.set_config(&runner.config());
         memory::register_gauges(&shared);
-        let mut tasks = vec![
-            runner.spawn_claim_loop(stop_rx.clone()),
-            runner.spawn_event_starter(stop_rx.clone()),
-            runner.spawn_scheduler(stop_rx.clone()),
-            mail_watch::spawn(runner.clone(), stop_rx.clone()),
-        ];
+        let automation = shared.config.automation == Automation::On;
+        let mut tasks = vec![runner.spawn_claim_loop(stop_rx.clone())];
+        if automation {
+            tasks.extend([
+                runner.spawn_event_starter(stop_rx.clone()),
+                runner.spawn_scheduler(stop_rx.clone()),
+                mail_watch::spawn(runner.clone(), stop_rx.clone()),
+            ]);
+        } else {
+            tracing::info!("automation off: the daemon starts no run on its own");
+        }
         // Plan intake-stage-jobs WP-5: the spool drains after the event starter subscribed (a
         // spooled clip's `created` event starts its intake), then the one start-time sweep.
         drain_spool(&shared).await;
-        runner.enqueue_startup_sweep();
+        if automation {
+            runner.enqueue_startup_sweep();
+        }
         tasks.extend([
             tokio::spawn(generation_listener(Arc::clone(&shared), stop_rx.clone())),
             tokio::spawn(read_sync::read_sync_listener(

@@ -224,6 +224,7 @@ impl DaemonClient for FakeDaemon {
             link_records: None,
             memory: None,
             intake: None,
+            automation: None,
         })
     }
 

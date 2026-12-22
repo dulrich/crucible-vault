@@ -5,7 +5,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cv_protocol::{StatusResult, UriParams, UriResult, methods};
+use cv_protocol::{Automation, StatusResult, UriParams, UriResult, methods};
 
 use crate::client::{Client, ClientError};
 use crate::config::Config;
@@ -13,7 +13,7 @@ use crate::daemon::{Daemon, DaemonOptions};
 use crate::{spool, uri};
 
 /// Usage text (`{JOBS}` is replaced by [`crate::jobs::USAGE`]).
-const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
+const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n                   (CV_AUTOMATION=off in its environment: it starts no run on its own;\n                   jobs already queued or interrupted still finish)\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
 
 /// Usage text.
 #[must_use]
@@ -199,6 +199,9 @@ fn render(s: &StatusResult, daemon: &str) -> String {
             out.push_str(&format!("  {e}\n"));
         }
     }
+    if s.automation == Some(Automation::Off) {
+        out.push_str("automation: off\n");
+    }
     if s.tracker_items.is_some() || s.link_records.is_some() {
         let n = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), |n| n.to_string());
         out.push_str(&format!(
@@ -323,6 +326,8 @@ pub fn status_command(config: &Config) -> Result<String> {
         link_records: None,
         memory: None,
         intake: None,
+        // The mode is the daemon's, never the calling shell's.
+        automation: None,
     };
     if let Ok(r) = reader {
         for c in r.counts()? {
@@ -424,6 +429,7 @@ mod tests {
             link_records: None,
             memory: None,
             intake: None,
+            automation: None,
         };
         assert!(
             render(&s, "running")
@@ -432,6 +438,11 @@ mod tests {
         s.services[0].failure_score = None;
         s.services[0].last_reason = None;
         assert!(render(&s, "running").contains("service youtube-api: open\n"));
+        assert!(!render(&s, "running").contains("automation"));
+        s.automation = Some(Automation::On);
+        assert!(!render(&s, "running").contains("automation"));
+        s.automation = Some(Automation::Off);
+        assert!(render(&s, "running").contains("config errors: none\nautomation: off\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

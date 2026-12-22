@@ -628,6 +628,14 @@ pub struct ServiceHealth {
     pub last_reason: Option<String>,
 }
 
+/// Whether the daemon starts runs on its own (`CV_AUTOMATION` in its environment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Automation {
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusResult {
     pub generation: u64,
@@ -650,6 +658,10 @@ pub struct StatusResult {
     /// The intake line (additive, plan intake-stage-jobs WP-7); absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake: Option<IntakeStatus>,
+    /// The daemon's automation mode (additive, plan multi-host-hub WP-3); absent from an older
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<Automation>,
 }
 
 /// One process's memory snapshot (plan memory-instrumentation-and-reduction WP-M1). The wire

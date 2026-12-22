@@ -1039,3 +1039,197 @@ async fn held_check_runs_in_the_writer_not_the_handler() {
 #[cfg(test)]
 #[path = "tests_note_id.rs"]
 mod tests_note_id;
+
+/// Every start-time and live trigger armed at once: a schedule, an event starter on `inbox/`, the
+/// convergence sweep and the maildir watch.
+const TRIGGERS: &str = r#"
+[[action]]
+id = "tick"
+starters = [{ type = "schedule", every = "1h" }]
+[[action.steps]]
+type = "set_props"
+
+[[action]]
+id = "on-inbox"
+starters = [{ type = "event", kinds = ["created", "modified"], origin = "external", selector = { folder = "inbox" } }]
+[[action.steps]]
+type = "set_props"
+
+[[action]]
+id = "intake-converge"
+resources = { note = false, keys = ["intake::converge"] }
+[[action.steps]]
+type = "intake_converge"
+
+[[action]]
+id = "track-mail"
+resources = { note = false, keys = ["tracker::mail"] }
+[[action.steps]]
+type = "track_mail"
+
+[[action]]
+id = "asked"
+[[action.steps]]
+type = "set_props"
+"#;
+
+fn noop_exec() -> Arc<dyn StepExecutor> {
+    Arc::new(FnExec(Box::new(|_, _| Ok(StepOutcome::default()))))
+}
+
+/// The action ids of every job in the queue, whatever its state, sorted.
+fn queued_actions(d: &RunningDaemon) -> Vec<String> {
+    let mut ids: Vec<String> = d
+        .shared()
+        .state()
+        .lock()
+        .unwrap()
+        .list(&cv_state::ListQuery::default())
+        .unwrap()
+        .into_iter()
+        .map(|j| serde_json::from_value::<super::JobParams>(j.params).unwrap())
+        .map(|p| p.action_id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn scheduled(d: &RunningDaemon) -> bool {
+    let state = d.shared().state().lock().unwrap();
+    state.schedule_last_run("tick").unwrap().is_some()
+}
+
+/// Plan multi-host-hub WP-3: the same start, external edit and mail drop enqueue three runs and
+/// seed the schedule with automation on, and nothing at all with it off, where a command run
+/// still completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automation_off_holds_every_trigger_but_runs_commands() {
+    for off in [false, true] {
+        let mut env = Env::new(TRIGGERS);
+        let maildir = env.root.join("mail");
+        std::fs::create_dir_all(maildir.join("new")).unwrap();
+        std::fs::write(
+            env.root.join("config/pipelines.toml"),
+            format!(
+                "[mail]\nenabled = true\nmaildir = \"{}\"\n",
+                maildir.display()
+            ),
+        )
+        .unwrap();
+        if off {
+            env.vars.insert("CV_AUTOMATION".into(), "off".into());
+        }
+        let d = start(&env, noop_exec()).await;
+        let c = env.client();
+        let status = c.request(Request::Status).unwrap();
+        assert_eq!(status["config_errors"], json!([]));
+        assert_eq!(status["automation"], if off { "off" } else { "on" });
+
+        // Time for the maildir watcher (if any) to be built before the drop.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut rx = d.subscribe();
+        std::fs::write(env.vault().join("inbox/x.md"), "# X\nedited\n").unwrap();
+        let drop_mail = || {
+            std::fs::write(
+                maildir.join("new/1"),
+                "From: a@x.example\r\nSubject: hi\r\n\r\nbody\r\n",
+            )
+            .unwrap();
+        };
+        drop_mail();
+        poll(
+            || matches!(rx.try_recv(), Ok(Notification::FileChanged { ref path, .. }) if path == "inbox/x.md"),
+        );
+
+        if off {
+            // The watcher delivered the edit; allow a starter or mail watch time to act on it.
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(queued_actions(&d), Vec::<String>::new());
+            assert!(!scheduled(&d), "no schedule_runs row");
+
+            let r = c
+                .request(run(
+                    "asked",
+                    json!({}),
+                    ActionContext {
+                        active_path: Some("a.md".into()),
+                        ..ActionContext::default()
+                    },
+                ))
+                .unwrap();
+            let id = r["job_id"].as_str().unwrap().to_owned();
+            poll(|| {
+                d.shared()
+                    .state()
+                    .lock()
+                    .unwrap()
+                    .job(&id)
+                    .unwrap()
+                    .unwrap()
+                    .status
+                    == cv_state::JobStatus::Done
+            });
+            assert_eq!(queued_actions(&d), ["asked"]);
+            assert!(!scheduled(&d), "no schedule_runs row");
+        } else {
+            poll(|| {
+                drop_mail();
+                queued_actions(&d) == ["intake-converge", "on-inbox", "track-mail"] && scheduled(&d)
+            });
+        }
+        drop(c);
+        d.shutdown().await.unwrap();
+    }
+}
+
+/// Plan multi-host-hub WP-3: a hot reload that changes `sources.toml` reloads either way but
+/// enqueues the re-match only with automation on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automation_off_reloads_sources_without_a_rematch() {
+    const REMATCH: &str = r#"
+[[action]]
+id = "intake-reconcile"
+resources = { note = false, keys = ["tracker::reconcile"] }
+[[action.steps]]
+type = "intake_reconcile"
+"#;
+    for off in [false, true] {
+        let mut env = Env::new(REMATCH);
+        if off {
+            env.vars.insert("CV_AUTOMATION".into(), "off".into());
+        }
+        let d = start(&env, noop_exec()).await;
+        let mut c = env.client();
+        c.request(Request::Subscribe(SubscribeParams {
+            topics: vec![Topic::ConfigReloaded],
+        }))
+        .unwrap();
+        std::fs::write(
+            env.root.join("config/sources.toml"),
+            include_str!("../../../../config/examples/sources.toml"),
+        )
+        .unwrap();
+        // The reload enqueues (or not) before it broadcasts.
+        let errors = loop_reloaded(&mut c);
+        assert!(errors.is_empty(), "{errors:?}");
+        let runner = d.shared().runner().unwrap();
+        assert!(!runner.config().sources().publications().is_empty());
+        let want: &[&str] = if off { &[] } else { &["intake-reconcile"] };
+        assert_eq!(queued_actions(&d), want);
+        drop(c);
+        d.shutdown().await.unwrap();
+    }
+}
+
+/// The errors of the next `config_reloaded` notification.
+fn loop_reloaded(c: &mut Client) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no config_reloaded");
+        if let Some(Notification::ConfigReloaded { errors }) =
+            c.next_notification(Duration::from_millis(200)).unwrap()
+        {
+            return errors;
+        }
+    }
+}

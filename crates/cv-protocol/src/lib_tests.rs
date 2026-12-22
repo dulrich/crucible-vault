@@ -322,6 +322,7 @@ fn lookup_wire_shapes() {
         tracker_items: None,
         link_records: None,
         intake: None,
+        automation: None,
         memory: Some(Box::new(MemoryStatus {
             daemon: report.clone(),
             editor: Some(ReportedMemory {
@@ -424,6 +425,7 @@ fn results_round_trip() {
         link_records: Some(9),
         memory: None,
         intake: None,
+        automation: None,
     });
     // An older daemon's status (no WP-11 fields) still parses.
     let old: StatusResult = serde_json::from_value(json!({
@@ -1366,6 +1368,12 @@ fn note_stages_and_additive_status_fields_round_trip() {
     );
     let old: StatusResult = serde_json::from_value(json!({"generation": 3})).unwrap();
     assert_eq!(old.intake, None);
+    assert_eq!(old.automation, None);
+    for (mode, wire) in [(Automation::On, "on"), (Automation::Off, "off")] {
+        let mut s = old.clone();
+        s.automation = Some(mode);
+        assert_eq!(round_trip(&s)["automation"], json!(wire));
+    }
     let mut s = old.clone();
     s.intake = Some(IntakeStatus {
         window_days: 14,

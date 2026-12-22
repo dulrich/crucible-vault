@@ -169,6 +169,7 @@ impl Shared {
             link_records,
             memory: None,
             intake: self.intake_status(),
+            automation: Some(self.config.automation),
         })
     }
 }

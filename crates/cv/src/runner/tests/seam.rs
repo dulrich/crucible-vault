@@ -129,6 +129,7 @@ fn fx(exec: Arc<dyn StepExecutor>, step: &str) -> Fx {
         config_dir: dir.path().join("config"),
         search_db: dir.path().join("search.db"),
         data_home: None,
+        automation: cv_protocol::Automation::On,
     });
     runner.set_config(config(&actions(step)));
     Fx {
