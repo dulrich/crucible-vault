@@ -32,10 +32,11 @@ impl Shared {
     /// `cancel`: a queued job settles now; a running (claimed) one gets the durable
     /// `cancel_requested` flag and stops before its next step (no claim→running race, SR10).
     pub(super) fn cancel(&self, id: &str) -> Result<JobStatus, RpcError> {
+        // A statement of its own: `job` takes the same lock, so the guard has to be gone by then.
         lock(&self.state)
             .cancel(id, now_ms())
-            .map_err(rpc_from_state)
-            .and_then(|()| self.job(id))
+            .map_err(rpc_from_state)?;
+        self.job(id)
     }
 
     pub(super) fn jobs_list(

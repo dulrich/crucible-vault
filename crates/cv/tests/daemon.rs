@@ -1088,6 +1088,53 @@ async fn memory_report_reaches_status() {
     d.shutdown().await.unwrap();
 }
 
+/// Cancelling a queued job answers with the cancelled job and leaves the daemon serving: the
+/// handler once read the job back under the `state.db` lock it still held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_of_a_queued_job_answers_and_the_daemon_keeps_serving() {
+    use cv_protocol::{JobState, Lane, methods as m};
+    use cv_state::{EnqueueOutcome, JobResult, NewJob, QueueConfig, StateDb};
+    let env = Env::new();
+    let db_path = PathBuf::from(&env.vars["CV_STATE_DB"]);
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    // Deferred for an hour, so that the runner does not claim it first.
+    let id = {
+        let mut s = StateDb::open(&db_path, now, QueueConfig::default()).unwrap();
+        let job = NewJob {
+            job_type: "synth".into(),
+            lane: Lane::Background,
+            dedupe_key: None,
+            params: json!({}),
+            resource_keys: vec![],
+            service: None,
+        };
+        let EnqueueOutcome::Enqueued(id) = s.enqueue(job, now).unwrap() else {
+            panic!("a first job is no duplicate");
+        };
+        s.claim(now).unwrap().unwrap();
+        let later = JobResult::Deferred {
+            retry_after_ms: 3_600_000,
+            service_unhealthy: None,
+        };
+        s.settle(&id, &later, now).unwrap();
+        id
+    };
+    let d = start(&env).await;
+    let c = client(&env);
+    let job = c.call::<m::Cancel>(JobIdParams { job_id: id }).unwrap();
+    assert_eq!(job.status, JobState::Cancelled);
+    c.request(Request::Status).unwrap();
+    drop(c);
+    d.shutdown().await.unwrap();
+}
+
 /// Plan job-telemetry WP-2: `job_timeline` maps a failed-then-retried job's two attempts and
 /// their steps, a cancelled-while-queued job has no split (partial coverage), an unknown id is NOT_FOUND,
 /// and `jobs_stats` carries aggregates only (no params text).
