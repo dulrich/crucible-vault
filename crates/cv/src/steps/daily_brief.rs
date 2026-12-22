@@ -43,6 +43,10 @@ pub(crate) struct DailyBrief;
 impl StepModule for DailyBrief {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         kind: cv_actions::StepKind,
         _: &toml::Table,

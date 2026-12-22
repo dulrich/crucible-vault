@@ -1040,6 +1040,10 @@ async fn held_check_runs_in_the_writer_not_the_handler() {
 #[path = "tests_note_id.rs"]
 mod tests_note_id;
 
+#[cfg(test)]
+#[path = "tests_replica.rs"]
+mod tests_replica;
+
 /// Every start-time and live trigger armed at once: a schedule, an event starter on `inbox/`, the
 /// convergence sweep and the maildir watch.
 const TRIGGERS: &str = r#"

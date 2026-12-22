@@ -50,6 +50,10 @@ pub(crate) struct IgnoreVideo;
 impl StepModule for IgnoreVideo {
     type Params = Mode;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

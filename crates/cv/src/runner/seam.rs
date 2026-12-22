@@ -287,6 +287,11 @@ impl Inner {
         path: &str,
         params: Map<String, Value>,
     ) -> Result<Admission, EnqueueError> {
+        if self.role == Role::Replica {
+            return Err(EnqueueError::HubOnly(steps::hub_only_reason(&format!(
+                "action {action_id:?}"
+            ))));
+        }
         let refuse = |m: String| Err(EnqueueError::Admission(m));
         let Some(action) = config.armed(action_id) else {
             return refuse(format!(

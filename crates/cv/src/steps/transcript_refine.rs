@@ -83,6 +83,10 @@ pub(crate) struct TranscriptRefine;
 impl StepModule for TranscriptRefine {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         t: &toml::Table,

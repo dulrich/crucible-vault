@@ -38,6 +38,11 @@ pub trait StageAdmitter {
     fn budget(&self) -> Option<&Mutex<super::intake_converge::SweepBudget>> {
         None
     }
+
+    /// Whether the runner is a replica's: no stage is admitted, and none is asked for.
+    fn replica(&self) -> bool {
+        false
+    }
 }
 
 /// Outside a runner: no admission.

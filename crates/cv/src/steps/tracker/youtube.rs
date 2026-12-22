@@ -62,6 +62,10 @@ pub(crate) struct TrackYoutube;
 impl StepModule for TrackYoutube {
     type Params = u32;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         kind: cv_actions::StepKind,
         _: &toml::Table,

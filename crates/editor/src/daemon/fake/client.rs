@@ -225,6 +225,8 @@ impl DaemonClient for FakeDaemon {
             memory: None,
             intake: None,
             automation: None,
+            role: None,
+            sync: None,
         })
     }
 

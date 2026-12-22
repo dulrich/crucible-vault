@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use cv_actions::{Action, ConfigSet, LaneChoice, Step};
 use cv_protocol::{ActionContext, JobState, JobStatus, Notification};
-use cv_protocol::{Automation, Lane};
+use cv_protocol::{Automation, Lane, Role};
 use cv_state::{BreakerFailure, EnqueueOutcome, JobResult, NewJob, StateDb};
 use cv_vault::WriterHandle;
 use serde::{Deserialize, Serialize};
@@ -274,6 +274,8 @@ pub enum EnqueueError {
     Admission(String),
     /// The store failed.
     State(String),
+    /// A replica was asked for hub-only work ([`steps::hub_only_reason`]).
+    HubOnly(String),
 }
 
 impl std::fmt::Display for EnqueueError {
@@ -282,6 +284,7 @@ impl std::fmt::Display for EnqueueError {
             EnqueueError::NoResourceKeys(m) => write!(f, "no resource keys: {m}"),
             EnqueueError::Admission(m) => write!(f, "stage admission refused: {m}"),
             EnqueueError::State(m) => write!(f, "state.db: {m}"),
+            EnqueueError::HubOnly(m) => f.write_str(m),
         }
     }
 }
@@ -330,6 +333,9 @@ pub struct RunnerDeps {
     /// `Config::automation`: off holds the re-match a hot reload would enqueue (the daemon
     /// holds the other triggers by not starting them).
     pub automation: Automation,
+    /// `Config::role`: a replica refuses every hub-only action ([`steps::action_hub_only`]) at
+    /// enqueue and at claim, and admits no stage.
+    pub role: Role,
 }
 
 pub(crate) struct Inner {
@@ -345,6 +351,7 @@ pub(crate) struct Inner {
     config_dir: PathBuf,
     system_trash: Option<PathBuf>,
     automation: Automation,
+    role: Role,
     /// The one shared `semsearch` handle per process (Decision 7).
     search: cv_search::SearchDb,
     config: RwLock<Arc<ConfigSet>>,
@@ -396,6 +403,7 @@ impl Runner {
                 config_dir: deps.config_dir,
                 system_trash: deps.data_home.map(|h| h.join("Trash")),
                 automation: deps.automation,
+                role: deps.role,
                 search: cv_search::SearchDb::new(deps.search_db),
                 config: RwLock::new(Arc::new(ConfigSet::new())),
                 stage_guard: RwLock::new(Arc::new(AlwaysRun)),
@@ -611,8 +619,18 @@ impl Inner {
         .map_err(|e| e.to_string())?
     }
 
+    /// Why this runner refuses `action`: it is a replica's and the action is hub-only.
+    pub(crate) fn replica_refusal(&self, action: &Action, config: &ConfigSet) -> Option<String> {
+        (self.role == Role::Replica && steps::action_hub_only(action, config))
+            .then(|| steps::hub_only_reason(&format!("action {:?}", action.id)))
+    }
+
     /// The queue row for a run of `action` (resource keys derived, lane resolved).
     fn new_job(&self, action: &Action, mut req: RunRequest) -> Result<NewJob, EnqueueError> {
+        let config = Arc::clone(&read(&self.config));
+        if let Some(reason) = self.replica_refusal(action, &config) {
+            return Err(EnqueueError::HubOnly(reason));
+        }
         // Plan note-identity D5: the job keeps its note's id (the triggering event's, else bound
         // now), persisted in its params so a retry still has it. A path naming no file yet (or a
         // store failure) stays unbound here; the runner's `refresh` binds it before each step.

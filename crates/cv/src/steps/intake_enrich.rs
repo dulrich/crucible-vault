@@ -190,6 +190,10 @@ pub(crate) struct IntakeEnrich;
 impl StepModule for IntakeEnrich {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         t: &toml::Table,

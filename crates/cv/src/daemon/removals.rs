@@ -17,7 +17,8 @@
 //! exclusion, so it never runs inside a localize run's selection → commit window, and re-checks
 //! each file with the unchanged `tidy` `sweep_one`; its outcome vars carry the counts. An
 //! enqueue failure after the write is logged (counts only) and reported (`cleanup_failed`),
-//! never rolled back; the daily `tidy` sweep picks up any orphan.
+//! never rolled back; the daily `tidy` sweep picks up any orphan. A replica (`CV_ROLE`) queues no
+//! cleanup: a hub note it has not synced yet may link the file, so the hub's sweep decides.
 //!
 //! Logs carry counts only, never note text, titles or paths.
 
@@ -313,7 +314,9 @@ impl Shared {
             Resolved::Refused(r) => return Ok(r),
             Resolved::Applied { out, candidates } => (out, candidates),
         };
-        if !candidates.is_empty() {
+        if self.config.role == cv_protocol::Role::Replica {
+            out.media_queued = 0;
+        } else if !candidates.is_empty() {
             match self.enqueue_media_cleanup(candidates) {
                 Ok(id) => out.cleanup_job = Some(id),
                 Err(e) => {

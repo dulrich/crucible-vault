@@ -100,6 +100,10 @@ pub(crate) struct DupesScan;
 impl StepModule for DupesScan {
     type Params = bool;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,
@@ -344,6 +348,10 @@ fn run(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
             continue;
         };
         let doc = FrontmatterDoc::new(text.as_str());
+        // A conflict copy is never a candidate.
+        if crate::note_facts::doc_is_conflict_copy(&doc) {
+            continue;
+        }
         let h = hashes(&text);
         #[allow(clippy::cast_possible_truncation)]
         let n = h.as_ref().map_or(0, |v| v.len() as u32);

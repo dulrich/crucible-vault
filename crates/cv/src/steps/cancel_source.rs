@@ -52,6 +52,10 @@ pub(crate) struct CancelSourceIntake;
 impl StepModule for CancelSourceIntake {
     type Params = String;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

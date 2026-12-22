@@ -196,6 +196,10 @@ pub(crate) struct Agent;
 impl StepModule for Agent {
     type Params = StepParams;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         t: &toml::Table,

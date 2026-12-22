@@ -220,11 +220,27 @@ pub(crate) fn text_prop(props: &[cv_index::PropRow], key: &str) -> Option<String
         .map(|p| cv_index::prop_text(&p.value))
 }
 
+/// The frontmatter key `cv vault merge` writes on a conflict copy. The copy keeps the original's
+/// `source` and `post-id`, so it is no intake note, no duplicate or source-match candidate, and
+/// supersedes nothing.
+pub(crate) const CONFLICT_KEY: &str = "conflict-of";
+
+/// Whether the indexed properties are a conflict copy's: a non-blank [`CONFLICT_KEY`].
+pub(crate) fn is_conflict_copy(props: &[cv_index::PropRow]) -> bool {
+    text_prop(props, CONFLICT_KEY).is_some()
+}
+
+/// [`is_conflict_copy`] over a note's text, by the same blank rule; a malformed block has no
+/// properties.
+pub(crate) fn doc_is_conflict_copy(doc: &FrontmatterDoc) -> bool {
+    doc.is_blank(CONFLICT_KEY).is_ok_and(|blank| !blank)
+}
+
 /// The intake kind of a note with properties `props` (`None`: not an intake note).
 #[must_use]
 pub fn intake_kind(props: &[cv_index::PropRow]) -> Option<IntakeKind> {
     let has = |k: &str| props.iter().any(|p| p.key == k);
-    if !(has("post-id") || has("message-id") || has("source")) {
+    if !(has("post-id") || has("message-id") || has("source")) || is_conflict_copy(props) {
         return None;
     }
     let source = props
@@ -476,7 +492,9 @@ pub fn windowed_candidates(
     let mut out = Vec::new();
     for path in candidates(reader)? {
         let props = q.props(&path)?;
-        if intake_date_ms(config, &path, &props).is_some_and(|d| d >= since_ms) {
+        if !is_conflict_copy(&props)
+            && intake_date_ms(config, &path, &props).is_some_and(|d| d >= since_ms)
+        {
             out.push(path);
         }
     }

@@ -291,7 +291,9 @@ impl Shared {
     ) -> Result<cv_protocol::SearchResult, RpcError> {
         let runner = self.runner_or_err()?;
         let mgr = crate::steps::agent::manager().map_err(|e| internal(e.to_string()))?;
-        crate::search_query::search(runner.search_db(), &runner.config(), mgr, params)
+        // A replica asks no embedder.
+        let embed = self.config.role == cv_protocol::Role::Hub;
+        crate::search_query::search(runner.search_db(), &runner.config(), mgr, params, embed)
             .await
             .map_err(internal)
     }

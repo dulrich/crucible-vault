@@ -323,6 +323,8 @@ fn lookup_wire_shapes() {
         link_records: None,
         intake: None,
         automation: None,
+        role: None,
+        sync: None,
         memory: Some(Box::new(MemoryStatus {
             daemon: report.clone(),
             editor: Some(ReportedMemory {
@@ -426,7 +428,37 @@ fn results_round_trip() {
         memory: None,
         intake: None,
         automation: None,
+        role: None,
+        sync: None,
     });
+    // Role and sync: absent keys when unset, and every shape round-trips.
+    let mut synced: StatusResult = serde_json::from_value(json!({
+        "generation": 1, "services": []
+    }))
+    .expect("status without role and sync");
+    let wire = serde_json::to_value(&synced).unwrap();
+    assert!(wire.get("role").is_none() && wire.get("sync").is_none());
+    for (role, sync) in [
+        (
+            Role::Replica,
+            SyncStatus::Read {
+                result: SyncResult::Unreachable,
+                last_run: 20,
+                last_success: None,
+                copies: 2,
+            },
+        ),
+        (
+            Role::Hub,
+            SyncStatus::Unreadable {
+                reason: "copies is missing".into(),
+            },
+        ),
+    ] {
+        synced.role = Some(role);
+        synced.sync = Some(sync);
+        round_trip(&synced);
+    }
     // An older daemon's status (no WP-11 fields) still parses.
     let old: StatusResult = serde_json::from_value(json!({
         "mode": "live", "generation": 1, "services": [{"service": "s", "state": "closed"}]

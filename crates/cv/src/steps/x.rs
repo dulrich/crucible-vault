@@ -62,6 +62,10 @@ pub(crate) struct X;
 impl StepModule for X {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         kind: cv_actions::StepKind,
         _: &toml::Table,

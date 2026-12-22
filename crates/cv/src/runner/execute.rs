@@ -51,6 +51,10 @@ impl StageAdmitter for Spawner<'_> {
     fn budget(&self) -> Option<&Mutex<crate::steps::intake_converge::SweepBudget>> {
         Some(&self.inner.sweep_budget)
     }
+
+    fn replica(&self) -> bool {
+        self.inner.role == Role::Replica
+    }
 }
 
 impl Spawner<'_> {

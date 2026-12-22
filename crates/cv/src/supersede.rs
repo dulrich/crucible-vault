@@ -39,6 +39,7 @@ use cv_note::{FrontmatterDoc, JsValue, calculate_word_count};
 use cv_text::similar::Shingles;
 use cv_text::url_canon::canonical_bare_host;
 
+use crate::note_facts::{CONFLICT_KEY, doc_is_conflict_copy, is_conflict_copy};
 use crate::steps::{StepCtx, StepError};
 
 /// Where an incoming item came from (the replaced note's `via`).
@@ -141,6 +142,8 @@ pub struct SupersedeIndex {
     by_key: HashMap<String, BTreeSet<String>>,
     notes: HashMap<String, NoteMeta>,
     pubs: PublicationHosts,
+    /// Conflict copies ([`crate::note_facts::is_conflict_copy`]): never indexed or matched.
+    conflicts: BTreeSet<String>,
 }
 
 /// Every host of `p` ([`Publication::hosts`], feed hosts included), as written (callers compare
@@ -196,6 +199,11 @@ impl SupersedeIndex {
             ),
             ..Self::default()
         };
+        for r in rows(CONFLICT_KEY)? {
+            if is_conflict_copy(std::slice::from_ref(&r)) {
+                idx.conflicts.insert(r.path);
+            }
+        }
         for r in rows("source")? {
             for s in json_strings(&r.value) {
                 idx.insert_identity(&r.path, &s);
@@ -226,11 +234,15 @@ impl SupersedeIndex {
                 }
             }
         }
+        idx.notes.retain(|p, _| !idx.conflicts.contains(p));
         Ok(idx)
     }
 
     /// Records `path` under every identity key of `value` (a URL or a post id).
     pub fn insert_identity(&mut self, path: &str, value: &str) {
+        if self.conflicts.contains(path) {
+            return;
+        }
         for k in value_keys(value, &self.pubs, None) {
             self.by_key.entry(k).or_default().insert(path.to_owned());
         }
@@ -345,6 +357,9 @@ fn content_candidates(
             .map_err(|e| StepError::failed(format!("state: {e}")))?;
         for r in rows {
             let Some(p) = r.note_path else { continue };
+            if idx.conflicts.contains(&p) {
+                continue;
+            }
             let date = idx
                 .notes
                 .get(&p)
@@ -370,6 +385,15 @@ fn choose(
     incoming: &Side,
 ) -> Result<Option<(String, Existing, Decision)>, StepError> {
     let mut chosen: Option<(String, Existing, Decision)> = None;
+    // A conflict copy as the incoming side matches nothing, so it replaces nothing.
+    if let Some(own) = inc.own_path
+        && let Some((bytes, _)) = ctx.read(own)?
+        && doc_is_conflict_copy(&FrontmatterDoc::new(
+            String::from_utf8_lossy(&bytes).as_ref(),
+        ))
+    {
+        return Ok(None);
+    }
     for p in idx.identity_matches(&inc.urls, inc.own_path) {
         if let Some(e) = load(ctx, &p)? {
             let d = decide(&e.side, incoming, true, cfg.threshold_percent);

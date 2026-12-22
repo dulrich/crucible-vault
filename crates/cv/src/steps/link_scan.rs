@@ -92,6 +92,10 @@ pub(crate) struct LinkScan;
 impl StepModule for LinkScan {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

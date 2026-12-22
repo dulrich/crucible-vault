@@ -5,7 +5,9 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cv_protocol::{Automation, StatusResult, UriParams, UriResult, methods};
+use cv_protocol::{
+    Automation, Role, StatusResult, SyncResult, SyncStatus, UriParams, UriResult, methods,
+};
 
 use crate::client::{Client, ClientError};
 use crate::config::Config;
@@ -13,7 +15,7 @@ use crate::daemon::{Daemon, DaemonOptions};
 use crate::{spool, uri};
 
 /// Usage text (`{JOBS}` is replaced by [`crate::jobs::USAGE`]).
-const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n                   (CV_AUTOMATION=off in its environment: it starts no run on its own;\n                   jobs already queued or interrupted still finish)\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
+const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n                   (CV_AUTOMATION=off in its environment: it starts no run on its own;\n                   jobs already queued or interrupted still finish)\n                   (CV_ROLE=replica: a synced second host; no run of its own, and\n                   intake, model, tracker and mail work is refused)\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
 
 /// Usage text.
 #[must_use]
@@ -185,7 +187,8 @@ pub fn uri_command(config: &Config, url: &str) -> Result<UriResult> {
         .map_err(|e| anyhow!("{e}"))
 }
 
-fn render(s: &StatusResult, daemon: &str) -> String {
+/// `now` is the time the sync ages are counted from, in seconds since the epoch.
+fn render(s: &StatusResult, daemon: &str, now: u64) -> String {
     let mut out = format!("daemon: {daemon}\ngeneration: {}\n", s.generation);
     let queue: Vec<String> = s.queue.iter().map(|(k, v)| format!("{k}={v}")).collect();
     out.push_str(&format!(
@@ -206,6 +209,15 @@ fn render(s: &StatusResult, daemon: &str) -> String {
     }
     if s.automation == Some(Automation::Off) {
         out.push_str("automation: off\n");
+    }
+    if let Some(role) = s.role {
+        out.push_str(match role {
+            Role::Hub => "role: hub\n",
+            Role::Replica => "role: replica\n",
+        });
+    }
+    if let Some(sync) = &s.sync {
+        render_sync(&mut out, sync, now);
     }
     if s.tracker_items.is_some() || s.link_records.is_some() {
         let n = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), |n| n.to_string());
@@ -252,6 +264,47 @@ fn render(s: &StatusResult, daemon: &str) -> String {
         render_memory(&mut out, m);
     }
     out
+}
+
+/// The `cv status` sync line.
+fn render_sync(out: &mut String, sync: &SyncStatus, now: u64) {
+    let (result, last_run, last_success, copies) = match sync {
+        SyncStatus::Unreadable { reason } => {
+            out.push_str(&format!("sync: state file unreadable: {reason}\n"));
+            return;
+        }
+        SyncStatus::Read {
+            result,
+            last_run,
+            last_success,
+            copies,
+        } => (*result, *last_run, *last_success, *copies),
+    };
+    let ago = |then: u64| match now.checked_sub(then) {
+        None => "in the future".to_owned(),
+        Some(s @ 0..60) => format!("{s} s ago"),
+        Some(s @ 60..3600) => format!("{} min ago", s / 60),
+        Some(s @ 3600..86_400) => format!("{} h ago", s / 3600),
+        Some(s) => format!("{} d ago", s / 86_400),
+    };
+    let word = match result {
+        SyncResult::Ok => "ok",
+        SyncResult::Waiting => "waiting",
+        SyncResult::Busy => "busy",
+        SyncResult::Later => "later",
+        SyncResult::Unreachable => "unreachable",
+        SyncResult::Failed => "failed",
+    };
+    // An `ok` run is the last success itself.
+    let run = if result == SyncResult::Ok {
+        String::new()
+    } else {
+        format!(" ({})", ago(last_run))
+    };
+    let success = last_success.map_or_else(|| "never".to_owned(), ago);
+    out.push_str(&format!(
+        "sync: {word}{run}, last success {success}, conflict copies: {copies}\n"
+    ));
 }
 
 /// MiB with one decimal, `?` when absent.
@@ -308,11 +361,15 @@ fn render_memory(out: &mut String, m: &cv_protocol::MemoryStatus) {
     }
 }
 
+fn now_secs() -> u64 {
+    u64::try_from(crate::now_ms() / 1000).unwrap_or(0)
+}
+
 /// `cv status`: via the daemon, else read-only from `state.db` + the index generation.
 pub fn status_command(config: &Config) -> Result<String> {
     if let Ok(c) = Client::connect(&config.socket, "cv-status", cv_index::SCHEMA_VERSION) {
         let s = c.call::<methods::Status>(()).map_err(|e| anyhow!("{e}"))?;
-        return Ok(render(&s, "running"));
+        return Ok(render(&s, "running", now_secs()));
     }
     let reader = cv_state::StateReader::open(&config.state_db);
     let generation = cv_index::current_generation(&config.index_db);
@@ -331,8 +388,10 @@ pub fn status_command(config: &Config) -> Result<String> {
         link_records: None,
         memory: None,
         intake: None,
-        // The mode is the daemon's, never the calling shell's.
+        // The mode and the role are the daemon's, never the calling shell's.
         automation: None,
+        role: None,
+        sync: None,
     };
     if let Ok(r) = reader {
         for c in r.counts()? {
@@ -344,7 +403,7 @@ pub fn status_command(config: &Config) -> Result<String> {
         }
         (s.tracker_items, s.link_records) = crate::jobs::store_counts(&r);
     }
-    Ok(render(&s, "not running"))
+    Ok(render(&s, "not running", now_secs()))
 }
 
 #[cfg(test)]
@@ -416,6 +475,7 @@ mod tests {
         drop(
             cv_state::StateDb::open(&config.state_db, 1, cv_state::QueueConfig::default()).unwrap(),
         );
+        const NOW: u64 = 1_766_430_000;
         let out = status_command(&config).unwrap();
         assert!(out.contains("daemon: not running"), "{out}");
         assert!(out.contains("tracker items: 0\nlink records: 0\n"), "{out}");
@@ -435,19 +495,85 @@ mod tests {
             memory: None,
             intake: None,
             automation: None,
+            role: None,
+            sync: None,
         };
         assert!(
-            render(&s, "running")
+            render(&s, "running", NOW)
                 .contains("service youtube-api: open (score 3.0, last: transient Timeout)")
         );
         s.services[0].failure_score = None;
         s.services[0].last_reason = None;
-        assert!(render(&s, "running").contains("service youtube-api: open\n"));
-        assert!(!render(&s, "running").contains("automation"));
+        assert!(render(&s, "running", NOW).contains("service youtube-api: open\n"));
+        assert!(!render(&s, "running", NOW).contains("automation"));
         s.automation = Some(Automation::On);
-        assert!(!render(&s, "running").contains("automation"));
+        assert!(!render(&s, "running", NOW).contains("automation"));
         s.automation = Some(Automation::Off);
-        assert!(render(&s, "running").contains("config errors: none\nautomation: off\n"));
+        assert!(render(&s, "running", NOW).contains("config errors: none\nautomation: off\n"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_prints_the_role_and_the_last_sync() {
+        const NOW: u64 = 1_000_000;
+        let mut s = StatusResult {
+            generation: 0,
+            queue: Default::default(),
+            config_errors: vec![],
+            services: vec![],
+            tracker_items: None,
+            link_records: None,
+            memory: None,
+            intake: None,
+            automation: None,
+            role: None,
+            sync: None,
+        };
+        let out = render(&s, "running", NOW);
+        assert!(!out.contains("role:") && !out.contains("sync:"), "{out}");
+        assert!(
+            !out.contains("tracker items") && !out.contains("intake"),
+            "{out}"
+        );
+        s.role = Some(Role::Hub);
+        assert!(render(&s, "running", NOW).contains("role: hub\n"));
+        s.role = Some(Role::Replica);
+        let mut line = |result, last_run, last_success, copies| {
+            s.sync = Some(SyncStatus::Read {
+                result,
+                last_run,
+                last_success,
+                copies,
+            });
+            render(&s, "running", NOW)
+        };
+        assert!(
+            line(SyncResult::Ok, NOW - 180, Some(NOW - 180), 2)
+                .contains("role: replica\nsync: ok, last success 3 min ago, conflict copies: 2\n")
+        );
+        assert!(
+            line(SyncResult::Unreachable, NOW - 12, Some(NOW - 7200), 0).contains(
+                "sync: unreachable (12 s ago), last success 2 h ago, conflict copies: 0\n"
+            )
+        );
+        assert!(
+            line(SyncResult::Failed, NOW - 59, None, 0)
+                .contains("sync: failed (59 s ago), last success never, conflict copies: 0\n")
+        );
+        assert!(
+            line(SyncResult::Busy, NOW - 60, Some(NOW - 172_800), 1)
+                .contains("sync: busy (1 min ago), last success 2 d ago, conflict copies: 1\n")
+        );
+        assert!(
+            line(SyncResult::Waiting, NOW + 1, Some(NOW), 0).contains(
+                "sync: waiting (in the future), last success 0 s ago, conflict copies: 0\n"
+            )
+        );
+        s.sync = Some(SyncStatus::Unreadable {
+            reason: "result is missing".into(),
+        });
+        assert!(
+            render(&s, "running", NOW).contains("sync: state file unreadable: result is missing\n")
+        );
     }
 }

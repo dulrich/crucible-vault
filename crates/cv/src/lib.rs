@@ -28,6 +28,7 @@ pub mod sync;
 pub mod uri;
 pub mod vault_apply;
 pub mod vault_git;
+pub mod vault_sync;
 pub mod views;
 
 pub use client::{Client, ClientError};

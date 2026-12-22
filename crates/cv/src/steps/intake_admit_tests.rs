@@ -354,3 +354,33 @@ fn index_runs_again_after_a_late_stage_lands() {
     );
     assert_eq!(admitted(&run), set(&[Stage::Index]), "Index reads stale");
 }
+
+/// Plan multi-host-replica WP-4: a conflict copy keeps its original's `source`, and is no intake
+/// note: nothing is admitted, no retry target, no window candidate. A blank key is no mark.
+#[test]
+fn a_conflict_copy_is_no_intake_note() {
+    let marked = |value: &str| {
+        format!(
+            "---\nsource: https://nowhere.example/a\ncreated: 2026-12-01\nconflict-of:{value}\n---\nText.\n"
+        )
+    };
+    for (value, copy) in [
+        (" \"[[c]]\"", true),
+        (" x", true),
+        ("", false),
+        (" \" \"", false),
+    ] {
+        let f = fx(CLIP, &marked(value));
+        assert_eq!(f.admitted().is_empty(), copy, "{value:?}");
+        let reader = cv_index::Reader::open_current(&f.env.fx.index_db).unwrap();
+        let db = f.env.state.lock().unwrap();
+        let target = super::intake_admit::retry_target(&db, &reader, CLIP).unwrap();
+        assert_eq!(target.is_none(), copy, "{value:?}");
+        let window = crate::note_facts::windowed_candidates(&reader, &f.env.config, 0).unwrap();
+        assert_eq!(window.is_empty(), copy, "{value:?}");
+        let source = crate::note_facts::FactSource::new(reader, None);
+        let env = source.env(&f.env.fx.vault, &f.env.config, Some(&*db));
+        let view = crate::note_facts::note_view(&env, CLIP).unwrap();
+        assert_eq!(view.is_none(), copy, "{value:?}");
+    }
+}

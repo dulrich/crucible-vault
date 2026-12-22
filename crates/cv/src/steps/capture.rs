@@ -110,6 +110,10 @@ pub(crate) struct Capture;
 impl StepModule for Capture {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        false
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

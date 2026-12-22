@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::note_facts::{FactEnv, FactSource};
+use cv_protocol::Role;
 
 pub(super) fn map_job(j: &cv_state::Job) -> JobStatus {
     JobStatus {
@@ -159,7 +160,13 @@ impl Shared {
             .into_iter()
             .map(crate::jobs::service_health)
             .collect();
-        let (tracker_items, link_records) = crate::jobs::store_counts(&reader);
+        // A replica's stores are not the hub's: the counts are left out, not shown as zero.
+        let hub = self.config.role == Role::Hub;
+        let (tracker_items, link_records) = if hub {
+            crate::jobs::store_counts(&reader)
+        } else {
+            (None, None)
+        };
         Ok(StatusResult {
             generation: self.generation(),
             queue,
@@ -168,8 +175,10 @@ impl Shared {
             tracker_items,
             link_records,
             memory: None,
-            intake: self.intake_status(),
+            intake: if hub { self.intake_status() } else { None },
             automation: Some(self.config.automation),
+            role: Some(self.config.role),
+            sync: crate::vault_sync::read(&self.config.state_dir().join(crate::vault_sync::FILE)),
         })
     }
 }
@@ -330,6 +339,17 @@ pub(crate) fn checkpoint_vars(
 }
 
 impl Shared {
+    /// Refuses a request that leads only to hub-only work, before it writes anything.
+    fn refuse_on_replica(&self, subject: &str) -> Result<(), RpcError> {
+        if self.config.role == Role::Replica {
+            return Err(rpc_err(
+                error_codes::INVALID_PARAMS,
+                crate::steps::hub_only_reason(subject),
+            ));
+        }
+        Ok(())
+    }
+
     /// `reconcile_intake`: enqueues the `intake-reconcile` action, waits (at most
     /// [`RECONCILE_WAIT`]) for it to settle and returns its outcome vars, read from the job's
     /// step checkpoints (where the runner persists each step's outcome).
@@ -337,6 +357,7 @@ impl Shared {
         &self,
         p: cv_protocol::ReconcileIntakeParams,
     ) -> Result<cv_protocol::ReconcileIntakeResult, RpcError> {
+        self.refuse_on_replica("action \"intake-reconcile\"")?;
         let mut params = serde_json::Map::new();
         params.insert("dry_run".into(), Value::Bool(p.dry_run));
         if p.sources_only {
@@ -357,6 +378,7 @@ impl Shared {
         &self,
         p: cv_protocol::TrackerSeedParams,
     ) -> Result<cv_protocol::TrackerSeedResult, RpcError> {
+        self.refuse_on_replica("action \"tracker-seed\"")?;
         crate::steps::tracker::seed::parse_cutoff(&p.before)
             .map_err(|m| rpc_err(error_codes::INVALID_PARAMS, format!("before: {m}")))?;
         let mut params = serde_json::Map::new();
@@ -434,6 +456,7 @@ impl Shared {
         &self,
         p: cv_protocol::IntakeRetryParams,
     ) -> Result<cv_protocol::IntakeRetryResult, RpcError> {
+        self.refuse_on_replica("intake retry")?;
         let runner = self.runner_or_err()?;
         if runner.config().armed(RETRY_ACTION).is_none() {
             return Err(rpc_err(

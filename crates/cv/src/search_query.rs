@@ -26,6 +26,7 @@ pub async fn search(
     config: &ConfigSet,
     mgr: &ProviderManager,
     params: &SearchParams,
+    embed: bool,
 ) -> Result<SearchResult, String> {
     let text = params.query.trim().to_owned();
     if text.is_empty() {
@@ -49,7 +50,8 @@ pub async fn search(
     .map_err(|e| e.to_string())??;
 
     let mut vector = None;
-    if let (Some(space), Some(t)) = (space, crate::steps::search::query_embed_target(config))
+    if embed
+        && let (Some(space), Some(t)) = (space, crate::steps::search::query_embed_target(config))
         && t.model == space.model
     {
         match mgr

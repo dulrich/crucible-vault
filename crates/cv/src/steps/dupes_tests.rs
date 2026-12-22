@@ -362,3 +362,21 @@ fn custom_and_crucible_folders_are_not_scanned() {
     assert!(env.labels("_custom/templates/t.md").is_empty());
     assert!(env.labels("daily/day/d.md").is_empty());
 }
+
+/// Plan multi-host-replica WP-4: a conflict copy is no duplicate candidate, by identity or by
+/// content.
+#[test]
+fn a_conflict_copy_is_never_a_candidate() {
+    let body = words("x", 60);
+    let src = "source: \"https://blog.example/p/one\"\n";
+    let copy = format!("{src}conflict-of: \"[[a]]\"\n");
+    let env = Env::new(&[
+        ("notes/a.md", note(src, &body)),
+        ("notes/a (conflict).md", note(&copy, &body)),
+    ]);
+    let o = env.run();
+    assert_eq!(var(&o, "notes"), 1, "{:?}", o.vars);
+    assert_eq!(var(&o, "pairs"), 0);
+    assert!(env.labels("notes/a.md").is_empty());
+    assert!(env.labels("notes/a (conflict).md").is_empty());
+}

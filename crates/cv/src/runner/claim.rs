@@ -173,8 +173,19 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
     let id = job.id.clone();
     let config = Arc::clone(&read(&inner.config));
     let parsed: Result<JobParams, _> = serde_json::from_value(job.params.clone());
+    // A replica fails a queued hub-only job before its first step; with no seam value it records
+    // no stage outcome and re-tags nothing.
+    let refused = parsed
+        .as_ref()
+        .ok()
+        .and_then(|jp| config.armed(&jp.action_id))
+        .and_then(|a| inner.replica_refusal(a, &config));
     // Plan intake-stage-jobs WP-1/WP-3: the one seam value of this job (`None`: ordinary).
-    let seam = parsed.as_ref().ok().and_then(|jp| SeamJob::of(jp, &config));
+    let seam = parsed
+        .as_ref()
+        .ok()
+        .filter(|_| refused.is_none())
+        .and_then(|jp| SeamJob::of(jp, &config));
     if seam
         .as_ref()
         .is_some_and(|s| s.requeue_if_retagged(&inner, &job, &config))
@@ -198,6 +209,9 @@ pub(super) async fn run_job(inner: Arc<Inner>, job: cv_state::Job) {
                 )),
                 RunSummary::default(),
             ),
+            Some(_) if refused.is_some() => {
+                (failed(refused.unwrap_or_default()), RunSummary::default())
+            }
             Some(action) => {
                 inner.start_running(&id, &action, &jp.context, config.action_holds_note(&action));
                 let inner2 = Arc::clone(&inner);

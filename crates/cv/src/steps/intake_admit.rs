@@ -29,6 +29,10 @@ pub(crate) struct IntakeAdmit;
 impl StepModule for IntakeAdmit {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        false
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,
@@ -74,6 +78,9 @@ pub(crate) fn admit_with(
     sweep: bool,
 ) -> Result<Admitted, StepError> {
     let mut vars = Admitted::default();
+    if ctx.admitter.replica() {
+        return Ok(vars);
+    }
     let decision = match decided {
         Some(d @ Decision::Bound { .. }) => d,
         Some(Decision::Unbound) | None => {

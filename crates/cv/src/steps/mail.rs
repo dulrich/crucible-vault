@@ -60,6 +60,10 @@ pub(crate) struct TrackMail;
 impl StepModule for TrackMail {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

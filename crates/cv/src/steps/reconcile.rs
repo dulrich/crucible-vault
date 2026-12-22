@@ -75,6 +75,10 @@ pub(crate) struct IntakeReconcile;
 impl StepModule for IntakeReconcile {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

@@ -199,6 +199,31 @@ async fn refusals_change_nothing() {
     d.shutdown().await.unwrap();
 }
 
+/// A replica applies and labels the verdict like the hub, queues no media cleanup and reports no
+/// failure: the hub's daily sweep takes the orphan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_applies_the_verdict_and_leaves_the_media_to_the_hub() {
+    let mut env = Env::new();
+    env.vars.insert("CV_ROLE".into(), "replica".into());
+    let (d, c) = start(&env).await;
+    let id = bind(&c, "post.md");
+    let op = RemovalOp::Group {
+        group: group_id(&env),
+        verdict: RemovalVerdict::Delete,
+    };
+    let a = applied(resolve(&c, id, hash(&env, "post.md"), op));
+    assert_eq!((a.groups, a.lines_labelled, a.media_queued), (1, 4, 0));
+    assert_eq!(a.cleanup_job, None);
+    assert!(!a.cleanup_failed);
+    let text = std::fs::read_to_string(env.vault.join("post.md")).unwrap();
+    assert!(!text.contains("[!removed]"));
+    assert_eq!(labels(&d).len(), 4);
+    assert_eq!(cleanup_jobs(&d), 0);
+    assert!(trash(&d).is_empty());
+    drop(c);
+    d.shutdown().await.unwrap();
+}
+
 /// Delete one group: the note is rewritten with its frontmatter intact, every non-blank group
 /// line is labelled, and only the old, otherwise-unreferenced media file is trashed as an orphan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -145,6 +145,7 @@ pub mod yt_clip_tidy;
 #[cfg(test)]
 mod yt_clip_tidy_tests;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -626,6 +627,11 @@ pub trait StepModule {
     /// default: a module that calls no breaker-gated service declares [`no_service`], one whose key
     /// is not static [`no_static_service`].
     fn service_key(kind: StepKind, t: &toml::Table, config: &ConfigSet) -> ServiceKey;
+    /// Whether a `kind` step is hub-only (`CV_ROLE=replica` refuses a run holding one): every
+    /// intake stage body and every model, tracker, mail, link, sweep, backfill, duplicate and
+    /// clean-up step. No default, so a new module cannot be added without stating it. A
+    /// `run_action` step is judged by its target ([`action_hub_only`]).
+    fn hub_only(kind: StepKind) -> bool;
 }
 
 /// Params of a step that takes none (`daily_brief`, `track_blogs`): a stray key disarms the
@@ -647,6 +653,10 @@ impl StepModule for RunActionStep {
         } else {
             Err(format!("run_action names unknown action {:?}", r.action_id))
         }
+    }
+
+    fn hub_only(_: StepKind) -> bool {
+        false
     }
 
     fn service_key(_: StepKind, _: &toml::Table, _: &ConfigSet) -> ServiceKey {
@@ -672,7 +682,8 @@ struct RunActionVars {
     child_job_id: String,
 }
 
-/// Generates [`validate`], [`execute`] and [`service_key`] from one `kind => module` table.
+/// Generates [`validate`], [`execute`], [`service_key`] and [`hub_only`] from one
+/// `kind => module` table.
 macro_rules! step_modules {
     ($($kind:ident => $m:ty,)*) => {
         /// The breaker key a run of `step` defers under: its module's
@@ -682,6 +693,14 @@ macro_rules! step_modules {
         pub fn service_key(step: &Step, config: &ConfigSet) -> ServiceKey {
             match step.kind {
                 $(StepKind::$kind => <$m>::service_key(step.kind, &step.params, config),)*
+            }
+        }
+
+        /// Whether `kind` is hub-only: its module's [`StepModule::hub_only`].
+        #[must_use]
+        pub fn hub_only(kind: StepKind) -> bool {
+            match kind {
+                $(StepKind::$kind => <$m>::hub_only(kind),)*
             }
         }
 
@@ -758,6 +777,33 @@ step_modules! {
     IntakeConverge => intake_converge::IntakeConverge,
     RunAction => RunActionStep,
 }
+
+/// Whether a replica refuses `action`: one of its steps is [`hub_only`], or a `run_action` step
+/// of it names an action that is (the chain is followed; an action is visited once, so a cycle
+/// ends). Decided by steps, never by the `stage` marker.
+#[must_use]
+pub fn action_hub_only(action: &Action, config: &ConfigSet) -> bool {
+    fn walk<'a>(a: &'a Action, config: &'a ConfigSet, seen: &mut BTreeSet<&'a str>) -> bool {
+        a.steps.iter().any(|s| {
+            hub_only(s.kind)
+                || (s.kind == StepKind::RunAction
+                    && RunAction::parse(&s.params)
+                        .ok()
+                        .and_then(|r| config.action(&r.action_id))
+                        .is_some_and(|t| seen.insert(&t.id) && walk(t, config, seen)))
+        })
+    }
+    walk(action, config, &mut BTreeSet::from([action.id.as_str()]))
+}
+
+/// The one refusal text of a replica; `subject` names what was asked for.
+#[must_use]
+pub fn hub_only_reason(subject: &str) -> String {
+    format!("{subject} runs on the hub only; this daemon is a replica")
+}
+
+#[cfg(test)]
+mod hub_only_tests;
 
 /// Test-only concurrent-edit injection (SR7 tests): [`race::inject`] registers `times` edits of
 /// one note; each of the next `times` CAS writes of that note through [`StepCtx::write`] /

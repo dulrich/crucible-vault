@@ -78,6 +78,10 @@ pub(crate) struct Lint;
 impl StepModule for Lint {
     type Params = Params;
 
+    fn hub_only(_: StepKind) -> bool {
+        false
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

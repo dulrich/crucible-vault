@@ -64,6 +64,9 @@ pub(crate) async fn run_action_with(
             config.disarm_reason(&p.action_id).unwrap_or("invalid")
         )));
     };
+    if let Some(reason) = runner.inner().replica_refusal(action, &config) {
+        return Err(invalid(reason));
+    }
     if !action.has_command_starter() {
         return Err(invalid(format!(
             "action {:?} has no command starter",
@@ -117,7 +120,9 @@ pub(crate) async fn run_action_with(
         (!action.durable).then(|| shared.subscribe());
     let req = RunRequest::command(params, p.context.clone());
     let job_id = enqueue(action, req).map_err(|e| match e {
-        EnqueueError::NoResourceKeys(m) | EnqueueError::Admission(m) => invalid(m),
+        EnqueueError::NoResourceKeys(m) | EnqueueError::Admission(m) | EnqueueError::HubOnly(m) => {
+            invalid(m)
+        }
         EnqueueError::State(m) => rpc_err(error_codes::INTERNAL_ERROR, m),
     })?;
     let mut out = RunActionResult {

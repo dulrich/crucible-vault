@@ -83,6 +83,10 @@ pub(crate) struct Search;
 impl StepModule for Search {
     type Params = Params;
 
+    fn hub_only(kind: StepKind) -> bool {
+        kind != StepKind::SearchDelete
+    }
+
     fn service_key(
         kind: cv_actions::StepKind,
         t: &toml::Table,

@@ -33,6 +33,10 @@ pub(crate) struct DupesResolve;
 impl StepModule for DupesResolve {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

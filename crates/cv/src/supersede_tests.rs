@@ -330,3 +330,46 @@ fn replacing_a_stub_drops_the_enrich_stamp_keys() {
         "{t}"
     );
 }
+
+// --- plan multi-host-replica WP-4: conflict copies -----------------------------------------------
+
+const COPY: &str = "conflict-of: \"[[notes/a]]\"\n";
+
+#[test]
+fn a_conflict_copy_is_matched_by_no_way() {
+    let body = words("w", 0, 60);
+    let url = "https://ex.com/p/a";
+    let e = env(&[("notes/copy.md", note(url, COPY, &body))]);
+    row(&e, "notes/copy.md", url);
+    let mut idx = SupersedeIndex::build(&e.ctx()).unwrap();
+    // Identity, also when a caller inserts it itself.
+    assert!(!idx.has_identity(url));
+    idx.insert_identity("notes/copy.md", url);
+    assert!(!idx.has_identity(url));
+    // Identity and same-host content.
+    assert_eq!(run(&e, &incoming(&[url], &body)).action, Verdict::New);
+    let other = incoming(&["https://ex.com/newsletter/mail"], &body);
+    assert_eq!(run(&e, &other).action, Verdict::New);
+    // The source's tracker row, on a host that no note has.
+    let mut by_row = incoming(&["https://elsewhere.example/x"], &body);
+    by_row.source = Some(("blog", "feed"));
+    assert_eq!(run(&e, &by_row).action, Verdict::New);
+}
+
+#[test]
+fn a_conflict_copy_as_the_incoming_side_replaces_nothing() {
+    let (stub, full) = (words("w", 0, 30), words("w", 0, 100));
+    let url = "https://ex.com/p/a";
+    let original = note(url, "complete: false\n", &stub);
+    let e = env(&[
+        ("notes/a.md", original.clone()),
+        ("notes/copy.md", note(url, COPY, &full)),
+    ]);
+    let mut inc = incoming(&[url], &full);
+    inc.own_path = Some("notes/copy.md");
+    inc.origin = Origin::Clip;
+    let r = run(&e, &inc);
+    assert_eq!((r.path, r.action), (None, Verdict::New));
+    assert_eq!(e.read("notes/a.md").unwrap(), original);
+    assert!(superseded(&e).is_empty());
+}

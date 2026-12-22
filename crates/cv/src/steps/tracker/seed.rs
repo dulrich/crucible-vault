@@ -48,6 +48,10 @@ pub(crate) struct TrackerSeed;
 impl StepModule for TrackerSeed {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(kind: StepKind, _: &toml::Table, _: &ConfigSet) -> crate::steps::ServiceKey {
         crate::steps::no_static_service(kind)
     }

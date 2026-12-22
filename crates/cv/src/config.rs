@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cv_protocol::Automation;
+use cv_protocol::{Automation, Role};
 
 /// Default clipboard command in a Wayland session (`WAYLAND_DISPLAY` set; plan decision
 /// "wl-paste"); split on whitespace, never a shell.
@@ -57,6 +57,9 @@ pub struct Config {
     /// scheduler, event starters, mail watch, start-up sweep or reload re-match); queued,
     /// interrupted and client-requested jobs still run.
     pub automation: Automation,
+    /// `CV_ROLE`: `hub` (default) or `replica`. A replica has `automation` off and refuses
+    /// hub-only work.
+    pub role: Role,
 }
 
 impl Config {
@@ -65,6 +68,9 @@ impl Config {
         // `resolve` sees a non-UTF-8 value as unset, which would silently mean `on`.
         if let Err(std::env::VarError::NotUnicode(v)) = std::env::var("CV_AUTOMATION") {
             bail!("CV_AUTOMATION must be `on` or `off`, got {v:?}");
+        }
+        if let Err(std::env::VarError::NotUnicode(v)) = std::env::var("CV_ROLE") {
+            bail!("CV_ROLE must be `hub` or `replica`, got {v:?}");
         }
         Self::resolve(|k| std::env::var(k).ok())
     }
@@ -139,6 +145,15 @@ impl Config {
             }
             link_write_roots.push(p);
         }
+        let role = parse_role(get("CV_ROLE").as_deref())?;
+        let written = get("CV_AUTOMATION");
+        let mut automation = parse_automation(written.as_deref())?;
+        if role == Role::Replica {
+            if written.is_some() && automation == Automation::On {
+                bail!("CV_ROLE=replica contradicts CV_AUTOMATION=on: a replica starts no run");
+            }
+            automation = Automation::Off;
+        }
         Ok(Self {
             vault,
             state_db,
@@ -150,7 +165,8 @@ impl Config {
             clipboard_cmd,
             link_write_roots,
             data_home: xdg("XDG_DATA_HOME", ".local/share").ok(),
-            automation: parse_automation(get("CV_AUTOMATION").as_deref())?,
+            automation,
+            role,
         })
     }
 
@@ -198,6 +214,15 @@ fn parse_automation(value: Option<&str>) -> Result<Automation> {
         None | Some("on") => Ok(Automation::On),
         Some("off") => Ok(Automation::Off),
         Some(v) => bail!("CV_AUTOMATION must be `on` or `off`, got {v:?}"),
+    }
+}
+
+/// `CV_ROLE` (`None` = unset or empty): exactly `hub` or `replica`.
+fn parse_role(value: Option<&str>) -> Result<Role> {
+    match value {
+        None | Some("hub") => Ok(Role::Hub),
+        Some("replica") => Ok(Role::Replica),
+        Some(v) => bail!("CV_ROLE must be `hub` or `replica`, got {v:?}"),
     }
 }
 
@@ -338,6 +363,44 @@ mod tests {
             let e = resolve(Some(bad)).unwrap_err().to_string();
             assert!(
                 e.contains("CV_AUTOMATION") && e.contains(&format!("{bad:?}")),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn role_is_exactly_hub_or_replica() {
+        let resolve = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("HOME", "/h"), ("CV_SOCKET", "/s")];
+            all.extend_from_slice(pairs);
+            Config::resolve(env(&all)).map(|c| (c.role, c.automation))
+        };
+        let hub = (Role::Hub, Automation::On);
+        assert_eq!(resolve(&[]).unwrap(), hub);
+        assert_eq!(resolve(&[("CV_ROLE", "")]).unwrap(), hub);
+        assert_eq!(resolve(&[("CV_ROLE", "hub")]).unwrap(), hub);
+        assert_eq!(
+            resolve(&[("CV_ROLE", "hub"), ("CV_AUTOMATION", "off")]).unwrap(),
+            (Role::Hub, Automation::Off)
+        );
+        let replica = (Role::Replica, Automation::Off);
+        for automation in [None, Some(""), Some("off")] {
+            let mut pairs = vec![("CV_ROLE", "replica")];
+            pairs.extend(automation.map(|v| ("CV_AUTOMATION", v)));
+            assert_eq!(resolve(&pairs).unwrap(), replica, "{automation:?}");
+        }
+        let e = resolve(&[("CV_ROLE", "replica"), ("CV_AUTOMATION", "on")])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("CV_ROLE") && e.contains("CV_AUTOMATION"), "{e}");
+        let e = resolve(&[("CV_ROLE", "replica"), ("CV_AUTOMATION", "no")])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("CV_AUTOMATION") && e.contains("\"no\""), "{e}");
+        for bad in ["Hub", "REPLICA", " replica", "replica\n", "primary"] {
+            let e = resolve(&[("CV_ROLE", bad)]).unwrap_err().to_string();
+            assert!(
+                e.contains("CV_ROLE") && e.contains(&format!("{bad:?}")),
                 "{e}"
             );
         }

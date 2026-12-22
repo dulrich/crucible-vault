@@ -50,6 +50,10 @@ pub(crate) struct IntakeFinalize;
 impl StepModule for IntakeFinalize {
     type Params = Option<String>;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

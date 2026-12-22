@@ -30,6 +30,7 @@ use cv_protocol::client::{ClientError, RpcClient};
 use cv_protocol::{VaultApplyParams, VaultApplyResult, error_codes, methods};
 
 use crate::config::Config;
+use crate::note_facts::CONFLICT_KEY;
 
 /// Usage line(s) for `cv --help`.
 pub const USAGE: &str = "  cv vault merge <commit>          daemon-free: merge HEAD of the vault's repository with the hub's <commit>\n                   and print the resulting commit id; no ref, index or file changes\n                   exit: 0 done, 1 fatal, 2 usage, 3 conflicts outside the vault, 75 busy git lock (try later)\n  cv vault apply <commit>          through the daemon: move the vault and its repository from HEAD to\n                   <commit>, which has to descend from it; prints nothing on stdout\n                   exit: 0 applied or already there, 1 fatal or refused, 2 usage, 75 not now (try later)\n";
@@ -702,12 +703,12 @@ impl MergeContext {
         let link = cv_text::wikilink::link_to(&String::from_utf8_lossy(inside));
         let link = JsValue::Str(link);
         let mut doc = FrontmatterDoc::new(text.as_str());
-        if doc.set("conflict-of", &link).is_ok() {
+        if doc.set(CONFLICT_KEY, &link).is_ok() {
             return doc.into_text();
         }
         let mut block = FrontmatterDoc::new("");
         // An empty text always takes a new block.
-        let _ = block.set("conflict-of", &link);
+        let _ = block.set(CONFLICT_KEY, &link);
         block.into_text() + &text
     }
 

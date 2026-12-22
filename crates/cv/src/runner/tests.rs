@@ -136,6 +136,7 @@ fn runner_on(
         search_db: f._dir.path().join("search.db"),
         data_home: None,
         automation: cv_protocol::Automation::On,
+        role: cv_protocol::Role::Hub,
     });
     r.set_config(config(src));
     r

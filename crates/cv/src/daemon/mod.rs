@@ -313,6 +313,7 @@ impl Daemon {
             search_db: shared.config.search_db.clone(),
             data_home: shared.config.data_home.clone(),
             automation: shared.config.automation,
+            role: shared.config.role,
         });
         // Plan intake-stage-jobs WP-2: a fresh stage job runs only when the stage model admits it.
         runner.set_stage_guard(Arc::new(crate::runner::ModelGuard::new(

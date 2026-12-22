@@ -74,6 +74,10 @@ pub(crate) struct TrackBlogs;
 impl StepModule for TrackBlogs {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         kind: cv_actions::StepKind,
         _: &toml::Table,

@@ -41,6 +41,10 @@ pub(crate) struct IntakeFrontmatterBackfill;
 impl StepModule for IntakeFrontmatterBackfill {
     type Params = bool;
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,

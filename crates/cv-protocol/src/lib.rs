@@ -721,6 +721,46 @@ pub enum Automation {
     Off,
 }
 
+/// Which daemon of a synced vault this is (`CV_ROLE` in its environment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Hub,
+    /// All intake, model, tracker and mail work is the hub's.
+    Replica,
+}
+
+/// How the last tick of the vault sync ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncResult {
+    Ok,
+    Waiting,
+    Busy,
+    Later,
+    Unreachable,
+    Failed,
+}
+
+/// The last vault sync, as the sync script's state file says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SyncStatus {
+    /// The file was read.
+    Read {
+        result: SyncResult,
+        /// Seconds since the epoch.
+        last_run: u64,
+        /// Seconds since the epoch; `None`: there never was a success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_success: Option<u64>,
+        /// Conflict copies.
+        copies: u64,
+    },
+    /// The file exists and cannot be read or parsed.
+    Unreadable { reason: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusResult {
     pub generation: u64,
@@ -747,6 +787,13 @@ pub struct StatusResult {
     /// daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<Automation>,
+    /// The daemon's role (additive, plan multi-host-replica WP-4); absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The last vault sync (additive, plan multi-host-replica WP-4); absent without a state
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncStatus>,
 }
 
 /// One process's memory snapshot (plan memory-instrumentation-and-reduction WP-M1). The wire

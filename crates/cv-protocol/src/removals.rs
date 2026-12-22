@@ -144,7 +144,8 @@ pub enum RemovalRefusal {
 /// `media_trashed` (moved to the trash, `reason = orphan`), `media_too_young` (under `tidy`'s
 /// minimum age, left to the daily sweep), `media_referenced` (still linked, kept) and
 /// `media_skipped` (gone, not a file, or refused by the re-check). `cleanup_failed`: the
-/// enqueue failed after the note write (logged; the write stands, the daily sweep remains).
+/// enqueue failed after the note write (logged; the write stands, the daily sweep remains). A
+/// replica daemon queues none and reports 0 candidates: the hub's daily sweep decides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovalsApplied {
     /// The note's hash after the write (unchanged when nothing changed).

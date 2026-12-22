@@ -72,6 +72,10 @@ pub(crate) struct AutoFile;
 impl StepModule for AutoFile {
     type Params = ();
 
+    fn hub_only(_: StepKind) -> bool {
+        true
+    }
+
     fn service_key(
         _: cv_actions::StepKind,
         _: &toml::Table,
