@@ -21,6 +21,7 @@ pub mod server;
 pub mod signals;
 pub mod sources_cli;
 pub mod spool;
+pub mod state_snapshot;
 pub mod steps;
 pub mod supersede;
 pub mod sync;

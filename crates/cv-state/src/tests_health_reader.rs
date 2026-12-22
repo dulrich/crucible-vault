@@ -335,3 +335,35 @@ fn job_activity_names_service_waits_by_the_claim_rule() {
         .unwrap();
     assert!(!half.probe_in_flight(), "peek never takes the probe");
 }
+
+#[test]
+fn vacuum_into_copies_committed_rows_while_a_writer_holds_the_database() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path().join("state.db");
+    let db = StateDb::open(&p, 1, QueueConfig::default()).unwrap();
+    let writer = rusqlite::Connection::open(&p).unwrap();
+    writer
+        .execute_batch("CREATE TABLE probe(x); INSERT INTO probe VALUES (1);")
+        .unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO probe VALUES (2);")
+        .unwrap();
+
+    let copy = dir.path().join("copy.db");
+    std::fs::write(&copy, b"").unwrap();
+    let reader = StateReader::open(&p).unwrap();
+    reader.vacuum_into(copy.to_str().unwrap()).unwrap();
+    writer.execute_batch("COMMIT").unwrap();
+
+    let c = rusqlite::Connection::open(&copy).unwrap();
+    let text = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let int = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(text("PRAGMA integrity_check"), "ok");
+    assert_eq!(text("PRAGMA journal_mode"), "delete");
+    assert_eq!(int("SELECT sum(x) FROM probe"), 1);
+    let version: i64 = writer
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(int("PRAGMA user_version"), version);
+    drop(db);
+}

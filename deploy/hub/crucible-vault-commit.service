@@ -1,0 +1,39 @@
+# Hourly local commit of the vault directory in the repository that holds it (vault-commit.sh; no
+# remote is ever contacted). Installed by `./install.sh --hub-units`, which writes a drop-in setting
+# CV_VAULT, the writable repository and the real script path: without it nothing is writable.
+[Unit]
+Description=crucible-vault vault commit
+
+[Service]
+Type=oneshot
+# Placeholder path: `install.sh --hub-units` sets the real one in a drop-in.
+ExecStart=%h/crucible-vault/deploy/hub/vault-commit.sh
+# Git objects keep ordinary modes (the repository is shared with the relay that fetches it).
+UMask=0022
+
+# Sandbox: no network; nothing writable beyond what the drop-in adds.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=

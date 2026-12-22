@@ -1,0 +1,40 @@
+# Daily consistent copy of state.db for the off-site backup (`cv state snapshot`). Installed by
+# `./install.sh --hub-units`. Set CV_SNAPSHOT_DIR (and a matching ReadWritePaths=) in a drop-in to
+# put the copy elsewhere; install.sh writes that drop-in from its own CV_SNAPSHOT_DIR.
+[Unit]
+Description=crucible-vault state.db snapshot
+
+[Service]
+Type=oneshot
+Environment=CV_SNAPSHOT_DIR=%h/.local/state/crucible-vault/snapshot
+ExecStart=%h/.cargo/bin/cv state snapshot ${CV_SNAPSHOT_DIR}
+UMask=0077
+
+# Sandbox: no network; writes only the state dir (a reader of a WAL database needs its -shm).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/crucible-vault
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=

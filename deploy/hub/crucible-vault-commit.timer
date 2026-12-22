@@ -1,0 +1,10 @@
+# Runs crucible-vault-commit.service hourly.
+[Unit]
+Description=crucible-vault vault commit (hourly)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

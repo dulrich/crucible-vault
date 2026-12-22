@@ -3,7 +3,11 @@
   "units": [
     { "path": "deploy/migrations/local/units/crucible-vault.service", "scope": "user" },
     { "path": "deploy/examples/crucible-vault.service", "scope": "user" },
-    { "path": "deploy/examples/crucible-vault.service.d/maildir.conf", "scope": "user", "base": ["deploy/examples/crucible-vault.service"] }
+    { "path": "deploy/examples/crucible-vault.service.d/maildir.conf", "scope": "user", "base": ["deploy/examples/crucible-vault.service"] },
+    { "path": "deploy/hub/crucible-vault-commit.service", "scope": "user" },
+    { "path": "deploy/hub/crucible-vault-commit.timer", "scope": "user" },
+    { "path": "deploy/hub/crucible-vault-snapshot.service", "scope": "user" },
+    { "path": "deploy/hub/crucible-vault-snapshot.timer", "scope": "user" }
   ],
   "exclude": []
 }

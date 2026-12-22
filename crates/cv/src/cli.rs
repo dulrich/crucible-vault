@@ -1,5 +1,5 @@
 //! Hand-rolled CLI dispatch (no clap is pinned): `cv daemon`, `cv uri <url>`, `cv status`,
-//! `cv signals …`, `cv jobs|intake|tracker|run …`, `cv removals export`, `cv --help`, `cv --version`.
+//! `cv signals …`, `cv jobs|intake|tracker|run …`, `cv removals export`, `cv state snapshot`, `cv --help`, `cv --version`.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -21,11 +21,12 @@ pub fn usage() -> String {
     USAGE_TEMPLATE.replace(
         "{JOBS}",
         &format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             crate::jobs::USAGE,
             crate::intake_pending::USAGE,
             crate::sources_cli::USAGE,
-            crate::removals::USAGE
+            crate::removals::USAGE,
+            crate::state_snapshot::USAGE
         ),
     )
 }
@@ -91,6 +92,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("tracker") => crate::jobs::run(args),
         Some("sources") => crate::sources_cli::run(&args[1..]),
         Some("removals") => crate::removals::run(&args[1..]),
+        Some("state") => crate::state_snapshot::run(&args[1..]),
         _ => {
             eprint!("{}", usage());
             2

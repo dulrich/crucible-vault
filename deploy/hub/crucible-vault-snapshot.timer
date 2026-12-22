@@ -1,0 +1,11 @@
+# Runs crucible-vault-snapshot.service daily, ahead of the nightly off-site backup.
+[Unit]
+Description=crucible-vault state.db snapshot (daily)
+
+[Timer]
+OnCalendar=*-*-* 00:05:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

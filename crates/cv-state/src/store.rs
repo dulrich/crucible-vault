@@ -826,6 +826,14 @@ impl StateReader {
         query::counts(&self.conn)
     }
 
+    /// Writes a transactionally consistent, compacted copy of the database to `dest`, which must
+    /// be missing or an empty file (`VACUUM INTO`: committed rows only, `user_version` kept, one
+    /// self-contained file in rollback-journal mode).
+    pub fn vacuum_into(&self, dest: &str) -> Result<()> {
+        self.conn.execute("VACUUM INTO ?1", [dest])?;
+        Ok(())
+    }
+
     /// All breaker entries.
     pub fn service_health(&self) -> Result<Vec<ServiceHealth>> {
         health::load_all(&self.conn)
