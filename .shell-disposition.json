@@ -94,6 +94,7 @@
     {"path":"scripts/lib/backup.sh","disposition":"lib-bash","modes":["source"],"strict":"required"},
     {"path":"scripts/lib/build-id.sh","disposition":"lib-sh","modes":["source"],"strict":"legacy","legacy-findings":0},
     {"path":"scripts/lib/cde.sh","disposition":"lib-sh","modes":["source"],"strict":"legacy","legacy-findings":0},
-    {"path":"scripts/tests/cde.sh","disposition":"bash","modes":["exec"],"strict":"legacy","legacy-findings":0,"reason":"hermetic test of cde.sh: BASH_SOURCE self-location, [[ ]], status capture"}
+    {"path":"scripts/tests/cde.sh","disposition":"bash","modes":["exec"],"strict":"legacy","legacy-findings":0,"reason":"hermetic test of cde.sh: BASH_SOURCE self-location, [[ ]], status capture"},
+    {"path":"scripts/tests/install-first.sh","disposition":"bash","modes":["exec"],"strict":"required","reason":"[[ ]], BASH_SOURCE self-location, (( )) arithmetic, status capture; hermetic test of the bash installer"}
   ]
 }

@@ -11,6 +11,10 @@ A migration defines one or both functions:
 
 Environment: `REPO`, `VAULT`, `CONFIG_DIR` (`$VAULT/_custom/crucible-vault`), `STATE_DB`, `BACKUP_DIR`, `CV_MIGRATIONS_DIR`, `CV_MIGRATIONS_LIB` (the directory holding `anchor.sh`, so a migration anywhere sources `"$CV_MIGRATIONS_LIB/anchor.sh"`), and the `backup <file>` helper (call it before editing any file). The function runs under `set -euo pipefail`; a non-zero exit stops the install with nothing recorded for that phase.
 
+## First install
+
+`./install.sh --first-install` sets up a host that has no `state.db` yet. Before the stopped phases it reads the file `baseline` in `CV_MIGRATIONS_DIR`, one `<id>:<phase>` key per line (`#` comments and blank lines allowed), and records each key missing from the ledger as `<key> <date> baseline`, with the literal `baseline` in the commit field. An adopted key waives a historical vault edit or backfill whose result the vault already carries; it does not claim that the phase ran on this host. An entry that names no migration file and phase stops the install before any key is recorded. A directory without a `baseline` file gets no exemption: all its migrations run.
+
 ## Rules
 
 - **Idempotent.** Check the target state first and no-op when it already holds: a phase can be re-run after a partial failure, and the user may have made the change by hand. A second run is byte-identical.

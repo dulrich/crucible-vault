@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- `./install.sh --first-install` sets up a host that has no `state.db` yet: it records the migrations the vault already carries (the `baseline` file of the migrations directory) without running them, installs and enables the unit, and holds automation off. `--daemon-only` installs `cv` without the editor, and `--automation off|on` writes or removes the drop-in that sets `CV_AUTOMATION=off`.
+
 ### Changed
 
 - The search refresh log and the `search_upsert` step outputs now count notes with no indexable content (an empty file, or frontmatter only) as `empty` instead of `missing_index`, so `missing_index` only reports real gaps. A report-only run still counts them as `missing_index`.
