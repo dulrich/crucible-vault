@@ -28,6 +28,8 @@ pub type IdResult<T> = std::result::Result<T, NoteIdError>;
 pub trait NoteIdSink: Send {
     /// The id of the file at `path`, minted if it has none.
     fn bind(&mut self, path: &str) -> IdResult<NoteId>;
+    /// The live id of the file at `path`; never mints one.
+    fn live(&mut self, path: &str) -> IdResult<Option<NoteId>>;
     /// The file at `from` now lives at `to`; returns its (unchanged) id.
     fn moved(&mut self, from: &str, to: &str) -> IdResult<NoteId>;
     /// The file at `path` is gone (absorbed by the file at `replaced_by`, if given); returns the

@@ -22,7 +22,8 @@ pub enum EventKind {
 
 /// Who caused it: [`Origin::Daemon`] for the daemon's own mutation (reported by the writer before
 /// its call returns), [`Origin::External`] for anyone else's (applied to the index before it is
-/// emitted).
+/// emitted). What an apply brings in from another host's commits is `External` too, although the
+/// writer puts it in place and reports it.
 pub use cv_protocol::Origin;
 
 /// A normalized vault change. Equality compares the change itself (`path`, `kind`, `origin`);

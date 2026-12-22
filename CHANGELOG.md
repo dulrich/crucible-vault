@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `cv vault merge <commit>` builds the merge of the vault repository's `HEAD` with another host's commit and prints the resulting commit id. It changes no ref, index or file and needs no daemon. Notes merge by frontmatter key and by line; where both sides changed the same thing, the other host's version stays and the local one is saved beside it as a conflict copy that carries `conflict-of`. Period notes keep the lines of both sides.
+- `cv vault apply <commit>` moves the live vault and its repository from `HEAD` to a commit that descends from it, through the running daemon. Moved notes keep their id, and the changes start the same automation as edits made outside the daemon. It changes nothing while a changed path has uncommitted edits or is in use by a running job, off `master`, or during a merge or rebase; exit code 75 means try again later. An apply that a stopped daemon left half done is finished at the next start, and until then the hourly vault commit commits nothing.
 
 ## 1.9.1 — 2026-12-22
 

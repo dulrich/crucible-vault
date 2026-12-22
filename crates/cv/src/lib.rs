@@ -26,6 +26,7 @@ pub mod steps;
 pub mod supersede;
 pub mod sync;
 pub mod uri;
+pub mod vault_apply;
 pub mod vault_git;
 pub mod views;
 

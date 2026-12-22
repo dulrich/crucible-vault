@@ -798,6 +798,12 @@ fn method_markers_match_the_wire() {
         s,
     );
     check::<m::NextFoldNote>(NextFoldNoteParams::default(), s);
+    check::<m::VaultApply>(
+        VaultApplyParams {
+            commit: "a".repeat(40),
+        },
+        s,
+    );
     assert_eq!(seen, METHOD_NAMES);
     // Unit methods carry no `params` key, exactly as the enum always serialised them.
     let v =
@@ -1412,4 +1418,68 @@ fn note_stages_and_additive_status_fields_round_trip() {
     let st = item.stages.expect("typed stages");
     assert_eq!((st.id, st.kind), (Some(NoteId(3)), IntakeKind::Blog));
     assert_eq!(st.stages[0].state, State::Failed { attempts: 2 });
+}
+
+/// `vault_apply` wire shapes: every answer is one flat object with a `state`.
+#[test]
+fn vault_apply_wire_shapes() {
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let req = Request::VaultApply(VaultApplyParams { commit: id.into() });
+    assert_eq!(
+        round_trip(&req),
+        json!({"method":"vault_apply","params":{"commit":id}})
+    );
+    assert_eq!(req.method(), "vault_apply");
+    let applied = VaultApplyResult::Applied {
+        commit: id.into(),
+        files: 3,
+        moves: 2,
+        copies: 1,
+    };
+    let later = VaultApplyResult::Later;
+    let refused = |reason| VaultApplyResult::Refused { reason };
+    for (result, wire) in [
+        (
+            applied,
+            json!({"state":"applied","commit":id,"files":3,"moves":2,"copies":1}),
+        ),
+        (
+            VaultApplyResult::AlreadyThere,
+            json!({"state":"already_there"}),
+        ),
+        (
+            later(VaultApplyLater::Busy),
+            json!({"state":"later","reason":"busy"}),
+        ),
+        (
+            later(VaultApplyLater::Uncommitted(4)),
+            json!({"state":"later","reason":"uncommitted","count":4}),
+        ),
+        (
+            later(VaultApplyLater::Held(5)),
+            json!({"state":"later","reason":"held","count":5}),
+        ),
+        (
+            later(VaultApplyLater::HeadMoved),
+            json!({"state":"later","reason":"head_moved"}),
+        ),
+        (
+            later(VaultApplyLater::NotDescendant),
+            json!({"state":"later","reason":"not_descendant"}),
+        ),
+        (
+            refused(VaultApplyRefused::NotOnMaster),
+            json!({"state":"refused","reason":"not_on_master"}),
+        ),
+        (
+            refused(VaultApplyRefused::InProgress),
+            json!({"state":"refused","reason":"in_progress"}),
+        ),
+        (
+            refused(VaultApplyRefused::Unmerged),
+            json!({"state":"refused","reason":"unmerged"}),
+        ),
+    ] {
+        assert_eq!(round_trip(&result), wire);
+    }
 }

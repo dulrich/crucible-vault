@@ -1,5 +1,6 @@
 //! Git side of the vault sync (plan `multi-host-replica`): `cv vault merge <commit>` builds the
-//! merge of `HEAD` and the hub's commit without touching a ref, the index or the work tree.
+//! merge of `HEAD` and the hub's commit without touching a ref, the index or the work tree. `cv
+//! vault apply <commit>` is a request to the daemon; its engine is [`crate::vault_apply`].
 //!
 //! - [`Git`]: the subprocess runner. Output is parsed from `-z` plumbing only, paths are bytes,
 //!   and an error names the subcommand, the exit status or a count, never git's own words, which
@@ -16,18 +17,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::Write as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
 use cv_actions::vault::{day_folder_of, folder_key};
 use cv_note::{FrontmatterDoc, JsValue, NoteKind, Overlap, is_blank, js_text, merge_lines};
+use cv_protocol::client::{ClientError, RpcClient};
+use cv_protocol::{VaultApplyParams, VaultApplyResult, error_codes, methods};
 
 use crate::config::Config;
 
 /// Usage line(s) for `cv --help`.
-pub const USAGE: &str = "  cv vault merge <commit>          daemon-free: merge HEAD of the vault's repository with the hub's <commit>\n                   and print the resulting commit id; no ref, index or file changes\n                   exit: 0 done, 1 fatal, 2 usage, 3 conflicts outside the vault, 75 busy git lock (try later)\n";
+pub const USAGE: &str = "  cv vault merge <commit>          daemon-free: merge HEAD of the vault's repository with the hub's <commit>\n                   and print the resulting commit id; no ref, index or file changes\n                   exit: 0 done, 1 fatal, 2 usage, 3 conflicts outside the vault, 75 busy git lock (try later)\n  cv vault apply <commit>          through the daemon: move the vault and its repository from HEAD to\n                   <commit>, which has to descend from it; prints nothing on stdout\n                   exit: 0 applied or already there, 1 fatal or refused, 2 usage, 75 not now (try later)\n";
 
 /// Similarity from which git pairs a deleted and an added file as a move.
 const SIMILARITY: &str = "-M50%";
@@ -161,9 +166,9 @@ pub struct Move {
 }
 
 /// What git printed and how it ended.
-struct Output {
-    code: i32,
-    stdout: Vec<u8>,
+pub(crate) struct Output {
+    pub(crate) code: i32,
+    pub(crate) stdout: Vec<u8>,
 }
 
 /// Runs git in one repository.
@@ -214,13 +219,23 @@ impl Git {
         Ok((Self::new(top), prefix))
     }
 
+    /// The directory git runs in: the top of the work tree after [`Self::open`].
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Runs `git <args>` with `input` on stdin; a non-zero exit is an error.
     pub fn run(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
         self.run_allowing(args, input, &[]).map(|o| o.stdout)
     }
 
     /// [`Self::run`] where the exit codes in `allowed` are answers too.
-    fn run_allowing(&self, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<Output> {
+    pub(crate) fn run_allowing(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        allowed: &[i32],
+    ) -> Result<Output> {
         let name = args.first().copied().unwrap_or("");
         let failed = |what: &str| fatal(format!("git {name}: {what}"));
         let mut cmd = Command::new("git");
@@ -345,6 +360,39 @@ impl Git {
         Ok(blobs)
     }
 
+    /// Splits `oids` into runs of consecutive blobs of at most `limit` bytes together (a larger
+    /// one stands alone), each for one [`Self::read_blobs`].
+    pub(crate) fn blob_batches(&self, oids: &[&str], limit: usize) -> Result<Vec<Range<usize>>> {
+        if oids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = self.run(
+            &["cat-file", "--batch-check"],
+            format!("{}\n", oids.join("\n")).as_bytes(),
+        )?;
+        // `<oid> blob <size>`
+        let sizes = String::from_utf8_lossy(&out)
+            .lines()
+            .map(|l| match l.split(' ').collect::<Vec<_>>()[..] {
+                [_, "blob", size] => size.parse::<usize>().ok(),
+                _ => None,
+            })
+            .collect::<Option<Vec<usize>>>()
+            .filter(|s| s.len() == oids.len())
+            .ok_or_else(|| unexpected("cat-file"))?;
+        let mut batches = Vec::new();
+        let (mut start, mut sum) = (0, 0);
+        for (i, size) in sizes.into_iter().enumerate() {
+            if i > start && sum + size > limit {
+                batches.push(start..i);
+                (start, sum) = (i, 0);
+            }
+            sum += size;
+        }
+        batches.push(start..oids.len());
+        Ok(batches)
+    }
+
     /// Stores `content` as a blob, byte for byte.
     pub fn write_blob(&self, content: &[u8]) -> Result<String> {
         self.oid(&["hash-object", "-w", "--no-filters", "--stdin"], content)
@@ -447,6 +495,58 @@ impl Git {
         Ok(moves)
     }
 
+    /// [`Self::moves_between`] for bringing a checkout of `head` to its descendant `target`.
+    ///
+    /// When both sides moved the same file, the merge ends at one side's path and no single
+    /// commit shows the step from the other's. So when `target` is the merge of `head` and one
+    /// other commit, their moves since the merge base are joined too: `a → l` in `head` and
+    /// `a → h` in the other give `l → h`.
+    pub fn moves_for_apply(
+        &self,
+        head: &str,
+        old: &Tree,
+        target: &str,
+        new: &Tree,
+    ) -> Result<Vec<Move>> {
+        let mut moves = self.moves_between(head, old, target, new)?;
+        let line = self.run(&["rev-list", "--parents", "-n", "1", target], b"")?;
+        let line = String::from_utf8_lossy(&line);
+        let other = match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [_, a, b] if a == head => b,
+            [_, a, b] if b == head => a,
+            _ => return Ok(moves),
+        };
+        let bases = self.merge_bases(head, other)?;
+        let [base] = bases.as_slice() else {
+            return Ok(moves);
+        };
+        let (base_tree, other_tree) = (self.tree(base)?, self.tree(other)?);
+        let here = self.moves_between(base, &base_tree, head, old)?;
+        let there = self.moves_between(base, &base_tree, other, &other_tree)?;
+        let there: HashMap<RepoPath, RepoPath> =
+            there.into_iter().map(|m| (m.from, m.to)).collect();
+        let joined = here
+            .into_iter()
+            .filter_map(|m| {
+                let (from, to) = (m.to, there.get(&m.from)?.clone());
+                if new.contains_key(&from) || old.contains_key(&to) {
+                    return None;
+                }
+                let (old, new) = (old.get(&from)?.clone(), new.get(&to)?.clone());
+                (old.is_file() == new.is_file()).then_some(Rename { from, to, old, new })
+            })
+            .collect();
+        for j in self.same_notes(joined)? {
+            moves.retain(|m| m.from != j.from && m.to != j.to);
+            moves.push(Move {
+                from: j.from,
+                to: j.to,
+            });
+        }
+        moves.sort();
+        Ok(moves)
+    }
+
     /// Drops the pairs of notes that name different origins.
     fn same_notes(&self, pairs: Vec<Rename>) -> Result<Vec<Rename>> {
         let compared = |r: &Rename| {
@@ -476,7 +576,7 @@ impl Git {
     }
 }
 
-fn unexpected(name: &str) -> VaultGitError {
+pub(crate) fn unexpected(name: &str) -> VaultGitError {
     fatal(format!("git {name}: unexpected output"))
 }
 
@@ -487,7 +587,7 @@ fn holds_lock(stderr: &[u8]) -> bool {
 }
 
 /// The NUL-terminated records of `-z` output.
-fn records(out: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn records(out: &[u8]) -> impl Iterator<Item = &[u8]> {
     out.split(|b| *b == 0).filter(|r| !r.is_empty())
 }
 
@@ -584,6 +684,62 @@ pub struct MergeContext {
     pub host: String,
     /// The time named in conflict copies, and the date of the commit.
     pub time: DateTime<FixedOffset>,
+}
+
+impl MergeContext {
+    /// `path` relative to the vault; `None` outside it.
+    pub(crate) fn vault_path<'p>(&self, path: &'p [u8]) -> Option<&'p [u8]> {
+        if self.vault_dir.is_empty() {
+            return Some(path);
+        }
+        path.strip_prefix(self.vault_dir.as_slice())?
+            .strip_prefix(b"/")
+    }
+
+    /// The local text with `conflict-of` pointing at the note that stayed.
+    pub(crate) fn linked_copy(&self, text: String, of: &[u8]) -> String {
+        let inside = self.vault_path(of).unwrap_or(of);
+        let link = cv_text::wikilink::link_to(&String::from_utf8_lossy(inside));
+        let link = JsValue::Str(link);
+        let mut doc = FrontmatterDoc::new(text.as_str());
+        if doc.set("conflict-of", &link).is_ok() {
+            return doc.into_text();
+        }
+        let mut block = FrontmatterDoc::new("");
+        // An empty text always takes a new block.
+        let _ = block.set("conflict-of", &link);
+        block.into_text() + &text
+    }
+
+    /// The first path `<stem> (conflict <host> <time>)<ext>` beside `path` that is `free`.
+    pub(crate) fn copy_path(&self, path: &[u8], free: impl Fn(&[u8]) -> bool) -> RepoPath {
+        let file = name(path);
+        // A dot far from the end is a full stop, not an extension.
+        let dot = file
+            .iter()
+            .rposition(|b| *b == b'.')
+            .filter(|i| *i > 0 && file.len() - i <= 16);
+        let (stem, ext) = file.split_at(dot.unwrap_or(file.len()));
+        let time = self.time.format("%Y-%m-%d %H%M");
+        let mut n = 1;
+        loop {
+            let number = if n == 1 {
+                String::new()
+            } else {
+                format!(" {n}")
+            };
+            let mark = format!(" (conflict {} {time}{number})", self.host);
+            let room = NAME_MAX.saturating_sub(mark.len() + ext.len());
+            let mut out = parent(path).map_or_else(Vec::new, |d| [d, b"/"].concat());
+            out.extend_from_slice(shorten(stem, room));
+            out.extend_from_slice(mark.as_bytes());
+            out.extend_from_slice(ext);
+            if free(&out) {
+                return out;
+            }
+            n += 1;
+        }
+    }
 }
 
 /// The outcome of [`merge`].
@@ -917,13 +1073,13 @@ impl TreeMerge<'_> {
         self.read_ahead(notes.iter())?;
         let count = copies.len();
         for c in copies {
-            let path = self.copy_path(&c.beside, &tree);
+            let path = self.cx.copy_path(&c.beside, |p| !occupied(&tree, p));
             let mut entry = c.entry;
             if is_note(&c.beside)
                 && entry.is_file()
                 && let Ok(text) = String::from_utf8(self.read(&entry.oid)?)
             {
-                let text = self.linked_copy(text, &c.of);
+                let text = self.cx.linked_copy(text, &c.of);
                 entry.oid = self.write(text.into_bytes())?;
             }
             tree.insert(path, entry);
@@ -931,58 +1087,9 @@ impl TreeMerge<'_> {
         Ok((tree, files, count))
     }
 
-    /// The local text with `conflict-of` pointing at the note that stayed.
-    fn linked_copy(&self, text: String, of: &RepoPath) -> String {
-        let inside = self.vault_path(of).unwrap_or(of);
-        let link = cv_text::wikilink::link_to(&String::from_utf8_lossy(inside));
-        let link = JsValue::Str(link);
-        let mut doc = FrontmatterDoc::new(text.as_str());
-        if doc.set("conflict-of", &link).is_ok() {
-            return doc.into_text();
-        }
-        let mut block = FrontmatterDoc::new("");
-        // An empty text always takes a new block.
-        let _ = block.set("conflict-of", &link);
-        block.into_text() + &text
-    }
-
-    /// A free path `<stem> (conflict <host> <time>)<ext>` beside `path`.
-    fn copy_path(&self, path: &RepoPath, taken: &Tree) -> RepoPath {
-        let file = name(path);
-        // A dot far from the end is a full stop, not an extension.
-        let dot = file
-            .iter()
-            .rposition(|b| *b == b'.')
-            .filter(|i| *i > 0 && file.len() - i <= 16);
-        let (stem, ext) = file.split_at(dot.unwrap_or(file.len()));
-        let time = self.cx.time.format("%Y-%m-%d %H%M");
-        let mut n = 1;
-        loop {
-            let number = if n == 1 {
-                String::new()
-            } else {
-                format!(" {n}")
-            };
-            let mark = format!(" (conflict {} {time}{number})", self.cx.host);
-            let room = NAME_MAX.saturating_sub(mark.len() + ext.len());
-            let mut out = parent(path).map_or_else(Vec::new, |d| [d, b"/"].concat());
-            out.extend_from_slice(shorten(stem, room));
-            out.extend_from_slice(mark.as_bytes());
-            out.extend_from_slice(ext);
-            let below = [out.as_slice(), b"/"].concat();
-            let is_dir = taken
-                .range(below.clone()..)
-                .next()
-                .is_some_and(|(p, _)| p.starts_with(&below));
-            if !is_dir && !taken.contains_key(&out) {
-                return out;
-            }
-            n += 1;
-        }
-    }
-
     fn note_kind(&self, path: &RepoPath) -> NoteKind {
         let folder = self
+            .cx
             .vault_path(path)
             .map(|p| parent(p).unwrap_or(b""))
             .unwrap_or(b"");
@@ -998,17 +1105,8 @@ impl TreeMerge<'_> {
         }
     }
 
-    /// `path` relative to the vault; `None` outside it.
-    fn vault_path<'p>(&self, path: &'p [u8]) -> Option<&'p [u8]> {
-        if self.cx.vault_dir.is_empty() {
-            return Some(path);
-        }
-        path.strip_prefix(self.cx.vault_dir.as_slice())?
-            .strip_prefix(b"/")
-    }
-
     fn in_vault(&self, path: &[u8]) -> bool {
-        self.vault_path(path).is_some()
+        self.cx.vault_path(path).is_some()
     }
 
     /// Reads the regular files among `entries` that are not known yet, in one process.
@@ -1077,21 +1175,31 @@ fn follow<'t>(t: &'t Trees, hub_moves: &[Move], local_moves: &[Move]) -> Vec<Fil
     files
 }
 
-fn is_note(path: &[u8]) -> bool {
+/// Whether `tree` has a file or a folder at `path`.
+fn occupied(tree: &Tree, path: &[u8]) -> bool {
+    let below = [path, b"/"].concat();
+    tree.contains_key(path)
+        || tree
+            .range(below.clone()..)
+            .next()
+            .is_some_and(|(p, _)| p.starts_with(&below))
+}
+
+pub(crate) fn is_note(path: &[u8]) -> bool {
     path.ends_with(b".md")
 }
 
-fn parent(path: &[u8]) -> Option<&[u8]> {
+pub(crate) fn parent(path: &[u8]) -> Option<&[u8]> {
     let i = path.iter().rposition(|b| *b == b'/')?;
     Some(&path[..i])
 }
 
-fn name(path: &[u8]) -> &[u8] {
+pub(crate) fn name(path: &[u8]) -> &[u8] {
     parent(path).map_or(path, |d| &path[d.len() + 1..])
 }
 
 /// Every directory above `path`, the nearest first.
-fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     std::iter::successors(parent(path), |d| parent(d))
 }
 
@@ -1125,6 +1233,11 @@ pub fn short_host(name: &str) -> String {
     }
 }
 
+/// [`short_host`] of this machine.
+pub(crate) fn this_host() -> String {
+    short_host(&std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default())
+}
+
 /// The period-note folders of `captures.toml` in `config_dir` (`[periods.day|week|month].folder`;
 /// only the day has a default). A missing file means the default; one that cannot be read or
 /// parsed is an error, since its notes would merge by the wrong rule.
@@ -1151,11 +1264,16 @@ pub fn period_folders(config_dir: &Path) -> Result<Vec<String>> {
 /// `cv vault …`; returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let commit = match args {
-        [cmd, commit] if cmd == "merge" && !commit.is_empty() && !commit.starts_with('-') => commit,
-        _ => {
-            eprint!("usage:\n{USAGE}");
-            return 2;
-        }
+        [cmd, commit] if !commit.is_empty() && !commit.starts_with('-') => match cmd.as_str() {
+            "merge" => commit,
+            "apply" => {
+                let (code, line) = apply_command(Config::from_env(), commit);
+                eprintln!("cv: {line}");
+                return code;
+            }
+            _ => return usage(),
+        },
+        _ => return usage(),
     };
     match merge_command(commit) {
         Ok(m) => {
@@ -1170,6 +1288,63 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+fn usage() -> i32 {
+    eprint!("usage:\n{USAGE}");
+    2
+}
+
+/// How long `cv vault apply` waits for the daemon's answer.
+const APPLY_WAIT: Duration = Duration::from_secs(300);
+/// "Try again later" (`EX_TEMPFAIL`).
+const LATER: i32 = 75;
+
+/// `cv vault apply`: the exit code and the line for stderr. The daemon does the work; the commit
+/// is only resolved to its id here.
+pub(crate) fn apply_command(config: anyhow::Result<Config>, commit: &str) -> (i32, String) {
+    let config = match config {
+        Ok(c) => c,
+        Err(e) => return (1, format!("{e:#}")),
+    };
+    let commit = match Git::open(&config.vault).and_then(|(git, _)| git.commit(commit)) {
+        Ok(id) => id,
+        Err(e) => return (e.exit_code(), e.to_string()),
+    };
+    apply_outcome(
+        RpcClient::connect(&config.socket, "cv", cv_index::SCHEMA_VERSION).and_then(|c| {
+            c.call_within::<methods::VaultApply>(VaultApplyParams { commit }, APPLY_WAIT)
+        }),
+    )
+}
+
+pub(crate) fn apply_outcome(
+    r: std::result::Result<VaultApplyResult, ClientError>,
+) -> (i32, String) {
+    match r {
+        Ok(VaultApplyResult::Applied {
+            files,
+            moves,
+            copies,
+            ..
+        }) => (
+            0,
+            format!("applied {files} files, {moves} moves, {copies} conflict copies"),
+        ),
+        Ok(VaultApplyResult::AlreadyThere) => (0, "already at the commit".to_owned()),
+        Ok(VaultApplyResult::Later(why)) => (LATER, format!("not now: {why}")),
+        Ok(VaultApplyResult::Refused { reason }) => (1, format!("refused: {reason}")),
+        Err(ClientError::Rpc(e)) if e.code == error_codes::UNAVAILABLE => {
+            (LATER, format!("not now: {}", e.message))
+        }
+        Err(ClientError::Rpc(e)) => (1, e.message),
+        Err(ClientError::Io(_)) => (LATER, "not now: the daemon is not running".to_owned()),
+        Err(ClientError::Disconnected) => (LATER, "not now: the daemon went away".to_owned()),
+        Err(ClientError::TimedOut(_)) => (LATER, "not now: no answer in time".to_owned()),
+        Err(e @ (ClientError::SchemaMismatch { .. } | ClientError::Protocol(_))) => {
+            (1, e.to_string())
+        }
+    }
+}
+
 fn merge_command(commit: &str) -> Result<Merged> {
     // The socket is unused; a missing XDG_RUNTIME_DIR must not stop a daemon-free command.
     let config = Config::resolve(|k| {
@@ -1179,11 +1354,10 @@ fn merge_command(commit: &str) -> Result<Merged> {
     })
     .map_err(|e| fatal(format!("{e:#}")))?;
     let (git, vault_dir) = Git::open(&config.vault)?;
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let cx = MergeContext {
         vault_dir,
         period_folders: period_folders(&config.config_dir)?,
-        host: short_host(&host),
+        host: this_host(),
         time: chrono::Local::now().fixed_offset(),
     };
     merge(&git, commit, &cx)

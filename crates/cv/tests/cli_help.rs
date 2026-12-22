@@ -21,6 +21,7 @@ fn help_prints_usage_and_touches_nothing() {
         &["intake", "--help"][..],
         &["run", "--help"][..],
         &["vault", "merge", "--help"][..],
+        &["vault", "apply", "--help"][..],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_cv"))
             .args(args)

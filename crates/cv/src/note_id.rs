@@ -61,6 +61,9 @@ impl NoteIdSink for StateNoteIds {
     fn bind(&mut self, path: &str) -> IdResult<NoteId> {
         self.run("bind", |db, _| db.note_id_bind(path))
     }
+    fn live(&mut self, path: &str) -> IdResult<Option<NoteId>> {
+        self.run("look up", |db, _| db.note_id_at(path))
+    }
     fn moved(&mut self, from: &str, to: &str) -> IdResult<NoteId> {
         self.run("move", |db, now| db.note_id_move(from, to, now))
     }

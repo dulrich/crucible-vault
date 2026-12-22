@@ -32,8 +32,10 @@ pub enum ClientError {
     Rpc(RpcError),
     /// The daemon's `index_schema` is not the one this client reads.
     SchemaMismatch { expected: u32, found: u32 },
-    /// Malformed traffic or a timed-out call.
+    /// Malformed traffic.
     Protocol(String),
+    /// The call with this id got no reply in time; the daemon may still be working on it.
+    TimedOut(u64),
     /// The connection is gone.
     Disconnected,
 }
@@ -48,6 +50,7 @@ impl std::fmt::Display for ClientError {
                 "index_schema mismatch: client reads {expected}, daemon has {found}"
             ),
             Self::Protocol(m) => write!(f, "protocol: {m}"),
+            Self::TimedOut(id) => write!(f, "protocol: call {id} timed out"),
             Self::Disconnected => write!(f, "daemon disconnected"),
         }
     }
@@ -169,7 +172,7 @@ impl RpcClient {
             Ok(Err(e)) => Err(ClientError::Rpc(e)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.inbox.pending)?.remove(&id);
-                Err(ClientError::Protocol(format!("call {id} timed out")))
+                Err(ClientError::TimedOut(id))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::Disconnected),
         }

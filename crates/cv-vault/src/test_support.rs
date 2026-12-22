@@ -159,6 +159,9 @@ impl NoteIdSink for MemNoteIds {
     fn bind(&mut self, path: &str) -> IdResult<NoteId> {
         Ok(self.get(path))
     }
+    fn live(&mut self, path: &str) -> IdResult<Option<NoteId>> {
+        Ok(self.live.get(path).copied())
+    }
     fn moved(&mut self, from: &str, to: &str) -> IdResult<NoteId> {
         if let Some(stale) = self.live.remove(to) {
             self.gone.insert(stale, to.into());

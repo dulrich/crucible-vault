@@ -7,9 +7,11 @@
 //!   index, its single writer); external watcher events are applied on that same thread and
 //!   emitted as typed [`VaultEvent`]s with echo suppression and dedupe. The initial scan emits
 //!   nothing (I4).
+//! - [`apply`]: entry operations and writer methods that move the vault to a git commit.
 //!
 //! Std threads + `std::sync::mpsc` only — no async runtime.
 
+pub mod apply;
 mod error;
 mod fs;
 mod hash;

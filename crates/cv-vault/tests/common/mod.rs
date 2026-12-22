@@ -109,6 +109,10 @@ impl NoteIdSink for MemIds {
         self.ok()?;
         Ok(self.get(path))
     }
+    fn live(&mut self, path: &str) -> IdResult<Option<NoteId>> {
+        self.ok()?;
+        Ok(self.live.get(path).copied())
+    }
     fn moved(&mut self, from: &str, to: &str) -> IdResult<NoteId> {
         self.ok()?;
         if let Some(stale) = self.live.remove(to) {

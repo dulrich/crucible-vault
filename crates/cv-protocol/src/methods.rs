@@ -95,4 +95,5 @@ methods! {
     ProposeSource = "propose_source" (ProposeSourceParams) -> ProposeSourceResult;
     ResolveRemovals = "resolve_removals" (ResolveRemovalsParams) -> ResolveRemovalsResult;
     NextFoldNote = "next_fold_note" (NextFoldNoteParams) -> NextFoldNoteResult;
+    VaultApply = "vault_apply" (VaultApplyParams) -> VaultApplyResult;
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use cv_index::{Index, LinkRow};
 
+use crate::apply::Left;
 use crate::error::{Result, VaultError};
 use crate::fs::VaultFs;
 use crate::hash::ContentHash;
@@ -65,10 +66,11 @@ pub struct VaultWriter {
     /// Trash records not yet handed to a sink (plan tidiness-trash-orphans WP-1).
     trash_records: Vec<TrashRecord>,
     trash_sink: Option<TrashSink>,
-    /// Writer-authored events (plan note-path-continuity D1); `None` without a watcher.
-    events: Option<Sender<VaultEvent>>,
+    /// Events the writer sends itself (plan note-path-continuity D1): those of its own mutations,
+    /// and those of an apply. `None` without a watcher.
+    pub(crate) events: Option<Sender<VaultEvent>>,
     /// The note-id binding (plan note-identity D1), written at the transition sites.
-    ids: Box<dyn NoteIdSink>,
+    pub(crate) ids: Box<dyn NoteIdSink>,
     /// Decision 3: `Some` inside an automation scope ([`Self::automation`]), holding the vault
     /// paths whose removal or move the guard skipped.
     automation: Option<Vec<String>>,
@@ -77,7 +79,11 @@ pub struct VaultWriter {
     watch_resync: Option<Resync>,
     /// The files of the writer's last vault discovery, not yet consumed by the watcher (its
     /// seed at start-up, its resync after a `.gitignore` rebuild): one walk serves both.
-    walked: Option<Vec<DiscoveredFile>>,
+    pub(crate) walked: Option<Vec<DiscoveredFile>>,
+    /// Paths an apply left behind, until the watcher takes them over as seen.
+    pub(crate) left: Vec<Left>,
+    /// An index update of an apply failed; the next [`Self::applied_all`] reconciles.
+    pub(crate) index_behind: bool,
     /// The generation the watcher's resync rebuilt for a `.gitignore` change, until the event
     /// bridge's [`Self::ignore_rebuild`] takes it instead of rebuilding again. Publication is
     /// not its job: every committed generation goes through [`Self::publish_generation`].
@@ -124,6 +130,8 @@ impl VaultWriter {
             automation: None,
             watch_resync: None,
             walked: None,
+            left: Vec::new(),
+            index_behind: false,
             ignore_generation: None,
             generation_sink: None,
             published_generation: 0,
@@ -221,7 +229,8 @@ impl VaultWriter {
     /// generation to publish. For an [`Origin::External`] event the watcher's resync has already
     /// rebuilt from its one discovery (it runs before the event is emitted), so that generation is
     /// returned. Otherwise one discovery rebuilds the index and, with a watcher, is handed to the
-    /// watch refresh it requests.
+    /// watch refresh it requests. An apply sends no event for a `.gitignore` it changed: the watcher
+    /// sees the file by itself and reports it as external.
     pub fn ignore_rebuild(&mut self, origin: Origin) -> Result<u64> {
         if let Some(g) = self.ignore_generation.take()
             && origin == Origin::External
@@ -357,6 +366,11 @@ impl VaultWriter {
         self.watch_resync.take()
     }
 
+    /// Takes the paths applies left behind since the last call.
+    pub(crate) fn take_left(&mut self) -> Vec<Left> {
+        std::mem::take(&mut self.left)
+    }
+
     /// Takes the files of the writer's last discovery not yet consumed by the watcher.
     pub(crate) fn take_walked(&mut self) -> Option<Vec<DiscoveredFile>> {
         self.walked.take()
@@ -477,7 +491,9 @@ impl VaultWriter {
         self.fs.touch(path)
     }
 
-    /// Emits one writer-authored (`Origin::Daemon`) event, synchronously.
+    /// Emits the event of one of the writer's own mutations (`Origin::Daemon`), synchronously. The
+    /// changes of an apply are not its own: they go out as `Origin::External` through
+    /// [`Self::send_events`].
     fn emit(&self, path: &str, kind: EventKind, id: Option<NoteId>, hash: Option<&ContentHash>) {
         if let Some(tx) = &self.events
             && tx

@@ -101,6 +101,16 @@ rm "$R/.git/MERGE_HEAD"
 mkdir "$R/.git/rebase-merge"
 refused "mid-rebase" "rebase-merge"
 rmdir "$R/.git/rebase-merge"
+# An unfinished `cv vault apply` is no error, also when it stopped before `HEAD` moved.
+echo '{}' >"$R/.git/cv-vault-apply"
+run
+check "unfinished apply: exit code" 0 "$rc"
+check "unfinished apply: says so" "vault-commit: a vault apply is unfinished; nothing staged" "$out"
+check "unfinished apply: nothing staged" other "$(staged)"
+check "unfinished apply: no commit" "$before" "$(head_id)"
+rm "$R/.git/cv-vault-apply"
+# Its lock file stays in the git directory for good.
+: >"$R/.git/cv-vault-apply.lock"
 # Unmerged entries with no marker file, as a conflicted `stash pop` leaves them.
 blob=$(g rev-parse HEAD:other)
 printf '0 %040d\tconflict\n100644 %s 1\tconflict\n100644 %s 2\tconflict\n' 0 "$blob" "$blob" | g update-index --index-info

@@ -83,6 +83,16 @@ impl HoldsView {
         Ok(())
     }
 
+    /// How many of `paths` are held.
+    pub(crate) fn count(&self, paths: &[String]) -> usize {
+        let running = lock(&self.0);
+        let held = |p: &String| {
+            let mut holds = running.values().filter_map(|j| j.hold.as_ref());
+            holds.any(|h| h.path == *p)
+        };
+        paths.iter().filter(|p| held(p)).count()
+    }
+
     /// Refuses when `path` itself or any note under it as a folder (`path/…`) is held.
     pub(crate) fn refuse_under(&self, path: &str) -> Result<(), JobError> {
         let prefix = format!("{}/", path.trim_end_matches('/'));

@@ -13,6 +13,7 @@ pub mod methods;
 mod note;
 mod removals;
 mod stages;
+mod vault_apply;
 pub use enums::{
     BreakerState, ContextNeed, FailureKind, Lane, TrackerOutcome, TrashLocation, TrashReason,
 };
@@ -31,6 +32,7 @@ pub use stages::{
     IntakeRetryResult, IntakeStatus, NoteStage, NoteStageStates, NoteStagesParams,
     NoteStagesResult, OutcomeKind, Stage, StageActivity, StageNow, State, Tier,
 };
+pub use vault_apply::{VaultApplyLater, VaultApplyParams, VaultApplyRefused, VaultApplyResult};
 
 /// Protocol version exchanged in `hello`; a mismatch is refused, never degraded.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -232,6 +234,11 @@ pub enum Request {
     /// The next note (path order, wrapping) that still has a fold (WP-4) →
     /// [`NextFoldNoteResult`]. An old daemon answers `METHOD_NOT_FOUND`.
     NextFoldNote(NextFoldNoteParams),
+    /// Moves the vault from `HEAD` of its git repository to a commit that descends from it (plan
+    /// multi-host-replica WP-2) → [`VaultApplyResult`]; "not now" and "not in this state" are
+    /// results, not errors. A `commit` that is not a full lower-case object id is
+    /// `INVALID_PARAMS`. An old daemon answers `METHOD_NOT_FOUND`.
+    VaultApply(VaultApplyParams),
 }
 
 /// `propose_source` params.

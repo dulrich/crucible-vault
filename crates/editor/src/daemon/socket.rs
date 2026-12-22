@@ -28,6 +28,7 @@ impl From<ClientError> for DaemonError {
                 Self::SchemaMismatch { expected, found }
             }
             ClientError::Protocol(m) => Self::Protocol(m),
+            ClientError::TimedOut(id) => Self::Protocol(format!("call {id} timed out")),
             ClientError::Disconnected => Self::Disconnected,
         }
     }

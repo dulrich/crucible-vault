@@ -19,8 +19,10 @@ usage: deploy/hub/vault-commit.sh [--help | --build | --version]
 Commits what changed under $CV_VAULT in the git repository that holds it, when
 `master` is checked out, no merge, rebase, cherry-pick or revert is in
 progress and the index has no unmerged path. Only vault paths are staged and committed; anything else already
-staged stays staged. Nothing is fetched or published. Exit 0 after a commit or
-when there is nothing to commit, 1 otherwise.
+staged stays staged. Nothing is fetched or published. While a `cv vault apply`
+is unfinished nothing is staged either; the next apply or a daemon start
+finishes it. Exit 0 after a commit, when there is nothing to commit or while an
+apply is unfinished, 1 otherwise.
 USAGE
 }
 case " $* " in *" --help "* | *" -h "*) usage; exit 0 ;; esac
@@ -42,6 +44,9 @@ inside=$(vgit rev-parse --is-inside-work-tree 2>/dev/null) || inside=
 
 branch=$(vgit symbolic-ref -q --short HEAD) || die 'HEAD is detached; nothing staged'
 [ "$branch" = master ] || die "on branch '$branch', not master; nothing staged"
+# The next `cv vault apply` or a daemon start finishes it; its half-applied files are no edit.
+path=$(vgit rev-parse --git-path cv-vault-apply) || die 'git rev-parse failed'
+[ ! -e "$path" ] || { echo 'vault-commit: a vault apply is unfinished; nothing staged'; exit 0; }
 for marker in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD sequencer; do
   path=$(vgit rev-parse --git-path "$marker") || die 'git rev-parse failed'
   [ ! -e "$path" ] || die "$marker present (merge, rebase, cherry-pick or revert in progress); nothing staged"

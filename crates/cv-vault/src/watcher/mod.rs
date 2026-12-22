@@ -7,7 +7,8 @@
 //! current `(size, mtime)` then hash decide whether anything changed. The writer records
 //! `(path → after_hash)` for its own writes and reports them itself (`Origin::Daemon`, plan
 //! note-path-continuity D1); a change matching that echo is dropped here, so the watcher only
-//! reports `Origin::External`. Crucible's equivalent (Obsidian's startup event replay and
+//! reports `Origin::External`. An apply ([`crate::apply`]) can outlive its echoes, so it hands over
+//! the state it left each path in instead ([`WatchState::take_over`]). Crucible's equivalent (Obsidian's startup event replay and
 //! write-queue echo handling) is dropped as Obsidian-induced: the initial scan here only seeds
 //! the `(size, mtime)` map and emits nothing (I4).
 //!
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use notify::Watcher;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 
+use crate::apply::Left;
 use crate::fs::listed_under;
 use crate::hash::ContentHash;
 use crate::note_id::Reassigned;
@@ -181,6 +183,7 @@ impl WatchState {
         w: &mut VaultWriter,
         watcher: &mut W,
     ) -> Vec<VaultEvent> {
+        self.take_over(w);
         let asked = w.take_watch_resync();
         match asked.max(self.set.due(Instant::now())) {
             Some(r) => {
@@ -196,6 +199,42 @@ impl WatchState {
             None => {}
         }
         self.flush(w)
+    }
+
+    /// Records the paths an apply changed as seen, before anything is examined: the writer reports
+    /// them itself. A later edit differs from the recorded state and is reported as usual.
+    fn take_over(&mut self, w: &mut VaultWriter) {
+        for left in w.take_left() {
+            match left {
+                Left::File {
+                    path,
+                    size,
+                    mtime,
+                    hash,
+                } => {
+                    self.set.refresh_link(&path, w.index.ownership());
+                    let stat = Stat {
+                        size,
+                        mtime,
+                        hash: Some(hash),
+                        canonical: Some(self.root.join(&path)),
+                        force: false,
+                    };
+                    self.seen.insert(path, stat);
+                }
+                Left::Gone(path) => {
+                    self.set.refresh_link(&path, w.index.ownership());
+                    self.seen.remove(&path);
+                }
+                // The target's state stays; the resync the apply asks for checks it.
+                Left::LinkMoved { from, to } => {
+                    self.set.refresh_link(&from, w.index.ownership());
+                    if let Some(stat) = self.seen.remove(&from) {
+                        self.seen.insert(to, stat);
+                    }
+                }
+            }
+        }
     }
 
     /// The one refresh seam (plan folder-links-follow WP-2b) a link change, a `.gitignore`

@@ -130,7 +130,8 @@ pub fn spawn_writer(writer: VaultWriter) -> Result<(WriterHandle, JoinHandle<()>
 /// then the `(size, mtime)` map is seeded from a walk — before this returns, and emitting nothing
 /// (I4). External changes are applied to the index on the writer thread, then sent on the
 /// returned receiver; the daemon's own mutations are sent by the writer itself (exactly once,
-/// `Origin::Daemon`, before the mutating call returns — plan note-path-continuity D1).
+/// `Origin::Daemon`, before the mutating call returns — plan note-path-continuity D1). The changes of
+/// an apply ([`crate::apply`]) are also sent by the writer, but as `Origin::External`.
 ///
 /// Folder links (plan folder-links-follow WP-2b, posture (a)): the root watch never follows
 /// links; every directory outside the root that the vault reaches (folder-link subtrees, file-link

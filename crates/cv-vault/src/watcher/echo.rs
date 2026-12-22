@@ -54,6 +54,11 @@ impl Echoes {
         self.map.insert(path.to_string(), (after, kind, now));
     }
 
+    /// Drops the echo of `path`: something later than the recorded write is there now.
+    pub(crate) fn forget(&mut self, path: &str) {
+        self.map.remove(path);
+    }
+
     /// Whether the writer itself recently removed `path` (not consumed).
     pub(super) fn is_removal(&self, path: &str) -> bool {
         self.map.get(path).is_some_and(|(h, _, _)| h.is_none())

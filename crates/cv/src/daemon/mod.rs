@@ -1,13 +1,13 @@
 //! `cv daemon`: startup, shared state, request dispatch and shutdown.
 //!
-//! Submodules: [`errors`] (RPC error mapping), [`notes`] (vault/note RPCs), [`queue`]
-//! (job/queue/intake/tracker/status RPCs), [`bridge`] (vault events → notifications → views),
-//! [`background`] (spool drain, config poller).
+//! Submodules: [`errors`] (RPC error mapping), [`notes`] (vault/note RPCs), [`apply`]
+//! (`vault_apply`), [`queue`] (job/queue/intake/tracker/status RPCs), [`bridge`] (vault events →
+//! notifications → views), [`background`] (spool drain, config poller).
 //!
-//! Startup order (brief pin 4): config → `StateDb` → `VaultFs` →
-//! `VaultWriter::open` → writer+watcher thread — all on the calling thread, before any tokio
-//! runtime exists ([`Daemon::start`]) — then, inside a runtime, bind the socket → drain the spool
-//! → serve ([`Daemon::spawn`]).
+//! Startup order (brief pin 4): config → `StateDb` → `VaultFs` → `VaultWriter::open` → an
+//! interrupted vault apply is finished → writer+watcher thread — all on the calling thread, before
+//! any tokio runtime exists ([`Daemon::start`]) — then, inside a runtime, bind the socket → send
+//! the events of that apply → drain the spool → serve ([`Daemon::spawn`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ use crate::uri::{self, UriAction};
 use crate::views::{ViewError, ViewRegistry};
 use crate::{now_ms, spool};
 
+mod apply;
 mod background;
 mod bridge;
 mod errors;
@@ -125,6 +126,8 @@ pub(crate) fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .build()
         .context("building the tokio runtime")
 }
+/// How long a start waits for another process's git lock to finish an interrupted vault apply.
+const APPLY_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// Upper bound on the ` N` collision suffix search.
 const MAX_SUFFIX: u32 = 10_000;
 /// `write_attachment` decoded-size cap (25 MiB).
@@ -184,6 +187,8 @@ pub struct Daemon {
     shared: Arc<Shared>,
     writer_join: JoinHandle<()>,
     vault_events: std::sync::mpsc::Receiver<VaultEvent>,
+    /// The events of a vault apply finished at start, sent once the event starter listens.
+    recovered: Vec<VaultEvent>,
     opts: DaemonOptions,
 }
 
@@ -211,6 +216,19 @@ impl Daemon {
             .context("opening the index")?;
         // Plan tidiness-trash-orphans WP-1: every trash move reaches `trash_entries`.
         trash::install_ledger(&mut writer, Arc::clone(&state));
+        // Plan multi-host-replica WP-2: a vault apply that a killed daemon left half done is
+        // finished before anything reads the vault; its events wait for `spawn_with`.
+        let recovered = crate::vault_apply::recover(&mut writer, APPLY_LOCK_WAIT)
+            .context("finishing an interrupted vault apply")?
+            .map_or_else(Vec::new, |done| {
+                tracing::info!(
+                    files = done.files,
+                    moves = done.moves,
+                    copies = done.copies,
+                    "vault apply: finished an interrupted one at start"
+                );
+                done.events
+            });
         // Plan note-identity D1: every vault file keeps a durable id in `note_ids`, bound on the
         // writer thread at the same transition sites (the sink above); rows whose file vanished
         // while the daemon was down are retired here.
@@ -254,6 +272,7 @@ impl Daemon {
             }),
             writer_join,
             vault_events,
+            recovered,
             opts,
         })
     }
@@ -270,6 +289,7 @@ impl Daemon {
             shared,
             writer_join,
             vault_events,
+            recovered,
             opts,
         } = self;
         let listener = crate::server::bind(&shared.config.socket)?;
@@ -325,6 +345,14 @@ impl Daemon {
             ]);
         } else {
             tracing::info!("automation off: the daemon starts no run on its own");
+        }
+        if !recovered.is_empty()
+            && let Err(e) = shared
+                .with_writer(move |w| w.call(move |vw| vw.send_events(recovered)))
+                .await
+                .and_then(|r| r.map_err(rpc_from_vault))
+        {
+            tracing::warn!(error = %e.message, "vault apply: events of the finished one not sent");
         }
         // Plan intake-stage-jobs WP-5: the spool drains after the event starter subscribed (a
         // spooled clip's `created` event starts its intake), then the one start-time sweep.
@@ -580,6 +608,7 @@ impl Shared {
                 reply::<m::ResolveRemovals>(self.resolve_removals(p).await)
             }
             Request::NextFoldNote(p) => reply::<m::NextFoldNote>(self.next_fold_note(p).await),
+            Request::VaultApply(p) => reply::<m::VaultApply>(self.vault_apply(p).await),
         }
     }
 }
