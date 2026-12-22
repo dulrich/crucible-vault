@@ -1,0 +1,48 @@
+# One sync tick of the vault with the other host (vault-sync.sh: commit, fetch, merge or
+# fast-forward through `cv vault apply`; nothing is ever pushed). The installer writes a drop-in
+# that sets the real ExecStart (script path and role; reset it with an empty `ExecStart=` first),
+# CV_SYNC_PEER, CV_VAULT, CV_BIN and the writable paths: without it nothing is writable.
+[Unit]
+Description=crucible-vault vault sync
+
+[Service]
+Type=oneshot
+# Placeholder path and role: the installer's drop-in sets the real ones.
+ExecStart=%h/crucible-vault/deploy/sync/vault-sync.sh --role hub
+# Above the waits inside: two `cv vault apply` calls (an interrupted one is finished first; up to
+# 5 min each) and the fetch (2 min, killed 10 s later).
+TimeoutStartSec=15min
+# Only the user's ssh config (it holds the peer's host alias): in the unit's user namespace the
+# root-owned files under /etc/ssh show an unmapped owner, and ssh refuses them.
+Environment="GIT_SSH_COMMAND=ssh -F %h/.ssh/config -o BatchMode=yes -o ConnectTimeout=15"
+# Git objects keep ordinary modes (the repository is shared with the relay that fetches it).
+UMask=0022
+
+# Sandbox: network only for the fetch over ssh (keys and known_hosts are read in the home
+# directory); nothing writable beyond what the drop-in adds. No ProcSubset=pid: `cv vault merge`
+# names conflict copies after /proc/sys/kernel/hostname.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# A filtered call fails instead of killing the process (ssh and git come from the distribution).
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=

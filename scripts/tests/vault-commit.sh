@@ -30,7 +30,7 @@ SCRIPT=$REPO/deploy/hub/vault-commit.sh
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE XDG_CONFIG_HOME CV_VAULT
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE XDG_CONFIG_HOME CV_VAULT CV_ROLE
 mkdir -p "$HOME"
 git config --global user.name test
 git config --global user.email test@example.invalid
@@ -130,6 +130,43 @@ check "hook failure: no file name" no "$(has note "$out")"
 rm "$R/.git/hooks/pre-commit"
 run
 check "next run: commits" "vault-commit: committed 1 files" "$out"
+
+# The role in the message.
+subject() { g log -1 --format=%s | sed 's/ [0-9]\{4\}-[^ ]* / /'; }
+n=0
+for role in replica hub ''; do
+  n=$((n + 1))
+  echo "$n" >"$V/role-note.md"
+  rc=0; out=$(CV_VAULT=$V CV_ROLE=$role "$SCRIPT" 2>&1) || rc=$?
+  check "role '$role': exit code" 0 "$rc"
+  check "role '$role': message" "vault: ${role:-hub} captures (1 files)" "$(subject)"
+done
+before=$(head_id)
+echo bad-role >"$V/role-note.md"
+for role in Hub primary 'hub replica'; do
+  rc=0; out=$(CV_VAULT=$V CV_ROLE=$role "$SCRIPT" 2>&1) || rc=$?
+  check "role '$role': exit code" 1 "$rc"
+  check "role '$role': reason" yes "$(has 'CV_ROLE' "$out")"
+  check "role '$role': nothing staged" other "$(staged)"
+  check "role '$role': no commit" "$before" "$(head_id)"
+done
+
+# Another process's git lock: exit 75, nothing changed.
+: >"$R/.git/index.lock"
+run
+check "index.lock: exit code" 75 "$rc"
+check "index.lock: says so" "vault-commit: another process holds a git lock" "$out"
+check "index.lock: no commit" "$before" "$(head_id)"
+rm "$R/.git/index.lock"
+# The add succeeds and the commit meets the lock of the branch.
+: >"$R/.git/refs/heads/master.lock"
+run
+check "branch lock: exit code" 75 "$rc"
+check "branch lock: no file name" no "$(has note "$out")"
+check "branch lock: no commit" "$before" "$(head_id)"
+rm "$R/.git/refs/heads/master.lock"
+run
+check "after the locks: commits" "vault-commit: committed 1 files" "$out"
 
 V=
 run

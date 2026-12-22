@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `deploy/sync/vault-sync.sh` with a 5-minute systemd timer keeps the vault repositories of two hosts in step: it commits local edits, fetches the other host's `master` and moves the vault through `cv vault apply`; a replica merges first, a hub only fast-forwards. It never pushes and prints counts only. The installer does not set the units up yet. `deploy/hub/vault-commit.sh` names the host's role (`CV_ROLE`) in its message and exits 75 while another process holds a git lock.
 - `cv vault merge <commit>` builds the merge of the vault repository's `HEAD` with another host's commit and prints the resulting commit id. It changes no ref, index or file and needs no daemon. Notes merge by frontmatter key and by line; where both sides changed the same thing, the other host's version stays and the local one is saved beside it as a conflict copy that carries `conflict-of`. Period notes keep the lines of both sides.
 - `cv vault apply <commit>` moves the live vault and its repository from `HEAD` to a commit that descends from it, through the running daemon. Moved notes keep their id, and the changes start the same automation as edits made outside the daemon. It changes nothing while a changed path has uncommitted edits or is in use by a running job, off `master`, or during a merge or rebase; exit code 75 means try again later. An apply that a stopped daemon left half done is finished at the next start, and until then the hourly vault commit commits nothing.
 

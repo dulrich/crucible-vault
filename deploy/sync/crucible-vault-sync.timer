@@ -1,0 +1,11 @@
+# Runs crucible-vault-sync.service every 5 minutes. On the calendar, so that a machine that wakes
+# from suspend syncs at once; a missed run is not made up.
+[Unit]
+Description=crucible-vault vault sync (every 5 minutes)
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target
