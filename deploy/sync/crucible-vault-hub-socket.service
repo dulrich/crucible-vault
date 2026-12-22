@@ -1,0 +1,50 @@
+# The replica's way to the hub's daemon socket: an SSH forward to a local socket. Installed by
+# `./install.sh --replica <ssh-alias>`, which writes a drop-in that sets the real ExecStart (alias
+# and hub socket path; reset it with an empty `ExecStart=` first). Nothing requires this unit: the
+# replica works without it, and it retries for as long as it takes.
+[Unit]
+Description=crucible-vault hub socket forward
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Placeholder destination and socket path: the installer's drop-in sets the real ones. -F: only the
+# user's ssh config, because in the unit's user namespace the root-owned files under /etc/ssh show
+# an unmapped owner, and ssh refuses them.
+ExecStart=/usr/bin/ssh -N -T -F %h/.ssh/config -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StreamLocalBindUnlink=yes -o StreamLocalBindMask=0177 -o ControlMaster=no -o ControlPath=none -L %t/crucible-vault-hub/hub.sock:/nonexistent/daemon.sock -- hub.invalid
+Restart=always
+RestartSec=10
+# Its own: the daemon's runtime directory is removed when the daemon stops.
+RuntimeDirectory=crucible-vault-hub
+RuntimeDirectoryMode=0700
+
+# Sandbox: network for ssh (keys and known_hosts are read in the home directory); nothing writable
+# beyond the runtime directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# A filtered call fails instead of killing the process (ssh comes from the distribution).
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=default.target

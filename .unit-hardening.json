@@ -8,6 +8,7 @@
     { "path": "deploy/hub/crucible-vault-commit.timer", "scope": "user" },
     { "path": "deploy/hub/crucible-vault-snapshot.service", "scope": "user" },
     { "path": "deploy/hub/crucible-vault-snapshot.timer", "scope": "user" },
+    { "path": "deploy/sync/crucible-vault-hub-socket.service", "scope": "user" },
     { "path": "deploy/sync/crucible-vault-sync.service", "scope": "user" },
     { "path": "deploy/sync/crucible-vault-sync.timer", "scope": "user" }
   ],
