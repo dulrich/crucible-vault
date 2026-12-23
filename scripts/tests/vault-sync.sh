@@ -53,7 +53,7 @@ case $2 in
     if [ -f "$STUB/merge.out" ]; then cat "$STUB/merge.out"; exit 0; fi
     tree=$(git merge-tree --write-tree HEAD "$3") || exit 1
     git commit-tree "$tree" -p HEAD -p "$3" -m merge
-    echo 'cv: merged 1 files, 0 conflict copies' >&2
+    echo 'cv: merged 2 files, 1 conflict copies' >&2
     ;;
   apply)
     if ! git merge-base --is-ancestor "$3" HEAD; then git merge -q --ff-only "$3" >/dev/null 2>&1 || exit 1; fi
@@ -174,6 +174,8 @@ check "both, hub: no success" "" "$(value last_success)"
 tick replica
 result "both, replica" 0 ok
 check "both, replica: merge then apply" "merge apply" "$(verbs)"
+check "both, replica: line counts the merge's copies" \
+  "vault-sync: ok (merged 2 files, 1 conflict copies; applied 1 files, 0 moves, 0 conflict copies)" "$line"
 check "both, replica: merged with the hub's id" "$(id "$H")" "$(printf '%s\n' "$calls" | awk '$2 == "merge" { print $3 }')"
 check "both, replica: a merge commit" 2 "$(git -C "$L" cat-file -p HEAD | grep -c '^parent ')"
 tick hub

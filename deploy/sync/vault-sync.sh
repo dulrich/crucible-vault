@@ -54,6 +54,7 @@ tmp=$state.tmp.$$
 trap 'rm -f -- "$tmp"' EXIT
 in_vault=0
 committed=
+merged=
 
 # old_state: sets old_success and old_copies from the state file; a damaged one counts as none.
 old_state() {
@@ -232,6 +233,9 @@ else
   target=$(printf '%s\n' "$out" | sed '/^cv: /d')
   case $target in *[!0-9a-f]*) target= ;; esac
   case ${#target} in 40 | 64) ;; *) finish failed 'cv vault merge printed no commit id' ;; esac
+  # The merge is what makes conflict copies out of two hosts' edits; the line of `apply` cannot
+  # count those.
+  merged=$(cv_line "$out")
 fi
 apply "$target"
-finish ok "$applied"
+finish ok "${merged:+$merged; }$applied"

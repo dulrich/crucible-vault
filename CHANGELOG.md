@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 1.11.0 — 2026-12-23
 
 ### Added
 
@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - `cv jobs cancel` of a queued or running job no longer stops the daemon. The job was cancelled, but the daemon then waited for a lock it already held and answered no further request until it was restarted.
+- The `vault-sync:` line of a tick that merged now also has the counts of the merge. It printed only those of the apply after it, so it said `0 conflict copies` when the merge had just made one.
 
 ## 1.10.0 — 2026-12-22
 
