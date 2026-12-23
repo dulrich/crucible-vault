@@ -72,6 +72,7 @@ impl Script {
             status_calls: Vec::new(),
             bool_calls: Vec::new(),
             search: SearchResult {
+                offline: false,
                 hits: Vec::new(),
                 semantic: false,
             },

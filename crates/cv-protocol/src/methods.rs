@@ -96,4 +96,8 @@ methods! {
     ResolveRemovals = "resolve_removals" (ResolveRemovalsParams) -> ResolveRemovalsResult;
     NextFoldNote = "next_fold_note" (NextFoldNoteParams) -> NextFoldNoteResult;
     VaultApply = "vault_apply" (VaultApplyParams) -> VaultApplyResult;
+    NoteStagesByPath = "note_stages_by_path" (NoteStagesByPathParams) -> NoteStagesByPathResult;
+    ImageNarrative = "image_narrative" (ImageNarrativeParams) -> ImageDescriptionResult;
+    DeliverRemovalLabels = "deliver_removal_labels" (DeliverRemovalLabelsParams) -> DeliverRemovalLabelsResult;
+    LearnedHosts = "learned_hosts" -> LearnedHostsResult;
 }

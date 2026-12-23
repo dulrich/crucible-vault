@@ -178,6 +178,7 @@ fn hit(path: &str, heading: &str, snippet: &str) -> cv_protocol::SearchHit {
 fn search_goes_through_the_daemon_with_headings_and_a_seq_gate() {
     let (_tmp, d, mut app) = env_fake();
     d.set_search_result(cv_protocol::SearchResult {
+        offline: false,
         hits: vec![hit("b.md", "B", "see  [[a]]\n here zebraword")],
         semantic: true,
     })

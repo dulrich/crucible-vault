@@ -247,7 +247,7 @@ async fn a_queued_hub_job_fails_before_its_first_step_and_records_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replica_searches_by_keyword_and_asks_no_embedder() {
+async fn a_replica_without_its_hub_searches_its_own_index_and_asks_no_embedder() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
     let embedder = MockHttp::start(move |_| {
@@ -269,12 +269,15 @@ async fn a_replica_searches_by_keyword_and_asks_no_embedder() {
     let before = calls.load(Ordering::SeqCst);
     assert!(before > 0);
 
+    // Its answer comes from the notes it has, not from the chunk in `search.db`.
+    std::fs::write(env.vault().join("own.md"), "# Own\nA zebra here.\n").unwrap();
     env.vars.insert("CV_ROLE".into(), "replica".into());
     let d = start(&env, feeding_exec()).await;
     let mut c = env.client();
     let r = search(&mut c, "zebra");
-    assert!(!r.semantic);
-    assert_eq!(r.hits.len(), 1);
+    assert!(!r.semantic && r.offline);
+    let paths: Vec<_> = r.hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["own.md"]);
     assert_eq!(calls.load(Ordering::SeqCst), before, "no embedder asked");
     drop(c);
     d.shutdown().await.unwrap();

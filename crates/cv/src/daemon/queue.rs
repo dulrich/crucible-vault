@@ -3,7 +3,6 @@
 use super::*;
 
 use crate::note_facts::{FactEnv, FactSource};
-use cv_protocol::Role;
 
 pub(super) fn map_job(j: &cv_state::Job) -> JobStatus {
     JobStatus {
@@ -123,6 +122,11 @@ impl Shared {
                 item.stages = s;
             }
         }
+        if p.omit_note_ids {
+            for s in items.iter_mut().filter_map(|i| i.stages.as_mut()) {
+                s.id = None;
+            }
+        }
         Ok(IntakeListResult { items })
     }
 
@@ -180,8 +184,17 @@ impl Shared {
             automation: Some(self.config.automation),
             role: Some(self.config.role),
             sync: crate::vault_sync::read(&self.config.state_dir().join(crate::vault_sync::FILE)),
+            hub: None,
         })
     }
+}
+
+/// The `note_stages` answer for a live note at `path` that has no stages.
+pub(super) fn not_intake(path: &str) -> RpcError {
+    rpc_err(
+        error_codes::NOT_FOUND,
+        format!("not an intake note: {path}"),
+    )
 }
 
 /// How long the `status` intake line reuses its unfinished-note pass (plan intake-stage-jobs
@@ -201,7 +214,7 @@ impl Shared {
 
     /// The live path of note `id`; an id with no live note is `NOT_FOUND` (plan
     /// tn-review-2026-11-28-remediation WP-R2: the stage requests are id-addressed).
-    fn live_path(&self, id: cv_protocol::NoteId) -> Result<String, RpcError> {
+    pub(super) fn live_path(&self, id: cv_protocol::NoteId) -> Result<String, RpcError> {
         match lock(&self.state)
             .note_id_locate(id)
             .map_err(rpc_from_state)?
@@ -221,15 +234,50 @@ impl Shared {
         p: &cv_protocol::NoteStagesParams,
     ) -> Result<cv_protocol::NoteStagesResult, RpcError> {
         let path = self.live_path(p.id)?;
-        let found = self.with_fact_env(|env, state| {
+        self.stages_at(&path)?.ok_or_else(|| not_intake(&path))
+    }
+
+    /// The stages of the note at `path`; `None` when it is not a live intake note.
+    fn stages_at(&self, path: &str) -> Result<Option<cv_protocol::NoteStagesResult>, RpcError> {
+        self.with_fact_env(|env, state| {
             let jobs = state.job_activity(now_ms())?;
-            crate::intake_status::note_stages(env, &path, &jobs)
-        })?;
-        found.ok_or_else(|| {
-            rpc_err(
-                error_codes::NOT_FOUND,
-                format!("not an intake note: {path}"),
-            )
+            crate::intake_status::note_stages(env, path, &jobs)
+        })
+    }
+
+    /// `learned_hosts`.
+    pub(super) fn learned_hosts(&self) -> Result<cv_protocol::LearnedHostsResult, RpcError> {
+        let rows = self.reader()?.learned_hosts().map_err(rpc_from_state)?;
+        Ok(cv_protocol::LearnedHostsResult {
+            hosts: rows
+                .into_iter()
+                .map(|h| cv_protocol::LearnedHost {
+                    host: h.host,
+                    publication: h.publication,
+                    first_ms: h.first_ms,
+                    evidence: h.evidence,
+                })
+                .collect(),
+        })
+    }
+
+    /// `note_stages_by_path`: [`Self::note_stages`] for a replica, without this host's note id.
+    pub(super) fn note_stages_by_path(
+        &self,
+        p: &cv_protocol::NoteStagesByPathParams,
+    ) -> Result<cv_protocol::NoteStagesByPathResult, RpcError> {
+        use cv_protocol::NoteStagesByPathResult as R;
+        // By the index: a note without an id is still a note, since ids are bound on first use.
+        let index = cv_index::Reader::open_current(&self.config.index_db).map_err(internal)?;
+        if index.query().file(&p.path).map_err(internal)?.is_none() {
+            return Ok(R::NoNote);
+        }
+        Ok(match self.stages_at(&p.path)? {
+            Some(mut stages) => {
+                stages.states.id = None;
+                R::Stages { stages }
+            }
+            None => R::NotIntake,
         })
     }
 
@@ -340,17 +388,6 @@ pub(crate) fn checkpoint_vars(
 }
 
 impl Shared {
-    /// Refuses a request that leads only to hub-only work, before it writes anything.
-    fn refuse_on_replica(&self, subject: &str) -> Result<(), RpcError> {
-        if self.config.role == Role::Replica {
-            return Err(rpc_err(
-                error_codes::INVALID_PARAMS,
-                crate::steps::hub_only_reason(subject),
-            ));
-        }
-        Ok(())
-    }
-
     /// `reconcile_intake`: enqueues the `intake-reconcile` action, waits (at most
     /// [`RECONCILE_WAIT`]) for it to settle and returns its outcome vars, read from the job's
     /// step checkpoints (where the runner persists each step's outcome).
@@ -358,7 +395,6 @@ impl Shared {
         &self,
         p: cv_protocol::ReconcileIntakeParams,
     ) -> Result<cv_protocol::ReconcileIntakeResult, RpcError> {
-        self.refuse_on_replica("action \"intake-reconcile\"")?;
         let mut params = serde_json::Map::new();
         params.insert("dry_run".into(), Value::Bool(p.dry_run));
         if p.sources_only {
@@ -379,7 +415,6 @@ impl Shared {
         &self,
         p: cv_protocol::TrackerSeedParams,
     ) -> Result<cv_protocol::TrackerSeedResult, RpcError> {
-        self.refuse_on_replica("action \"tracker-seed\"")?;
         crate::steps::tracker::seed::parse_cutoff(&p.before)
             .map_err(|m| rpc_err(error_codes::INVALID_PARAMS, format!("before: {m}")))?;
         let mut params = serde_json::Map::new();
@@ -457,7 +492,6 @@ impl Shared {
         &self,
         p: cv_protocol::IntakeRetryParams,
     ) -> Result<cv_protocol::IntakeRetryResult, RpcError> {
-        self.refuse_on_replica("intake retry")?;
         let runner = self.runner_or_err()?;
         if runner.config().armed(RETRY_ACTION).is_none() {
             return Err(rpc_err(

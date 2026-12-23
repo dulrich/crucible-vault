@@ -6,6 +6,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod hub_client;
 pub mod intake_pending;
 pub mod intake_status;
 pub mod jobs;

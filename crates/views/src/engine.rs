@@ -552,6 +552,7 @@ fn table(
         kind: Kind::Table,
         max_height: None,
         select_by: None,
+        stale_since_ms: None,
         columns: view
             .order
             .iter()
@@ -683,6 +684,7 @@ fn pivot(
         kind: Kind::Pivot,
         max_height: None,
         select_by: None,
+        stale_since_ms: None,
         columns,
         groups: vec![Group {
             key: None,
@@ -764,6 +766,7 @@ fn tasks(
         kind: Kind::Tasks,
         max_height: None,
         select_by: None,
+        stale_since_ms: None,
         columns: vec![
             Column::plain("task", "Task").with_role(ColumnRole::TaskText),
             Column::plain("file", "File").with_role(ColumnRole::TaskFile),

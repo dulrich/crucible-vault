@@ -452,6 +452,10 @@ pub struct IntakeListParams {
     pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
+    /// Leave the note ids out of the rows' stages (additive, plan multi-host-replica WP-7): set by
+    /// a replica, whose ids differ from the hub's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_note_ids: bool,
 }
 
 /// One `tracker_items` row.

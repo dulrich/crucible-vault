@@ -253,6 +253,10 @@ pub struct ViewResult {
     /// Plan round-13 WP-4: the view's `select_by` property (`None` = not selectable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select_by: Option<String>,
+    /// Plan multi-host-replica WP-7: set when a replica repeats an earlier result of its hub, which
+    /// it cannot reach: when the hub gave it, in milliseconds since the epoch. Absent = fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_since_ms: Option<i64>,
 }
 
 fn lenient_max_height<'de, D: serde::Deserializer<'de>>(
@@ -331,6 +335,7 @@ impl ViewResult {
             notices,
             max_height: None,
             select_by: None,
+            stale_since_ms: None,
         }
     }
 

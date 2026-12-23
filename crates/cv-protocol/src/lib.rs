@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub mod client;
 mod enums;
+mod hub;
 mod jobs;
 pub mod methods;
 mod note;
@@ -16,6 +17,11 @@ mod stages;
 mod vault_apply;
 pub use enums::{
     BreakerState, ContextNeed, FailureKind, Lane, TrackerOutcome, TrashLocation, TrashReason,
+};
+pub use hub::{
+    DeliverRemovalLabelsParams, DeliverRemovalLabelsResult, DeliveredRemovalLabel, HubStatus,
+    ImageNarrativeParams, LearnedHost, LearnedHostsResult, NoteStagesByPathParams,
+    NoteStagesByPathResult,
 };
 pub use jobs::*;
 pub use methods::{METHOD_NAMES, Method};
@@ -239,6 +245,18 @@ pub enum Request {
     /// results, not errors. A `commit` that is not a full lower-case object id is
     /// `INVALID_PARAMS`. An old daemon answers `METHOD_NOT_FOUND`.
     VaultApply(VaultApplyParams),
+    /// `note_stages` by vault-relative path, for a replica (plan multi-host-replica WP-7: note ids
+    /// differ between hosts) → [`NoteStagesByPathResult`]. Answered by a hub only.
+    NoteStagesByPath(NoteStagesByPathParams),
+    /// The stored narrative of an image by content key, for a replica (WP-7) →
+    /// [`ImageDescriptionResult`]. Answered by a hub only.
+    ImageNarrative(ImageNarrativeParams),
+    /// Stores removal verdicts made on a replica (WP-7) → [`DeliverRemovalLabelsResult`]. A key
+    /// that is stored already is counted, not stored again. Answered by a hub only.
+    DeliverRemovalLabels(DeliverRemovalLabelsParams),
+    /// The publication hosts learned from tracker observations (WP-7) → [`LearnedHostsResult`].
+    /// An old daemon answers `METHOD_NOT_FOUND`.
+    LearnedHosts,
 }
 
 /// `propose_source` params.
@@ -794,6 +812,9 @@ pub struct StatusResult {
     /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncStatus>,
+    /// The link to the hub (additive, plan multi-host-replica WP-7); on a replica only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubStatus>,
 }
 
 /// One process's memory snapshot (plan memory-instrumentation-and-reduction WP-M1). The wire
@@ -963,6 +984,10 @@ pub struct SearchHit {
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     pub semantic: bool,
+    /// True only on a replica that answered from its own full-text index because the hub could
+    /// not (additive, plan multi-host-replica WP-7): `heading` and `snippet` are then empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 /// `tracker_item_set_status` params: the row key plus the new status (`None` = open).

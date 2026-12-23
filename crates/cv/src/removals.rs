@@ -57,7 +57,7 @@ mod tests {
         super::export(&p, &mut out).unwrap();
         assert!(out.is_empty());
         let row = |verdict, origin, line: &str| RemovalLabel {
-            note_id: 4,
+            note_id: Some(4),
             publication: "Synth Pub".into(),
             kind: "cta".into(),
             verdict,
@@ -76,6 +76,38 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "{\"note_id\":4,\"publication\":\"Synth Pub\",\"kind\":\"cta\",\"verdict\":\"delete\",\"origin\":\"fold\",\"line\":\"subscribe now\",\"line_key\":7,\"at_ms\":11}\n\
              {\"note_id\":4,\"publication\":\"Synth Pub\",\"kind\":\"cta\",\"verdict\":\"keep\",\"origin\":\"selection\",\"line\":\"real text\",\"line_key\":7,\"at_ms\":11}\n"
+        );
+    }
+    /// A verdict delivered by a replica on a note this host does not have; the delivery columns
+    /// are not exported.
+    #[test]
+    fn a_delivered_row_without_a_note_exports_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.db");
+        let mut db = StateDb::open(&p, 1, QueueConfig::default()).unwrap();
+        db.accept_removal_labels(
+            &[cv_state::DeliveredLabel {
+                key: "0".repeat(32),
+                path: None,
+                label: RemovalLabel {
+                    note_id: Some(4),
+                    publication: "P".into(),
+                    kind: String::new(),
+                    verdict: RemovalVerdict::Keep,
+                    origin: RemovalOrigin::Fold,
+                    line: "l".into(),
+                    line_key: 7,
+                    at_ms: 11,
+                },
+            }],
+            20,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        super::export(&p, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"note_id\":null,\"publication\":\"P\",\"kind\":\"\",\"verdict\":\"keep\",\"origin\":\"fold\",\"line\":\"l\",\"line_key\":7,\"at_ms\":11}\n"
         );
     }
 }

@@ -255,6 +255,7 @@ fn declaration_order_replies_decode_like_sorted_ones() {
         )
     }
     let search = cv_protocol::SearchResult {
+        offline: false,
         hits: vec![cv_protocol::SearchHit {
             path: "a.md".into(),
             title: "T".into(),

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- A replica reads what only its hub has over the hub's forwarded daemon socket, `CV_HUB_SOCKET` (an absolute path; read on a replica only): views of tracker items, the intake list, the stages of a note, image descriptions, learned publication hosts, search, and the tracker and intake counts of `cv status`. Setting the status of a tracker item goes to the hub too. No action or job is forwarded; hub-only runs stay refused. Notes are named by path between the two daemons, since note ids differ between hosts.
+- Without its hub a replica answers at once instead of waiting: a tracker view repeats its last result since the daemon started, marked with its time (`stale_since_ms`); search uses the local full-text index, without snippets and headings (`offline`); the other requests above answer `UNAVAILABLE` with the reason. Open tracker views refresh when the hub is back. `cv status` on a replica prints a `hub:` line: reachable or why not, the last contact, and the number of removal verdicts that wait for delivery.
+- Removal verdicts made on a replica are delivered to the hub, each stored there exactly once, also when either daemon stops or an answer is lost in between. Verdicts from before this version are delivered as well. `state.db` moves to schema version 23; an older daemon cannot open it afterwards.
+
 ### Fixed
 
 - `cv jobs cancel` of a queued or running job no longer stops the daemon. The job was cancelled, but the daemon then waited for a lock it already held and answered no further request until it was restarted.

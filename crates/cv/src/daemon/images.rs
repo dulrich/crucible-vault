@@ -3,7 +3,7 @@
 
 use std::path::Component;
 
-use cv_protocol::{ImageDescriptionParams, ImageDescriptionResult};
+use cv_protocol::{ImageDescriptionParams, ImageDescriptionResult, ImageNarrativeParams};
 use cv_search::prepare::localized_image_md5;
 
 use super::*;
@@ -16,22 +16,58 @@ impl Shared {
         &self,
         p: ImageDescriptionParams,
     ) -> Result<ImageDescriptionResult, RpcError> {
+        let md5s = self.image_keys(p).await?;
+        Ok(narrative(&self.state, &md5s))
+    }
+
+    /// The store keys of the vault image `p`, hashed off the executor ([`keys`]).
+    pub(super) async fn image_keys(
+        &self,
+        p: ImageDescriptionParams,
+    ) -> Result<Vec<String>, RpcError> {
         let root = self.vault_root.clone();
-        let state = Arc::clone(&self.state);
-        tokio::task::spawn_blocking(move || lookup(&root, &state, &p.path))
+        tokio::task::spawn_blocking(move || keys(&root, &p.path))
             .await
             .map_err(internal)
     }
+
+    /// `image_narrative`: the narrative for the content keys a replica computed.
+    pub(super) fn image_narrative(
+        &self,
+        p: &ImageNarrativeParams,
+    ) -> Result<ImageDescriptionResult, RpcError> {
+        if !(1..=MAX_KEYS).contains(&p.md5s.len()) {
+            return Err(rpc_err(
+                error_codes::INVALID_PARAMS,
+                format!("md5s must hold 1 to {MAX_KEYS} keys, got {}", p.md5s.len()),
+            ));
+        }
+        if let Some(i) = p.md5s.iter().position(|k| !is_hex32(k)) {
+            return Err(rpc_err(
+                error_codes::INVALID_PARAMS,
+                format!("md5s[{i}] is not 32 lower-case hex digits"),
+            ));
+        }
+        Ok(narrative(&self.state, &p.md5s))
+    }
 }
 
-/// The narrative for the vault image `rel`, or none. A missing file, a path outside `root`, a
-/// non-image, a store error or an empty/absent narrative all answer none.
+/// The most keys one `image_narrative` may name.
+const MAX_KEYS: usize = 4;
+
+/// Whether `s` is 32 lower-case hex digits: an md5, or a delivery key.
+pub(super) fn is_hex32(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The keys the store may hold the vault image `rel` under, or none. A missing file, a path
+/// outside `root` and a non-image have none.
 ///
 /// Not `cv_vault::validate_rel_path`: this read-only lookup accepts `./` segments and images
 /// under skipped folders (embeds link to both), and confines the read by canonicalised
 /// containment under `root` instead.
-pub(super) fn lookup(root: &Path, state: &Mutex<StateDb>, rel: &str) -> ImageDescriptionResult {
-    let none = ImageDescriptionResult::default();
+fn keys(root: &Path, rel: &str) -> Vec<String> {
+    let none = Vec::new();
     if !is_image(rel) {
         return none;
     }
@@ -60,7 +96,17 @@ pub(super) fn lookup(root: &Path, state: &Mutex<StateDb>, rel: &str) -> ImageDes
     {
         keys.push(named);
     }
-    let records = match lock(state).image_descriptions_for(&keys) {
+    keys
+}
+
+/// The newest narrative stored under `keys`, or none; a store error and an empty narrative answer
+/// none.
+fn narrative(state: &Mutex<StateDb>, keys: &[String]) -> ImageDescriptionResult {
+    let none = ImageDescriptionResult::default();
+    if keys.is_empty() {
+        return none;
+    }
+    let records = match lock(state).image_descriptions_for(keys) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "image_description: store read failed");
@@ -115,7 +161,7 @@ mod tests {
             .expect("put");
         let state = Mutex::new(db);
 
-        let get = |p: &str| lookup(&vault, &state, p).narrative;
+        let get = |p: &str| narrative(&state, &keys(&vault, p)).narrative;
         assert_eq!(get("img/a.png").as_deref(), Some("a red bicycle"));
         assert_eq!(
             get(&format!("img/c_{named}_MD5.png")).as_deref(),

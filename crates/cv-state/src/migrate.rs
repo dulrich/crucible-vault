@@ -283,6 +283,32 @@ CREATE TABLE learned_hosts (
     evidence     TEXT NOT NULL
 );
 ",
+    // v23 (plan multi-host-replica WP-7): a verdict made on a replica is delivered to the hub under
+    // a key that is unique across hosts, and `delivered_ms` says when; the hub stores it with its
+    // own note id, or with none when it does not have the note. SQLite cannot drop a NOT NULL, so
+    // the table is rebuilt with its ids and rows.
+    r"
+CREATE TABLE removal_labels_new (
+    id            INTEGER PRIMARY KEY,
+    note_id       INTEGER,
+    publication   TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    verdict       TEXT NOT NULL CHECK (verdict IN ('delete', 'keep')),
+    origin        TEXT NOT NULL CHECK (origin IN ('fold', 'selection')),
+    line          TEXT NOT NULL,
+    line_key      INTEGER NOT NULL,
+    at_ms         INTEGER NOT NULL,
+    delivery_key  TEXT UNIQUE,
+    delivered_ms  INTEGER
+);
+INSERT INTO removal_labels_new
+    (id, note_id, publication, kind, verdict, origin, line, line_key, at_ms)
+    SELECT id, note_id, publication, kind, verdict, origin, line, line_key, at_ms
+    FROM removal_labels;
+DROP TABLE removal_labels;
+ALTER TABLE removal_labels_new RENAME TO removal_labels;
+CREATE INDEX removal_labels_pub_key ON removal_labels(publication, line_key, verdict);
+",
 ];
 
 /// Highest schema version this build knows.

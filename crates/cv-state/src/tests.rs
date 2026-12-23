@@ -416,7 +416,7 @@ fn v19_database_migrates_to_v20_with_removal_labels() {
     let mut s = StateDb::open(&p, 1, QueueConfig::default()).unwrap();
     assert_eq!(s.schema_version().unwrap(), migrate::latest_version());
     let row = |verdict, line: &str| crate::RemovalLabel {
-        note_id: 7,
+        note_id: Some(7),
         publication: "pub".into(),
         kind: String::new(),
         verdict,
@@ -481,9 +481,9 @@ fn v20_database_migrates_to_v21_clearing_learned_sets_and_keeping_labels() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
     assert_eq!(s.schema_version().unwrap(), migrate::latest_version());
-    assert_eq!(migrate::latest_version(), 22);
+    assert_eq!(migrate::latest_version(), 23);
     let row = |verdict, line: &str| crate::RemovalLabel {
-        note_id: 1,
+        note_id: Some(1),
         publication: "p".into(),
         kind: String::new(),
         verdict,
@@ -755,7 +755,7 @@ fn removal_label_encodings_are_pinned() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
     let row = |verdict, origin| crate::RemovalLabel {
-        note_id: 1,
+        note_id: Some(1),
         publication: "p".into(),
         kind: "banner".into(),
         verdict,
@@ -798,4 +798,167 @@ fn removal_label_encodings_are_pinned() {
             r#"{"note_id":1,"publication":"p","kind":"banner","verdict":"keep","origin":"selection","line":"l","line_key":2,"at_ms":3}"#,
         ]
     );
+}
+
+fn label(note_id: Option<i64>, line: &str) -> crate::RemovalLabel {
+    crate::RemovalLabel {
+        note_id,
+        publication: "p".into(),
+        kind: String::new(),
+        verdict: cv_protocol::RemovalVerdict::Delete,
+        origin: cv_protocol::RemovalOrigin::Fold,
+        line: line.into(),
+        line_key: 9,
+        at_ms: 5,
+    }
+}
+
+/// Plan multi-host-replica WP-7: v23 rebuilds `removal_labels` with its ids and rows, keeps the
+/// CHECKs and the index, and gives no old row a key.
+#[test]
+fn v22_database_migrates_to_v23_keeping_removal_labels_and_their_ids() {
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(migrate::BASELINE).unwrap();
+    for m in &migrate::MIGRATIONS[..migrate::MIGRATIONS.len() - 1] {
+        c.execute_batch(m).unwrap();
+    }
+    c.pragma_update(None, "user_version", 22).unwrap();
+    c.execute_batch(
+        "INSERT INTO removal_labels (id, note_id, publication, kind, verdict, origin, line, line_key, at_ms)
+             VALUES (3, 1, 'p', 'cta', 'keep', 'fold', 'one', -9, 5),
+                    (8, 2, '', '', 'delete', 'selection', 'two', 8, 6);",
+    )
+    .unwrap();
+    let dump = |c: &rusqlite::Connection| -> Vec<String> {
+        let mut s = c
+            .prepare(
+                "SELECT json_array(id, note_id, publication, kind, verdict, origin, line, line_key, at_ms)
+                 FROM removal_labels ORDER BY id",
+            )
+            .unwrap();
+        let rows = s.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let before = dump(&c);
+    assert_eq!(migrate::migrate(&mut c).unwrap(), 23);
+    assert_eq!(dump(&c), before);
+    assert_eq!(before.len(), 2);
+    let n = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        n(
+            "SELECT COUNT(*) FROM removal_labels WHERE delivery_key IS NULL AND delivered_ms IS NULL"
+        ),
+        2
+    );
+    assert_eq!(
+        n(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'removal_labels_pub_key' AND tbl_name = 'removal_labels'"
+        ),
+        1
+    );
+    for (verdict, origin) in [("maybe", "fold"), ("keep", "elsewhere")] {
+        assert!(
+            c.execute(
+                "INSERT INTO removal_labels (publication, kind, verdict, origin, line, line_key, at_ms)
+                 VALUES ('p', '', ?1, ?2, 'c', 1, 5)",
+                [verdict, origin],
+            )
+            .is_err(),
+            "CHECK refuses {verdict} {origin}"
+        );
+    }
+}
+
+/// Plan multi-host-replica WP-7: waiting means a key and no `delivered_ms`.
+#[test]
+fn removal_labels_wait_from_their_key_until_they_are_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
+    let waiting = |s: &StateDb| -> Vec<(i64, String)> {
+        let rows = s.waiting_removal_labels(0, 100).unwrap();
+        assert_eq!(s.waiting_removal_label_count().unwrap(), rows.len() as u64);
+        rows.into_iter().map(|w| (w.id, w.key)).collect()
+    };
+    // As on a hub, and as before there were keys: no key, not waiting.
+    s.insert_removal_labels(&[label(Some(1), "a"), label(Some(1), "b")])
+        .unwrap();
+    assert!(waiting(&s).is_empty());
+    assert_eq!(s.unkeyed_removal_labels().unwrap(), [1, 2]);
+
+    s.key_removal_labels(&[(1, "k1".into()), (2, "k2".into())])
+        .unwrap();
+    s.key_removal_labels(&[(1, "other".into())]).unwrap();
+    assert!(s.unkeyed_removal_labels().unwrap().is_empty());
+    s.insert_waiting_removal_labels(&[(label(Some(2), "c"), "k3".into())])
+        .unwrap();
+    let all = [(1, "k1".into()), (2, "k2".into()), (3, "k3".into())];
+    assert_eq!(waiting(&s), all, "a key is not replaced");
+    let page = |after, limit| -> Vec<i64> {
+        let rows = s.waiting_removal_labels(after, limit).unwrap();
+        rows.iter().map(|w| w.id).collect()
+    };
+    assert_eq!(page(0, 2), [1, 2]);
+    assert_eq!(page(2, 2), [3]);
+    assert_eq!(
+        s.waiting_removal_labels(2, 1).unwrap()[0].label,
+        label(Some(2), "c")
+    );
+
+    s.mark_removal_labels_delivered(&[1, 3], 50).unwrap();
+    assert_eq!(waiting(&s), [(2, "k2".into())]);
+    s.mark_removal_labels_delivered(&[1], 60).unwrap();
+    let ms: i64 = s
+        .conn()
+        .query_row(
+            "SELECT delivered_ms FROM removal_labels WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ms, 50, "the first time stands");
+}
+
+/// Plan multi-host-replica WP-7: a delivered verdict is stored once, with this host's own note id
+/// or none, and never waits here.
+#[test]
+fn accepted_removal_labels_are_stored_once_with_this_hosts_note_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = StateDb::open(&dir.path().join("state.db"), 1, QueueConfig::default()).unwrap();
+    let own = s.note_id_bind("a.md").unwrap();
+    let ids = |s: &StateDb| -> i64 {
+        s.conn()
+            .query_row("SELECT COUNT(*) FROM note_ids", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = ids(&s);
+    let d = |key: &str, path: Option<&str>| crate::DeliveredLabel {
+        key: key.into(),
+        path: path.map(Into::into),
+        label: label(Some(777), key),
+    };
+    let rows = [
+        d("k1", Some("a.md")),
+        d("k2", Some("missing.md")),
+        d("k3", None),
+    ];
+    assert_eq!(s.accept_removal_labels(&rows[..2], 10).unwrap(), 2);
+    assert_eq!(s.accept_removal_labels(&rows, 20).unwrap(), 1);
+    assert_eq!(s.accept_removal_labels(&rows, 30).unwrap(), 0);
+    // The same key twice in one call.
+    assert_eq!(
+        s.accept_removal_labels(&[d("k4", None), d("k4", None)], 40)
+            .unwrap(),
+        1
+    );
+    let stored: Vec<_> = s
+        .removal_labels()
+        .unwrap()
+        .into_iter()
+        .map(|l| l.note_id)
+        .collect();
+    let own = i64::try_from(own.0).unwrap();
+    assert_eq!(stored, [Some(own), None, None, None]);
+    assert_eq!(ids(&s), before, "no id was minted");
+    assert_eq!(s.waiting_removal_label_count().unwrap(), 0);
+    assert!(s.unkeyed_removal_labels().unwrap().is_empty());
 }

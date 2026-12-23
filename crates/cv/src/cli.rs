@@ -6,7 +6,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cv_protocol::{
-    Automation, Role, StatusResult, SyncResult, SyncStatus, UriParams, UriResult, methods,
+    Automation, HubStatus, Role, StatusResult, SyncResult, SyncStatus, UriParams, UriResult,
+    methods,
 };
 
 use crate::client::{Client, ClientError};
@@ -15,7 +16,7 @@ use crate::daemon::{Daemon, DaemonOptions};
 use crate::{spool, uri};
 
 /// Usage text (`{JOBS}` is replaced by [`crate::jobs::USAGE`]).
-const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n                   (CV_AUTOMATION=off in its environment: it starts no run on its own;\n                   jobs already queued or interrupted still finish)\n                   (CV_ROLE=replica: a synced second host; no run of its own, and\n                   intake, model, tracker and mail work is refused)\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
+const USAGE_TEMPLATE: &str = "usage: cv <command>\n\n  cv daemon        run the core daemon\n                   (CV_AUTOMATION=off in its environment: it starts no run on its own;\n                   jobs already queued or interrupted still finish)\n                   (CV_ROLE=replica: a synced second host; no run of its own, and\n                   intake, model, tracker and mail work is refused; CV_HUB_SOCKET is\n                   the forwarded socket of the hub's daemon, an absolute path)\n  cv uri <url>     hand an obsidian:// URL to the daemon (spooled if it is not running)\n  cv status        print generation, queue counts, config errors, service health\n  cv signals ...   export [--out <path>] [--weak] (source-eval training JSONL)\n  cv media audit   [--vault <path>] [--state-db <path>] [--strict] [--verbose] (read-only remote-media counts)\n{JOBS}  cv --version     print the version (also -V)\n  cv --help        this text\n";
 
 /// Usage text.
 #[must_use]
@@ -219,6 +220,9 @@ fn render(s: &StatusResult, daemon: &str, now: u64) -> String {
     if let Some(sync) = &s.sync {
         render_sync(&mut out, sync, now);
     }
+    if let Some(hub) = &s.hub {
+        render_hub(&mut out, hub, now);
+    }
     if s.tracker_items.is_some() || s.link_records.is_some() {
         let n = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), |n| n.to_string());
         out.push_str(&format!(
@@ -280,13 +284,7 @@ fn render_sync(out: &mut String, sync: &SyncStatus, now: u64) {
             copies,
         } => (*result, *last_run, *last_success, *copies),
     };
-    let ago = |then: u64| match now.checked_sub(then) {
-        None => "in the future".to_owned(),
-        Some(s @ 0..60) => format!("{s} s ago"),
-        Some(s @ 60..3600) => format!("{} min ago", s / 60),
-        Some(s @ 3600..86_400) => format!("{} h ago", s / 3600),
-        Some(s) => format!("{} d ago", s / 86_400),
-    };
+    let ago = |then| ago(then, now);
     let word = match result {
         SyncResult::Ok => "ok",
         SyncResult::Waiting => "waiting",
@@ -304,6 +302,35 @@ fn render_sync(out: &mut String, sync: &SyncStatus, now: u64) {
     let success = last_success.map_or_else(|| "never".to_owned(), ago);
     out.push_str(&format!(
         "sync: {word}{run}, last success {success}, conflict copies: {copies}\n"
+    ));
+}
+
+/// `then` as seen from `now`, both in seconds.
+fn ago(then: u64, now: u64) -> String {
+    match now.checked_sub(then) {
+        None => "in the future".to_owned(),
+        Some(s @ 0..60) => format!("{s} s ago"),
+        Some(s @ 60..3600) => format!("{} min ago", s / 60),
+        Some(s @ 3600..86_400) => format!("{} h ago", s / 3600),
+        Some(s) => format!("{} d ago", s / 86_400),
+    }
+}
+
+/// The `hub:` line of a replica.
+fn render_hub(out: &mut String, hub: &HubStatus, now: u64) {
+    let link = if hub.reachable {
+        "reachable".to_owned()
+    } else {
+        let contact = hub
+            .last_contact_ms
+            .and_then(|ms| u64::try_from(ms / 1000).ok())
+            .map_or_else(|| "never".to_owned(), |then| ago(then, now));
+        let reason = hub.reason.as_deref().unwrap_or("no reason given");
+        format!("unreachable ({reason}), last contact {contact}")
+    };
+    out.push_str(&format!(
+        "hub: {link}, verdicts waiting: {}\n",
+        hub.verdicts_waiting
     ));
 }
 
@@ -392,6 +419,7 @@ pub fn status_command(config: &Config) -> Result<String> {
         automation: None,
         role: None,
         sync: None,
+        hub: None,
     };
     if let Ok(r) = reader {
         for c in r.counts()? {
@@ -497,6 +525,7 @@ mod tests {
             automation: None,
             role: None,
             sync: None,
+            hub: None,
         };
         assert!(
             render(&s, "running", NOW)
@@ -528,6 +557,7 @@ mod tests {
             automation: None,
             role: None,
             sync: None,
+            hub: None,
         };
         let out = render(&s, "running", NOW);
         assert!(!out.contains("role:") && !out.contains("sync:"), "{out}");
@@ -575,5 +605,37 @@ mod tests {
         assert!(
             render(&s, "running", NOW).contains("sync: state file unreadable: result is missing\n")
         );
+    }
+    #[test]
+    fn status_prints_the_link_to_the_hub() {
+        const NOW: u64 = 1_000_000;
+        let line = |reachable, reason: Option<&str>, contact_s: Option<u64>, verdicts_waiting| {
+            let mut out = String::new();
+            let hub = HubStatus {
+                reachable,
+                reason: reason.map(Into::into),
+                last_contact_ms: contact_s.map(|s| i64::try_from(s * 1000).unwrap()),
+                verdicts_waiting,
+            };
+            render_hub(&mut out, &hub, NOW);
+            out
+        };
+        assert_eq!(
+            line(true, None, Some(NOW), 0),
+            "hub: reachable, verdicts waiting: 0\n"
+        );
+        assert_eq!(
+            line(false, Some("no answer within 3 s"), Some(NOW - 7200), 3),
+            "hub: unreachable (no answer within 3 s), last contact 2 h ago, verdicts waiting: 3\n"
+        );
+        assert_eq!(
+            line(false, Some("CV_HUB_SOCKET is not set"), None, 1),
+            "hub: unreachable (CV_HUB_SOCKET is not set), last contact never, verdicts waiting: 1\n"
+        );
+        assert_eq!(
+            line(false, None, Some(NOW + 5), 0),
+            "hub: unreachable (no reason given), last contact in the future, verdicts waiting: 0\n"
+        );
+        assert!(usage().contains("CV_HUB_SOCKET"));
     }
 }

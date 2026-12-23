@@ -74,6 +74,7 @@ async fn start(env: &Env) -> (RunningDaemon, Client) {
             echo_ttl: Duration::from_secs(5),
         },
         config_poll: Duration::from_millis(100),
+        ..DaemonOptions::default()
     };
     let d = Daemon::start(env.config(), opts)
         .unwrap()
@@ -270,7 +271,7 @@ async fn delete_group_labels_lines_and_trashes_only_the_old_orphan() {
                 r.origin.as_str()
             ),
             (
-                i64::try_from(id.0).unwrap(),
+                Some(i64::try_from(id.0).unwrap()),
                 "Synth Pub",
                 "sponsor",
                 "delete",

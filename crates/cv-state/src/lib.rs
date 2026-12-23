@@ -42,7 +42,7 @@ pub use learned_hosts::LearnedHost;
 pub use link_records::{LinkRecord, LinkRecordInput, MergeFlags, UpsertOutcome};
 pub use note_ids::NOTE_ID_RETENTION_MS;
 pub use query::{ListQuery, StatusCount};
-pub use removal_labels::{PublicationLabels, RemovalLabel};
+pub use removal_labels::{DeliveredLabel, PublicationLabels, RemovalLabel, WaitingLabel};
 pub use runner_state::StepCheckpoint;
 pub use stage_outcomes::StageOutcomeRow;
 pub use store::{

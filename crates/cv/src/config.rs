@@ -60,6 +60,10 @@ pub struct Config {
     /// `CV_ROLE`: `hub` (default) or `replica`. A replica has `automation` off and refuses
     /// hub-only work.
     pub role: Role,
+    /// `CV_HUB_SOCKET`: on a replica, the absolute path of the forwarded socket of the hub's
+    /// daemon. `None` when unset (the hub then counts as unreachable) and always on a hub, where
+    /// it is not read.
+    pub hub_socket: Option<PathBuf>,
 }
 
 impl Config {
@@ -72,7 +76,13 @@ impl Config {
         if let Err(std::env::VarError::NotUnicode(v)) = std::env::var("CV_ROLE") {
             bail!("CV_ROLE must be `hub` or `replica`, got {v:?}");
         }
-        Self::resolve(|k| std::env::var(k).ok())
+        let config = Self::resolve(|k| std::env::var(k).ok())?;
+        if config.role == Role::Replica
+            && let Err(std::env::VarError::NotUnicode(v)) = std::env::var("CV_HUB_SOCKET")
+        {
+            bail!("CV_HUB_SOCKET must be an absolute path in UTF-8, got {v:?}");
+        }
+        Ok(config)
     }
 
     /// Resolves from `lookup` (empty values count as unset).
@@ -154,6 +164,13 @@ impl Config {
             }
             automation = Automation::Off;
         }
+        let hub_socket = match (role, get("CV_HUB_SOCKET").map(PathBuf::from)) {
+            (Role::Replica, Some(p)) if !p.is_absolute() => {
+                bail!("CV_HUB_SOCKET must be an absolute path, got {p:?}")
+            }
+            (Role::Replica, p) => p,
+            (Role::Hub, _) => None,
+        };
         Ok(Self {
             vault,
             state_db,
@@ -167,6 +184,7 @@ impl Config {
             data_home: xdg("XDG_DATA_HOME", ".local/share").ok(),
             automation,
             role,
+            hub_socket,
         })
     }
 
@@ -365,6 +383,36 @@ mod tests {
                 e.contains("CV_AUTOMATION") && e.contains(&format!("{bad:?}")),
                 "{e}"
             );
+        }
+    }
+
+    #[test]
+    fn hub_socket_is_absolute_and_read_on_a_replica_only() {
+        let resolve = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("HOME", "/h"), ("CV_SOCKET", "/s")];
+            all.extend_from_slice(pairs);
+            Config::resolve(env(&all)).map(|c| c.hub_socket)
+        };
+        let replica = ("CV_ROLE", "replica");
+        assert_eq!(resolve(&[replica]).unwrap(), None);
+        assert_eq!(resolve(&[replica, ("CV_HUB_SOCKET", "")]).unwrap(), None);
+        assert_eq!(
+            resolve(&[replica, ("CV_HUB_SOCKET", "/run/hub.sock")]).unwrap(),
+            Some(PathBuf::from("/run/hub.sock"))
+        );
+        for bad in ["hub.sock", "./hub.sock", "~/hub.sock", " /hub.sock"] {
+            let e = resolve(&[replica, ("CV_HUB_SOCKET", bad)])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("CV_HUB_SOCKET") && e.contains(&format!("{bad:?}")),
+                "{e}"
+            );
+            for hub in [&[][..], &[("CV_ROLE", "hub")]] {
+                let mut pairs = vec![("CV_HUB_SOCKET", bad)];
+                pairs.extend_from_slice(hub);
+                assert_eq!(resolve(&pairs).unwrap(), None, "not read on a hub");
+            }
         }
     }
 

@@ -92,6 +92,7 @@ async fn start(env: &Env, exec: Arc<dyn StepExecutor>) -> RunningDaemon {
             echo_ttl: Duration::from_secs(5),
         },
         config_poll: Duration::from_millis(100),
+        ..DaemonOptions::default()
     };
     Daemon::start(env.config(), opts)
         .unwrap()
@@ -587,6 +588,7 @@ async fn durable_move_publishes_open_path_on_terminal_status() {
                 echo_ttl: Duration::from_secs(5),
             },
             config_poll: Duration::from_millis(100),
+            ..DaemonOptions::default()
         },
     )
     .unwrap()
@@ -1043,6 +1045,10 @@ mod tests_note_id;
 #[cfg(test)]
 #[path = "tests_replica.rs"]
 mod tests_replica;
+
+#[cfg(test)]
+#[path = "tests_hub.rs"]
+mod tests_hub;
 
 /// Every start-time and live trigger armed at once: a schedule, an event starter on `inbox/`, the
 /// convergence sweep and the maildir watch.

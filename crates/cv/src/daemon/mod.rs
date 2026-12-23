@@ -2,7 +2,8 @@
 //!
 //! Submodules: [`errors`] (RPC error mapping), [`notes`] (vault/note RPCs), [`apply`]
 //! (`vault_apply`), [`queue`] (job/queue/intake/tracker/status RPCs), [`bridge`] (vault events →
-//! notifications → views), [`background`] (spool drain, config poller).
+//! notifications → views), [`background`] (spool drain, config poller), [`hub`] and [`deliver`]
+//! (what a replica reads from and delivers to its hub).
 //!
 //! Startup order (brief pin 4): config → `StateDb` → `VaultFs` → `VaultWriter::open` → an
 //! interrupted vault apply is finished → writer+watcher thread — all on the calling thread, before
@@ -21,7 +22,7 @@ use cv_protocol::{
     Automation, CreateNoteResult, DeleteMode, DeleteNoteParams, DeleteNoteResult, DeleteParams,
     DeletePreviewItem, DeletePreviewResult, DeleteResult, HelloResult, IntakeListResult, JobStatus,
     JobsListResult, Method, Notification, PROTOCOL_VERSION, PathParams, RenameParams, RenameResult,
-    Request, RpcError, StatusResult, UriResult, ViewsListResult, WriteAttachmentParams,
+    Request, Role, RpcError, StatusResult, UriResult, ViewsListResult, WriteAttachmentParams,
     WriteAttachmentResult, WriteNoteParams, WriteNoteResult, error_codes,
 };
 use cv_state::{QueueConfig, RetryOutcome, StateDb, StateError, StateReader};
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 use crate::config::Config;
+use crate::hub_client::HubTimes;
 use crate::lookup::{LookupBases, Lookups};
 use crate::runner::{ProductionExecutor, Runner, RunnerDeps, StepExecutor, SystemClock};
 use crate::sync::{lock, read, write};
@@ -42,7 +44,9 @@ use crate::{now_ms, spool};
 mod apply;
 mod background;
 mod bridge;
+mod deliver;
 mod errors;
+mod hub;
 mod images;
 mod mail_watch;
 mod memory;
@@ -147,6 +151,8 @@ pub struct DaemonOptions {
     pub watch: WatchConfig,
     /// `CV_CONFIG_DIR` poll interval (2 s in production).
     pub config_poll: Duration,
+    /// A replica's link to its hub.
+    pub hub: HubTimes,
 }
 
 impl Default for DaemonOptions {
@@ -154,6 +160,7 @@ impl Default for DaemonOptions {
         Self {
             watch: WatchConfig::default(),
             config_poll: Duration::from_secs(2),
+            hub: HubTimes::default(),
         }
     }
 }
@@ -172,6 +179,8 @@ pub struct Shared {
     memory: memory::Memory,
     /// The `status` intake line's cached unfinished notes (plan intake-stage-jobs WP-7).
     intake_cache: Arc<crate::intake_status::IntakeCache>,
+    /// The hub, on a replica.
+    hub: Option<hub::Hub>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -206,6 +215,10 @@ impl Daemon {
             StateDb::open(&config.state_db, now_ms(), QueueConfig::default())
                 .with_context(|| format!("opening {}", config.state_db.display()))?,
         ));
+        let replica = config.role == Role::Replica;
+        if replica {
+            deliver::key_old(&state).context("preparing the removal verdicts for the hub")?;
+        }
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let fs = VaultFs::live(&config.vault)
             .context("opening the vault")?
@@ -242,7 +255,8 @@ impl Daemon {
         }));
         let (handle, vault_events, writer_join) =
             cv_vault::spawn_writer_with_watcher(writer, opts.watch).context("starting writer")?;
-        let views = ViewRegistry::start(
+        let views = ViewRegistry::start_as(
+            config.role,
             &config.config_dir,
             &config.index_db,
             Some(&config.state_db),
@@ -256,6 +270,7 @@ impl Daemon {
             Arc::clone(&state),
             LookupBases::default(),
         );
+        let hub = replica.then(|| hub::Hub::new(config.hub_socket.clone(), opts.hub));
         Ok(Self {
             shared: Arc::new(Shared {
                 config,
@@ -269,6 +284,7 @@ impl Daemon {
                 lookups,
                 memory: memory::Memory::new(),
                 intake_cache: Arc::default(),
+                hub,
             }),
             writer_join,
             vault_events,
@@ -376,6 +392,9 @@ impl Daemon {
                 stop_rx.clone(),
             )),
         ]);
+        if shared.hub.is_some() {
+            tasks.push(tokio::spawn(Arc::clone(&shared).hub_link(stop_rx.clone())));
+        }
         let server = tokio::spawn(crate::server::serve(listener, Arc::clone(&shared), stop_rx));
         tracing::info!(socket = %shared.config.socket.display(), "daemon serving");
         Ok(RunningDaemon {
@@ -515,10 +534,23 @@ impl Shared {
     }
 
     /// Handles every request except `hello`/`subscribe` (connection-level): one handler per
-    /// method, each returning that method's [`Method::Result`].
+    /// method, each returning that method's [`Method::Result`]. On a replica [`hub::route`] decides
+    /// first who answers.
     pub async fn handle(&self, req: Request) -> Result<String, RpcError> {
         use cv_protocol::methods as m;
         memory::mark_activity();
+        if self.config.role == Role::Replica {
+            match hub::route(&req, |id| self.views.is_tracker_view(id)) {
+                hub::Route::Local => {}
+                hub::Route::Hub => return self.handle_by_hub(req).await,
+                hub::Route::Refused(subject) => {
+                    return Err(rpc_err(
+                        error_codes::INVALID_PARAMS,
+                        crate::steps::hub_only_reason(subject),
+                    ));
+                }
+            }
+        }
         match req {
             Request::Hello(_) | Request::Subscribe(_) => Err(rpc_err(
                 error_codes::INVALID_REQUEST,
@@ -557,13 +589,7 @@ impl Shared {
             Request::IntakeRetry(p) => reply::<m::IntakeRetry>(self.intake_retry(p).await),
             Request::NoteStages(p) => reply::<m::NoteStages>(self.note_stages(&p)),
             Request::Uri(p) => reply::<m::Uri>(self.intake(&p.url).await),
-            Request::Status => reply::<m::Status>(match self.status() {
-                Ok(mut s) => {
-                    s.memory = Some(Box::new(self.memory_status().await));
-                    Ok(s)
-                }
-                Err(e) => Err(e),
-            }),
+            Request::Status => reply::<m::Status>(self.status_reply().await),
             Request::ViewsList => reply::<m::ViewsList>(Ok(ViewsListResult {
                 view_ids: self.views.view_ids(),
             })),
@@ -610,6 +636,14 @@ impl Shared {
             }
             Request::NextFoldNote(p) => reply::<m::NextFoldNote>(self.next_fold_note(p).await),
             Request::VaultApply(p) => reply::<m::VaultApply>(self.vault_apply(p).await),
+            Request::NoteStagesByPath(p) => {
+                reply::<m::NoteStagesByPath>(self.note_stages_by_path(&p))
+            }
+            Request::ImageNarrative(p) => reply::<m::ImageNarrative>(self.image_narrative(&p)),
+            Request::DeliverRemovalLabels(p) => {
+                reply::<m::DeliverRemovalLabels>(self.accept_removal_labels(p))
+            }
+            Request::LearnedHosts => reply::<m::LearnedHosts>(self.learned_hosts()),
         }
     }
 }

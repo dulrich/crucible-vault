@@ -113,6 +113,7 @@ fn all_requests_round_trip() {
             job_id: "j1".into(),
         }),
         Request::IntakeList(IntakeListParams {
+            omit_note_ids: false,
             source_kind: Some("youtube".into()),
             source_key: Some("ch".into()),
             day: Some("2026-10-15".into()),
@@ -208,6 +209,7 @@ fn search_wire_shapes() {
     assert_eq!(v["method"], "search");
     assert_eq!(v["params"], json!({"query": "dragons", "limit": 50}));
     let v = round_trip(&SearchResult {
+        offline: false,
         hits: vec![SearchHit {
             path: "n/a.md".into(),
             title: "A".into(),
@@ -315,6 +317,7 @@ fn lookup_wire_shapes() {
     assert_eq!(v["method"], "memory_report");
     assert_eq!(v["params"].get("swap"), None);
     round_trip(&StatusResult {
+        hub: None,
         generation: 1,
         queue: std::collections::BTreeMap::new(),
         config_errors: vec![],
@@ -413,6 +416,7 @@ fn results_round_trip() {
         path: "n.md".into(),
     });
     round_trip(&StatusResult {
+        hub: None,
         generation: 1,
         queue: [("pending".to_owned(), 2)].into_iter().collect(),
         config_errors: vec![],
@@ -727,6 +731,7 @@ fn method_markers_match_the_wire() {
     check::<m::JobTimeline>(id(), s);
     check::<m::IntakeList>(
         IntakeListParams {
+            omit_note_ids: false,
             source_kind: None,
             source_key: None,
             day: None,
@@ -836,6 +841,20 @@ fn method_markers_match_the_wire() {
         },
         s,
     );
+    check::<m::NoteStagesByPath>(
+        NoteStagesByPathParams {
+            path: "a.md".into(),
+        },
+        s,
+    );
+    check::<m::ImageNarrative>(
+        ImageNarrativeParams {
+            md5s: vec!["0".repeat(32)],
+        },
+        s,
+    );
+    check::<m::DeliverRemovalLabels>(DeliverRemovalLabelsParams { labels: vec![] }, s);
+    check::<m::LearnedHosts>((), s);
     assert_eq!(seen, METHOD_NAMES);
     // Unit methods carry no `params` key, exactly as the enum always serialised them.
     let v =
@@ -1514,4 +1533,112 @@ fn vault_apply_wire_shapes() {
     ] {
         assert_eq!(round_trip(&result), wire);
     }
+}
+
+/// The requests a replica sends its hub (plan multi-host-replica WP-7).
+#[test]
+fn hub_request_wire_shapes() {
+    let label = DeliveredRemovalLabel {
+        key: "0".repeat(32),
+        path: Some("a.md".into()),
+        publication: "P".into(),
+        kind: "cta".into(),
+        verdict: RemovalVerdict::Delete,
+        origin: RemovalOrigin::Fold,
+        line: "a line".into(),
+        at_ms: 5,
+    };
+    let v = round_trip(&Request::DeliverRemovalLabels(DeliverRemovalLabelsParams {
+        labels: vec![label.clone()],
+    }));
+    let mut wire = json!({"key": "0".repeat(32), "path": "a.md", "publication": "P", "kind": "cta",
+        "verdict": "delete", "origin": "fold", "line": "a line", "at_ms": 5});
+    assert_eq!(
+        v,
+        json!({"method": "deliver_removal_labels", "params": {"labels": [wire.clone()]}})
+    );
+    wire.as_object_mut().unwrap().remove("path");
+    assert_eq!(
+        round_trip(&DeliveredRemovalLabel {
+            path: None,
+            ..label
+        }),
+        wire
+    );
+    wire["note_id"] = json!(7);
+    assert!(
+        serde_json::from_value::<DeliveredRemovalLabel>(wire).is_err(),
+        "a note id is refused, not dropped"
+    );
+    assert_eq!(
+        round_trip(&DeliverRemovalLabelsResult {
+            stored: 2,
+            known: 1
+        }),
+        json!({"stored": 2, "known": 1})
+    );
+    assert_eq!(
+        round_trip(&NoteStagesByPathResult::NotIntake),
+        json!({"state": "not_intake"})
+    );
+    assert_eq!(
+        round_trip(&NoteStagesByPathResult::NoNote),
+        json!({"state": "no_note"})
+    );
+    assert_eq!(
+        round_trip(&LearnedHostsResult {
+            hosts: vec![LearnedHost {
+                host: "h.example".into(),
+                publication: "P".into(),
+                first_ms: 3,
+                evidence: "rss-link".into(),
+            }],
+        }),
+        json!({"hosts": [{"host": "h.example", "publication": "P", "first_ms": 3, "evidence": "rss-link"}]})
+    );
+}
+
+/// The fields WP-7 of plan multi-host-replica added are absent by default, so an older peer reads
+/// and writes the same bytes as before.
+#[test]
+fn hub_fields_are_additive() {
+    let old = json!({"generation": 1, "queue": {}, "config_errors": [], "services": []});
+    let mut s: StatusResult = serde_json::from_value(old).unwrap();
+    assert_eq!(s.hub, None);
+    assert_eq!(round_trip(&s).get("hub"), None);
+    s.hub = Some(HubStatus {
+        reachable: true,
+        reason: None,
+        last_contact_ms: Some(9),
+        verdicts_waiting: 0,
+    });
+    assert_eq!(
+        round_trip(&s)["hub"],
+        json!({"reachable": true, "last_contact_ms": 9, "verdicts_waiting": 0})
+    );
+    s.hub = Some(HubStatus {
+        reachable: false,
+        reason: Some("r".into()),
+        last_contact_ms: None,
+        verdicts_waiting: 3,
+    });
+    assert_eq!(
+        round_trip(&s)["hub"],
+        json!({"reachable": false, "reason": "r", "verdicts_waiting": 3})
+    );
+
+    let old = json!({"hits": [], "semantic": false});
+    let mut r: SearchResult = serde_json::from_value(old.clone()).unwrap();
+    assert!(!r.offline);
+    assert_eq!(round_trip(&r), old);
+    r.offline = true;
+    assert_eq!(
+        round_trip(&r),
+        json!({"hits": [], "semantic": false, "offline": true})
+    );
+
+    let mut p: IntakeListParams = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(round_trip(&p), json!({}));
+    p.omit_note_ids = true;
+    assert_eq!(round_trip(&p), json!({"omit_note_ids": true}));
 }

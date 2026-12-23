@@ -29,7 +29,7 @@ use cv_ingest::enrich::{
 };
 use cv_protocol::{
     NextFoldNoteParams, NextFoldNoteResult, NoteId, RemovalOp, RemovalOrigin, RemovalRefusal,
-    RemovalVerdict, RemovalsApplied, ResolveRemovalsParams, ResolveRemovalsResult,
+    RemovalVerdict, RemovalsApplied, ResolveRemovalsParams, ResolveRemovalsResult, Role,
 };
 use cv_state::RemovalLabel;
 use cv_vault::NoteLocation;
@@ -223,6 +223,7 @@ fn resolve_in_writer(
     vw: &mut cv_vault::VaultWriter,
     holds: &crate::runner::HoldsView,
     state: &Mutex<StateDb>,
+    role: Role,
     p: &ResolveRemovalsParams,
 ) -> Result<Resolved, JobError> {
     let Some(path) = locate_live(vw, p.id)? else {
@@ -266,7 +267,7 @@ fn resolve_in_writer(
         media_queued: count(candidates.len()),
         ..RemovalsApplied::default()
     };
-    insert_labels(state, &rows, &mut out);
+    insert_labels(state, rows, role, &mut out);
     Ok(Resolved::Applied { out, candidates })
 }
 
@@ -276,7 +277,7 @@ fn label_rows(id: NoteId, publication: &str, labels: Vec<Labelled>) -> Vec<Remov
     labels
         .into_iter()
         .map(|l| RemovalLabel {
-            note_id: i64::try_from(id.0).unwrap_or(i64::MAX),
+            note_id: Some(i64::try_from(id.0).unwrap_or(i64::MAX)),
             publication: publication.to_owned(),
             kind: l.kind,
             verdict: l.verdict,
@@ -288,12 +289,24 @@ fn label_rows(id: NoteId, publication: &str, labels: Vec<Labelled>) -> Vec<Remov
         .collect()
 }
 
-/// Inserts `rows` after the note write; a failure is logged and reported, the write stands.
-fn insert_labels(state: &Mutex<StateDb>, rows: &[RemovalLabel], out: &mut RemovalsApplied) {
-    if !rows.is_empty()
-        && let Err(e) = lock(state).insert_removal_labels(rows)
-    {
-        tracing::warn!(error = %e, rows = rows.len(), "recording removal labels");
+/// Inserts `rows` after the note write; a failure is logged and reported, the write stands. On a
+/// replica each row gets its delivery key with it ([`super::deliver`]).
+fn insert_labels(
+    state: &Mutex<StateDb>,
+    rows: Vec<RemovalLabel>,
+    role: Role,
+    out: &mut RemovalsApplied,
+) {
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    let inserted = match role {
+        Role::Hub => lock(state).insert_removal_labels(&rows).map(drop),
+        Role::Replica => super::deliver::insert(state, rows),
+    };
+    if let Err(e) = inserted {
+        tracing::warn!(error = %e, rows = n, "recording removal labels");
         out.labels_failed = true;
         out.lines_labelled = 0;
     }
@@ -307,14 +320,16 @@ impl Shared {
     ) -> Result<ResolveRemovalsResult, RpcError> {
         let holds = self.holds_view();
         let state = Arc::clone(&self.state);
+        let role = self.config.role;
         let resolved = self
-            .writer_job(move |vw| resolve_in_writer(vw, &holds, &state, &p))
+            .writer_job(move |vw| resolve_in_writer(vw, &holds, &state, role, &p))
             .await?;
         let (mut out, candidates) = match resolved {
             Resolved::Refused(r) => return Ok(r),
             Resolved::Applied { out, candidates } => (out, candidates),
         };
-        if self.config.role == cv_protocol::Role::Replica {
+        if role == Role::Replica {
+            self.wake_delivery();
             out.media_queued = 0;
         } else if !candidates.is_empty() {
             match self.enqueue_media_cleanup(candidates) {

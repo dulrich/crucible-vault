@@ -412,7 +412,6 @@ fn router_cutover_keeps_the_bge_m3_f16_space() {
                 query: "synthetic".into(),
                 limit: 5,
             },
-            true,
         ))
         .unwrap();
     assert!(res.semantic, "vector branch on after the cutover");

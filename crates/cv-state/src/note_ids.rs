@@ -36,7 +36,7 @@ pub(crate) fn note_id_at(conn: &Connection, path: &str) -> Result<Option<NoteId>
 }
 
 /// The raw live row id at `path` (the writer's own transactions, where the table exists).
-fn live_at(conn: &Connection, path: &str) -> Result<Option<i64>> {
+pub(crate) fn live_at(conn: &Connection, path: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM note_ids WHERE path = ?1 AND retired_ms IS NULL",

@@ -179,7 +179,7 @@ fn label(publication: &str, line: &str, verdict: &str) -> cv_state::RemovalLabel
         _ => cv_protocol::RemovalVerdict::Delete,
     };
     cv_state::RemovalLabel {
-        note_id: 1,
+        note_id: Some(1),
         publication: publication.into(),
         kind: "footer".into(),
         verdict,

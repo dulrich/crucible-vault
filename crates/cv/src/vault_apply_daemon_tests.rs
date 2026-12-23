@@ -97,6 +97,7 @@ fn begin_start(env: &Env) -> anyhow::Result<Daemon> {
             echo_ttl: Duration::from_secs(5),
         },
         config_poll: Duration::from_millis(100),
+        ..DaemonOptions::default()
     };
     Daemon::start(config(env), opts)
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cv_actions::ConfigSet;
 use cv_actions::pipelines::SourcesConfig;
-use cv_protocol::{Notification, ViewResult, ViewSelect, ViewSort};
+use cv_protocol::{Notification, Role, ViewResult, ViewSelect, ViewSort};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::sync::lock;
@@ -39,10 +39,26 @@ enum Cmd {
     StateChanged(&'static str),
 }
 
+/// The ids of the loaded definitions.
+struct Ids {
+    all: Vec<String>,
+    /// Those whose effective source is `tracker_items`: a replica forwards them to its hub.
+    tracker: Vec<String>,
+}
+
+impl Ids {
+    fn of(host: &views::ViewHost) -> Self {
+        Self {
+            all: host.view_ids(),
+            tracker: host.view_ids_for(views::def::Source::TrackerItems),
+        }
+    }
+}
+
 /// The daemon's view host: one thread, one [`views::ViewHost`]; the thread exits when the
 /// registry (and every [`ViewRegistry::change_hook`]) is dropped.
 pub struct ViewRegistry {
-    ids: Arc<Mutex<Vec<String>>>,
+    ids: Arc<Mutex<Ids>>,
     tx: mpsc::Sender<Cmd>,
 }
 
@@ -72,12 +88,24 @@ impl ViewRegistry {
         state_db: Option<&Path>,
         events: broadcast::Sender<Notification>,
     ) -> std::io::Result<Self> {
+        Self::start_as(Role::Hub, config_dir, index_base, state_db, events)
+    }
+
+    /// [`ViewRegistry::start`] in `role`. On a replica the hub evaluates the `tracker_items` views
+    /// and reports their changes, so nothing that changes in the local stores invalidates them.
+    pub fn start_as(
+        role: Role,
+        config_dir: &Path,
+        index_base: &Path,
+        state_db: Option<&Path>,
+        events: broadcast::Sender<Notification>,
+    ) -> std::io::Result<Self> {
         let mut host = views::ViewHost::new(config_dir, index_base);
         if let Some(p) = state_db {
             host = host.with_state_db(p);
         }
         log_notices(&host);
-        let ids = Arc::new(Mutex::new(host.view_ids()));
+        let ids = Arc::new(Mutex::new(Ids::of(&host)));
         let (tx, rx) = mpsc::channel::<Cmd>();
         let base = index_base.to_path_buf();
         let thread_ids = Arc::clone(&ids);
@@ -86,7 +114,7 @@ impl ViewRegistry {
         std::thread::Builder::new()
             .name("cv-view".into())
             .spawn(move || {
-                serve(host, settings, &rx, &base, &events, &thread_ids);
+                serve(role, host, settings, &rx, &base, &events, &thread_ids);
             })?;
         Ok(Self { ids, tx })
     }
@@ -101,9 +129,19 @@ impl ViewRegistry {
 
     /// Every view id, sorted.
     pub fn view_ids(&self) -> Vec<String> {
-        let mut v = lock(&self.ids).clone();
+        let mut v = lock(&self.ids).all.clone();
         v.sort();
         v
+    }
+
+    /// The ids of the `tracker_items` views, sorted.
+    pub fn tracker_view_ids(&self) -> Vec<String> {
+        lock(&self.ids).tracker.clone()
+    }
+
+    /// Whether `view_id` is a `tracker_items` view.
+    pub fn is_tracker_view(&self, view_id: &str) -> bool {
+        lock(&self.ids).tracker.iter().any(|i| i == view_id)
     }
 
     /// Runs `view_id` on the host thread.
@@ -114,7 +152,7 @@ impl ViewRegistry {
         sort: Option<ViewSort>,
         select: Option<ViewSelect>,
     ) -> Result<ViewResult, ViewError> {
-        if !lock(&self.ids).iter().any(|i| i == view_id) {
+        if !lock(&self.ids).all.iter().any(|i| i == view_id) {
             return Err(ViewError::NotFound(view_id.to_owned()));
         }
         let (reply, rx) = oneshot::channel();
@@ -226,12 +264,13 @@ fn log_notices(host: &views::ViewHost) {
 /// `source = "sources"` rows and the `file.serial` set are recomputed lazily — on the first run of a view that reads them after a
 /// generation, notes change or config change ([`views::ViewHost::needs_sources`]).
 fn serve(
+    role: Role,
     mut host: views::ViewHost,
     mut settings: ViewSettings,
     rx: &mpsc::Receiver<Cmd>,
     base: &Path,
     events: &broadcast::Sender<Notification>,
-    ids: &Mutex<Vec<String>>,
+    ids: &Mutex<Ids>,
 ) {
     host.set_settings(settings.host.clone());
     let mut reader: Option<cv_index::Reader> = None;
@@ -241,6 +280,14 @@ fn serve(
             // No receivers is fine (no subscribers yet).
             let _ = events.send(Notification::ViewsInvalidated { view_ids: v });
         }
+    };
+    // A change of the local index or `state.db` concerns no view the hub evaluates.
+    let local = |host: &views::ViewHost, mut v: Vec<String>| {
+        if role == Role::Replica {
+            let hubs = host.view_ids_for(views::def::Source::TrackerItems);
+            v.retain(|id| !hubs.contains(id));
+        }
+        v
     };
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -308,14 +355,18 @@ fn serve(
                     }
                 };
                 sources_stale = true;
-                invalidate(host.on_index_generation(n));
-                *lock(ids) = host.view_ids();
+                let changed = host.on_index_generation(n);
+                invalidate(local(&host, changed));
+                *lock(ids) = Ids::of(&host);
             }
             Cmd::NotesChanged => {
                 sources_stale = true;
-                invalidate(host.view_ids());
+                invalidate(local(&host, host.view_ids()));
             }
-            Cmd::StateChanged(table) => invalidate(host.on_state_changed(table)),
+            Cmd::StateChanged(table) => {
+                let changed = host.on_state_changed(table);
+                invalidate(local(&host, changed));
+            }
             Cmd::Settings(s) => {
                 host.set_settings(s.host.clone());
                 settings = s;
@@ -328,7 +379,7 @@ fn serve(
                 sources_stale = true;
                 invalidate(host.on_config_changed(&dir));
                 log_notices(&host);
-                *lock(ids) = host.view_ids();
+                *lock(ids) = Ids::of(&host);
             }
         }
     }

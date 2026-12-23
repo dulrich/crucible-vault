@@ -216,6 +216,7 @@ impl DaemonClient for FakeDaemon {
     fn status(&self) -> Result<StatusResult> {
         let g = self.lock()?;
         Ok(StatusResult {
+            hub: None,
             generation: g.index.generation()?,
             queue: BTreeMap::new(),
             config_errors: vec![],
