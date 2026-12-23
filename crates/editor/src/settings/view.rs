@@ -122,16 +122,7 @@ fn page_inner<'a>(
             None => Space::new().into(),
         },
         sec => match sec.file().and_then(|p| s.file(p)) {
-            // The Editor page's intro is its migration / malformed note, when there is one.
-            Some(f) => pages::generic(
-                cx,
-                f,
-                sec.info(),
-                match sec {
-                    Section::Editor => s.editor_note.as_deref().unwrap_or(sec.info().intro),
-                    _ => sec.info().intro,
-                },
-            ),
+            Some(f) => pages::generic(cx, f, sec.info(), sec.info().intro),
             None => Space::new().into(),
         },
     };

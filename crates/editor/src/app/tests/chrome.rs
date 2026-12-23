@@ -427,8 +427,7 @@ fn removed_chrome_actions_stay_reachable_from_the_palette() {
 #[test]
 fn legacy_menu_bar_key_still_loads() {
     use crate::settings::editor_prefs::parse;
-    let med = crate::theme::Surround::Med;
-    assert!(parse("menu_bar = \"hidden\"\n", med).is_ok());
+    assert!(parse("menu_bar = \"hidden\"\n").is_ok());
 }
 
 /// Plan round-12-feedback-todos Decision 9: opening the switcher closes the palette and vice versa.

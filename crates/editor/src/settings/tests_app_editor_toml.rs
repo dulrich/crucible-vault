@@ -9,7 +9,7 @@ fn absent_editor_toml_defaults_and_save_creates_exact_name() {
     assert_eq!(app.prefs, Prefs::default());
     let f = app.settings.file(EDITOR_PATH).expect("f");
     assert_eq!(*f.state(), LoadState::Absent);
-    assert!(!f.dirty(), "the surround seed alone is not an edit");
+    assert!(!f.dirty());
     let _ = app.send(font(30.0));
     assert!(d.read_file(EDITOR_PATH).is_err(), "no write before Save");
     assert!(
@@ -20,10 +20,7 @@ fn absent_editor_toml_defaults_and_save_creates_exact_name() {
     let (bytes, h) = d.read_file(EDITOR_PATH).expect("created");
     let text = String::from_utf8(bytes).expect("utf8");
     assert!(text.contains("font_size = 30"), "{text}");
-    assert!(
-        text.contains("surround = \"med\""),
-        "the seed rides along: {text}"
-    );
+    assert!(!text.contains("surround"), "only the edit: {text}");
     assert_eq!(
         config_dir_entries(&d),
         ["editor.toml"],
@@ -124,28 +121,36 @@ fn malformed_editor_toml_falls_back_and_is_kept() {
     assert!(text.contains("font_size = 30"), "{text}");
 }
 
+/// Picking the default in Settings removes the key, so a loaded file without `surround` means Med,
+/// never the surround before it or the one in the local `UiState`.
 #[test]
-fn surround_migrates_once_from_ui_state() {
-    let (tmp, d) = fake();
-    let state = tmp.path().join("state/editor.json");
-    std::fs::create_dir_all(state.parent().expect("p")).expect("dir");
-    std::fs::write(&state, br#"{"surround":"light"}"#).expect("state");
-    let mut app = app_over(&d, Some(state.clone()));
-    assert_eq!(app.prefs.surround, Surround::Light, "seeded from UiState");
-    assert!(d.read_file(EDITOR_PATH).is_err(), "seeding never writes");
-    assert_eq!(
-        app.settings
-            .file(EDITOR_PATH)
-            .and_then(|f| f.doc())
-            .and_then(|doc| doc.get_str(&Path::root().key("surround"))),
-        Some("light")
-    );
-    // After a save, editor.toml is the source (the local copy no longer wins).
-    let _ = app.send(pref("surround", ScalarValue::Str("dark".into())));
-    let _ = app.send(s(app.settings.due_now(EDITOR_PATH)));
-    std::fs::write(&state, br#"{"surround":"med"}"#).expect("state");
-    let app = app_over(&d, Some(state));
-    assert_eq!(app.prefs.surround, Surround::Dark);
+fn picking_med_in_settings_applies_and_survives_a_restart() {
+    let key = Path::root().key("surround");
+    for before in ["light", "dark"] {
+        let (tmp, d) = fake();
+        let state = tmp.path().join("state/editor.json");
+        std::fs::create_dir_all(state.parent().expect("p")).expect("dir");
+        d.write_note(
+            EDITOR_PATH,
+            &format!("surround = \"{before}\"\n"),
+            &ContentHash::from_hex(""),
+        )
+        .expect("seed");
+        let mut app = app_over(&d, Some(state.clone()));
+        assert_eq!(editor_prefs::surround_key(app.prefs.surround), before);
+        let edit = form::enum_pick(&key, Some(before), false, Some("med"), "med");
+        assert!(
+            matches!(&edit, DocEdit::Remove(k) if *k == key),
+            "a default is not stored"
+        );
+        let _ = app.send(s(SettingsMsg::Edit(EDITOR_PATH.into(), edit)));
+        assert_eq!(app.prefs.surround, Surround::Med, "live, from {before}");
+        let _ = app.send(s(app.settings.due_now(EDITOR_PATH)));
+        assert_eq!(app.prefs.surround, Surround::Med, "saved, from {before}");
+        std::fs::write(&state, format!("{{\"surround\":\"{before}\"}}")).expect("state");
+        let app = app_over(&d, Some(state));
+        assert_eq!(app.prefs.surround, Surround::Med, "restart, from {before}");
+    }
 }
 
 #[test]

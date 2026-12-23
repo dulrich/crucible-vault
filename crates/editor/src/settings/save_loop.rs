@@ -244,12 +244,6 @@ impl ConfigFile {
         matches!(self.phase, Phase::Writing { requeue: true, .. })
     }
 
-    /// The doc for an in-memory seed that is not an edit (no dirty, no revalidation): the
-    /// one-time surround migration ([`super::editor_prefs::seed_surround`]).
-    pub fn seed_doc(&mut self) -> Option<&mut ConfigDoc> {
-        self.doc.as_mut()
-    }
-
     /// Tests: replace the doc without an edit.
     #[cfg(test)]
     pub(crate) fn test_set_doc(&mut self, doc: Option<ConfigDoc>) {

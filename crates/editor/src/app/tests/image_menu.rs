@@ -119,8 +119,7 @@ fn explorer_row_menu_has_move_and_view_has_no_button_row() {
 fn focus_follows_mouse_pref_round_trips() {
     use crate::settings::editor_prefs::parse;
     use crate::settings::{DocEdit, ScalarValue};
-    let med = crate::theme::Surround::Med;
-    assert!(!parse("", med).expect("p").focus_follows_mouse);
+    assert!(!parse("").expect("p").focus_follows_mouse);
     let mut doc = cv_schema::ConfigDoc::parse("").expect("doc");
     DocEdit::Set(
         cv_schema::Path::root().key("focus_follows_mouse"),
@@ -130,7 +129,7 @@ fn focus_follows_mouse_pref_round_trips() {
     .expect("apply");
     let text = doc.to_string();
     assert!(text.contains("focus_follows_mouse = true"), "{text}");
-    assert!(parse(&text, med).expect("p").focus_follows_mouse);
+    assert!(parse(&text).expect("p").focus_follows_mouse);
 }
 
 /// Two panes: `a` in the first, `b` in the second (focused); hover focus on.

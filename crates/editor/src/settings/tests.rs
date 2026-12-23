@@ -185,9 +185,12 @@ fn malformed_file_is_not_editable_until_started_over() {
     );
     assert!(f.begin_save().is_none(), "never overwritten without a Save");
     assert_eq!(
-        editor_prefs::effective(&f, Surround::Med),
-        Prefs::default(),
-        "malformed → defaults"
+        editor_prefs::effective(&f, Surround::Dark),
+        Prefs {
+            surround: Surround::Dark,
+            ..Prefs::default()
+        },
+        "malformed → defaults, the surround stays"
     );
     f.start_over();
     assert!(f.can_save());
@@ -212,16 +215,8 @@ fn form_errors_block_save() {
 #[test]
 fn prefs_defaults_fields_and_fallbacks() {
     let empty = ConfigDoc::new();
-    assert_eq!(
-        editor_prefs::from_doc(&empty, Surround::Med),
-        Prefs::default()
-    );
-    assert_eq!(
-        editor_prefs::from_doc(&empty, Surround::Dark).surround,
-        Surround::Dark,
-        "no surround → the UiState fallback"
-    );
-    let full = editor_prefs::parse(EDITOR_SAMPLE, Surround::Med).expect("parse");
+    assert_eq!(editor_prefs::from_doc(&empty), Prefs::default());
+    let full = editor_prefs::parse(EDITOR_SAMPLE).expect("parse");
     assert!((full.font_size - 18.0).abs() < f32::EPSILON);
     assert!((full.ui_scale - 1.5).abs() < f32::EPSILON);
     assert_eq!(full.surround, Surround::Light);
@@ -241,7 +236,7 @@ fn prefs_defaults_fields_and_fallbacks() {
     );
     assert_eq!(legacy_missing(), editor_prefs::MissingLink::Warn);
     // plan editor-ui-round-3 WP-3: a legacy `confirm_trash` key is tolerated and ignored.
-    let legacy = editor_prefs::parse("confirm_trash = true\n", Surround::Med).expect("parse");
+    let legacy = editor_prefs::parse("confirm_trash = true\n").expect("parse");
     assert_eq!(legacy.delete_mode, crate::daemon::DeleteMode::Trash);
     assert_eq!(full.palette_hidden, ["quit", "my.action"]);
     assert_eq!(full.keys.get("quick_switcher").map(Vec::len), Some(2));
@@ -249,12 +244,11 @@ fn prefs_defaults_fields_and_fallbacks() {
     // Out of range / mistyped → that field's default.
     let bad = editor_prefs::parse(
         "font_size = 2\nui_scale = 9.0\nsurround = \"neon\"\ntab_title = \"stem\"\nquick_switch_open = \"focus\"\n[search]\nlimit = \"x\"\n",
-        Surround::Med,
     )
     .expect("parse");
     assert_eq!(bad, Prefs::default());
     // An integer font size is accepted (Float accepts int input).
-    let int = editor_prefs::parse("font_size = 30\n", Surround::Med).expect("parse");
+    let int = editor_prefs::parse("font_size = 30\n").expect("parse");
     assert!((int.font_size - 30.0).abs() < f32::EPSILON);
     assert_eq!(int.tab_title, crate::header::TabTitle::Title, "default");
     let mut doc = ConfigDoc::parse("").expect("doc");
@@ -406,13 +400,12 @@ TQ_explain = "checkbox"
 #[test]
 fn nav_links_pref_default_empty_and_malformed() {
     assert_eq!(editor_prefs::Prefs::default().nav_links, None);
-    let p = editor_prefs::parse("", Surround::Med).expect("parse");
+    let p = editor_prefs::parse("").expect("parse");
     assert_eq!(p.nav_links, None);
-    let p = editor_prefs::parse("nav_links = []\n", Surround::Med).expect("parse");
+    let p = editor_prefs::parse("nav_links = []\n").expect("parse");
     assert_eq!(p.nav_links, Some(Vec::new()));
     let p = editor_prefs::parse(
         "[[nav_links]]\nlabel = \"Inbox\"\npath = \"core/Inbox.md\"\n\n[[nav_links]]\nlabel = \"No path\"\n\n[[nav_links]]\npath = \"x.md\"\n",
-        Surround::Med,
     )
     .expect("parse");
     let links = p.nav_links.expect("configured");
@@ -423,9 +416,7 @@ fn nav_links_pref_default_empty_and_malformed() {
 
 /// Plan round-6 WP-4: `missing_link` absent → `warn`.
 fn legacy_missing() -> editor_prefs::MissingLink {
-    editor_prefs::parse("", Surround::Med)
-        .expect("parse")
-        .missing_link
+    editor_prefs::parse("").expect("parse").missing_link
 }
 
 const BOOKMARKS_SAMPLE: &str = r#"[[bookmark]]
@@ -457,7 +448,7 @@ fn editor_and_bookmarks_schemas_match_the_editor_parsers() {
         assert!(missing.is_empty(), "{name} sample misses {missing:?}");
     }
     // The real parsers take every field.
-    let p = editor_prefs::parse(EDITOR_SAMPLE, Surround::Med).expect("editor parse");
+    let p = editor_prefs::parse(EDITOR_SAMPLE).expect("editor parse");
     assert_ne!(p, Prefs::default(), "every field read");
     assert!(!p.auto_lint, "auto_lint is read (default true)");
     assert_eq!(
@@ -555,7 +546,12 @@ fn settings_tab_persists_and_old_ui_state_loads() {
     .expect("old");
     let app = app_over(&d, Some(state));
     assert_eq!(settings_tabs(&app), 0);
-    assert_eq!(app.prefs.surround, Surround::Dark);
+    assert_eq!(
+        app.status.error_text(),
+        Some("file not found"),
+        "the old file was read: its missing note was asked for"
+    );
+    assert_eq!(app.prefs.surround, Surround::Med, "`editor.toml` decides");
 }
 
 #[test]
@@ -588,11 +584,7 @@ fn transparency_defaults_valid_and_independent_fallbacks() {
     use crate::theme::Rgb;
     let d = editor_prefs::Transparency::default();
     assert_eq!((d.tint, d.alpha), (Rgb(0, 0, 0), 0.8));
-    let p = |t: &str| {
-        editor_prefs::parse(t, Surround::Med)
-            .expect("parse")
-            .transparency
-    };
+    let p = |t: &str| editor_prefs::parse(t).expect("parse").transparency;
     assert_eq!(p(""), d);
     let ok = p("[transparency]\ntint = \"#102030\"\nalpha = 0.5\n");
     assert_eq!((ok.tint, ok.alpha), (Rgb(0x10, 0x20, 0x30), 0.5));
@@ -617,9 +609,9 @@ fn transparency_defaults_valid_and_independent_fallbacks() {
 
 #[test]
 fn surround_dark_transparent_round_trips_editor_toml() {
-    let p = editor_prefs::parse("surround = \"dark-transparent\"\n", Surround::Med).expect("parse");
+    let p = editor_prefs::parse("surround = \"dark-transparent\"\n").expect("parse");
     assert_eq!(p.surround, Surround::DarkTransparent);
     assert_eq!(editor_prefs::surround_key(p.surround), "dark-transparent");
-    let q = editor_prefs::parse("surround = \"darktransparent\"\n", Surround::Med).expect("parse");
+    let q = editor_prefs::parse("surround = \"darktransparent\"\n").expect("parse");
     assert_eq!(q.surround, Surround::Med, "unknown spelling falls back");
 }

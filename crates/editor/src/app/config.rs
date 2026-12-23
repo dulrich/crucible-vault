@@ -180,9 +180,9 @@ impl App {
         }
     }
 
-    /// Loads `editor.toml` (boot): seeds `surround` from the old `UiState` once, applies prefs.
+    /// Loads `editor.toml` (boot): applies the prefs.
     pub(super) fn load_editor_prefs(&mut self) {
-        use crate::settings::editor_prefs::{self, EDITOR_PATH};
+        use crate::settings::editor_prefs::EDITOR_PATH;
         // WP-4 (audit E2): `captures.toml` is loaded at boot too — navigation reads its period
         // folders, not only the Captures page.
         if let (Some(d), Some(f)) = (&self.daemon, self.settings.files.get_mut(CAPTURES_PATH)) {
@@ -206,13 +206,6 @@ impl App {
         }
         if let (Some(d), Some(f)) = (&self.daemon, self.settings.files.get_mut(EDITOR_PATH)) {
             f.load(d.as_ref());
-            if editor_prefs::seed_surround(f, self.ui.surround) {
-                self.settings.editor_note = Some(
-                    "surround taken from the local editor state; it is written to editor.toml \
-                     with the next Save"
-                        .into(),
-                );
-            }
         }
         self.on_settings_content(CAPTURES_PATH);
         self.on_settings_content(EDITOR_PATH);
@@ -688,7 +681,6 @@ impl App {
         path: String,
         r: Result<crate::settings::WriteOutcome, String>,
     ) -> Task<Message> {
-        use crate::settings::editor_prefs::EDITOR_PATH;
         let d = self.daemon.clone();
         let Some(f) = self.settings.file_mut(&path) else {
             return self.quit_progress();
@@ -723,9 +715,6 @@ impl App {
         } else {
             self.quit_progress()
         };
-        if path == EDITOR_PATH {
-            self.settings.editor_note = None;
-        }
         self.on_settings_content(&path);
         task
     }

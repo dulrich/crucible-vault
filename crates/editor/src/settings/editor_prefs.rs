@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use cv_schema::{ConfigDoc, Node, Path};
 
-use super::{ConfigFile, LoadState};
+use super::ConfigFile;
 use crate::daemon::DeleteMode;
 pub use crate::header::QuickSwitchOpen;
 use crate::header::TabTitle;
@@ -260,9 +260,9 @@ pub fn surround_key(s: Surround) -> &'static str {
     }
 }
 
-/// Prefs from a parsed document; `fallback_surround` (the old `UiState.surround`) applies when
-/// the file has no `surround`.
-pub fn from_doc(doc: &ConfigDoc, fallback_surround: Surround) -> Prefs {
+/// Prefs from a parsed document. A key it lacks means the default, `surround` too: the Settings
+/// form never stores a default, so picking Med there removes the key.
+pub fn from_doc(doc: &ConfigDoc) -> Prefs {
     let d = Prefs::default();
     #[allow(clippy::cast_precision_loss)]
     let int_in = |k: &str| {
@@ -292,7 +292,7 @@ pub fn from_doc(doc: &ConfigDoc, fallback_surround: Surround) -> Prefs {
         surround: doc
             .get_str(&p("surround"))
             .and_then(surround_of)
-            .unwrap_or(fallback_surround),
+            .unwrap_or(d.surround),
         tab_title: doc
             .get_str(&p("tab_title"))
             .and_then(TabTitle::of)
@@ -360,35 +360,20 @@ pub fn from_doc(doc: &ConfigDoc, fallback_surround: Surround) -> Prefs {
 
 /// Parses an `editor.toml` body (the drift test's entry point; the app goes through
 /// [`ConfigFile`] + [`from_doc`]).
-pub fn parse(text: &str, fallback_surround: Surround) -> Result<Prefs, String> {
+pub fn parse(text: &str) -> Result<Prefs, String> {
     ConfigDoc::parse(text)
-        .map(|d| from_doc(&d, fallback_surround))
+        .map(|d| from_doc(&d))
         .map_err(|e| format!("editor.toml: {e}"))
 }
 
-/// The effective prefs of the loaded file (defaults when malformed / not loaded).
+/// The effective prefs of the loaded file. Without a document (malformed / not loaded) they are
+/// the defaults with `fallback_surround`, the machine-local copy in `UiState`.
 pub fn effective(f: &ConfigFile, fallback_surround: Surround) -> Prefs {
     match &f.doc() {
-        Some(doc) => from_doc(doc, fallback_surround),
+        Some(doc) => from_doc(doc),
         None => Prefs {
             surround: fallback_surround,
             ..Prefs::default()
         },
     }
-}
-
-/// The one-time surround migration: a loaded (or absent) `editor.toml` with no `surround`
-/// takes the old `UiState.surround` into its doc, in memory only (persisted with the next
-/// Save; no write here). Returns whether it seeded.
-pub fn seed_surround(f: &mut ConfigFile, s: Surround) -> bool {
-    if !matches!(f.state(), LoadState::Loaded | LoadState::Absent) {
-        return false;
-    }
-    let Some(doc) = f.seed_doc() else {
-        return false;
-    };
-    if doc.get(&p("surround")).is_some() {
-        return false;
-    }
-    doc.set(&p("surround"), surround_key(s)).is_ok()
 }

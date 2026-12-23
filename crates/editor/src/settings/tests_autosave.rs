@@ -271,13 +271,9 @@ fn autosave_flushes_on_settings_tab_close_and_quit() {
 #[test]
 fn open_url_cmd_pref_default_and_override() {
     assert_eq!(editor_prefs::Prefs::default().open_url_cmd, ["xdg-open"]);
-    let p = editor_prefs::parse(
-        "open_url_cmd = [\"firefox\", \"--new-tab\"]\n",
-        Surround::Med,
-    )
-    .expect("parse");
+    let p = editor_prefs::parse("open_url_cmd = [\"firefox\", \"--new-tab\"]\n").expect("parse");
     assert_eq!(p.open_url_cmd, ["firefox", "--new-tab"]);
-    let p = editor_prefs::parse("open_url_cmd = []\n", Surround::Med).expect("parse");
+    let p = editor_prefs::parse("open_url_cmd = []\n").expect("parse");
     assert_eq!(p.open_url_cmd, ["xdg-open"]);
 }
 
@@ -303,10 +299,10 @@ fn settings_save_failure_raises_an_error_notice() {
 /// range or mistyped falls back to the default.
 #[test]
 fn scroll_anchor_parses_with_default() {
-    let d = editor_prefs::parse("", Surround::Med).expect("parse");
+    let d = editor_prefs::parse("").expect("parse");
     assert_eq!(d.scroll_anchor, 0);
     assert!(d.anchor().abs() < f32::EPSILON);
-    let p = editor_prefs::parse("scroll_anchor = 50\n", Surround::Med).expect("parse");
+    let p = editor_prefs::parse("scroll_anchor = 50\n").expect("parse");
     assert_eq!(p.scroll_anchor, 50);
     assert!((p.anchor() - 0.5).abs() < f32::EPSILON);
     for bad in [
@@ -314,7 +310,7 @@ fn scroll_anchor_parses_with_default() {
         "scroll_anchor = -1\n",
         "scroll_anchor = \"x\"\n",
     ] {
-        let p = editor_prefs::parse(bad, Surround::Med).expect("parse");
+        let p = editor_prefs::parse(bad).expect("parse");
         assert_eq!(p.scroll_anchor, 0, "{bad}");
     }
 }
@@ -323,11 +319,7 @@ fn scroll_anchor_parses_with_default() {
 #[test]
 fn search_location_parses_modal_panel_and_unknown_falls_back_to_panel() {
     use editor_prefs::SearchLocation;
-    let loc = |s: &str| {
-        editor_prefs::parse(s, Surround::Med)
-            .expect("parse")
-            .search_location
-    };
+    let loc = |s: &str| editor_prefs::parse(s).expect("parse").search_location;
     assert_eq!(
         loc("[search]\nlocation = \"modal\"\n"),
         SearchLocation::Modal
@@ -348,11 +340,7 @@ fn search_location_parses_modal_panel_and_unknown_falls_back_to_panel() {
 /// back to the default (the config page's schema validation raises the notice).
 #[test]
 fn nav_open_pref_default_replace_and_unknown() {
-    let of = |body: &str| {
-        editor_prefs::parse(body, Surround::Med)
-            .expect("parse")
-            .nav_open
-    };
+    let of = |body: &str| editor_prefs::parse(body).expect("parse").nav_open;
     assert_eq!(of(""), editor_prefs::NavOpen::NewTab);
     assert_eq!(
         of("nav_open = \"new-tab\"\n"),

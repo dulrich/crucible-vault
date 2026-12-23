@@ -85,8 +85,6 @@ pub struct Settings {
     /// Every file page's save loop, keyed by vault path.
     pub files: BTreeMap<String, ConfigFile>,
     pub status: status::StatusPage,
-    /// Malformed-`editor.toml` / migration notes shown on the Editor page.
-    pub editor_note: Option<String>,
     /// Form UI state (expansion, drafts) of every file page.
     pub form: form::FormState,
     /// The Views page's selected file (vault path).
@@ -110,7 +108,6 @@ impl Default for Settings {
             section: Section::Editor,
             files: save_loop::new_files(),
             status: status::StatusPage::default(),
-            editor_note: None,
             form: form::FormState::default(),
             view_selected: None,
             new_view: String::new(),

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.12.1 — 2026-12-23
+
+### Fixed
+
+- Picking Med as the surround in Settings takes effect. Med is the default, so Settings removes the key from `editor.toml`, and the editor read a missing key as "keep the surround from before". A missing or unknown `surround` now means Med on every host. The one-time takeover of the surround from the local editor state is gone.
+
 ## 1.12.0 — 2026-12-23
 
 ### Added
