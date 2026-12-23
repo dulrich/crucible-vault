@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- On the CPU renderer a change of the surround no longer flashes between the old and the new background, or stays on the old one (seen as Med looking like Dark). The renderer reused a buffer that still had the old background wherever the view drew nothing, most of all on the Settings tab. The view now paints the background of an opaque surround itself.
+
 ## 1.11.0 — 2026-12-23
 
 ### Added

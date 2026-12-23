@@ -83,6 +83,7 @@ mod shared_docs;
 mod strip;
 mod strip_route;
 mod support;
+mod surround;
 mod tab_drag;
 mod tab_identity;
 mod title_sync;

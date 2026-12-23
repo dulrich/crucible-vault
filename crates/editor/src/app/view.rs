@@ -862,12 +862,22 @@ impl App {
                 .width(Length::FillPortion(4))
                 .height(Length::Fill),
         ];
-        let base = main.push(body.height(Length::Fill)).push(
-            container(status)
-                .padding(4)
-                .width(Length::Fill)
-                .style(panel),
-        );
+        // An opaque surround paints its background here as well as in `App::style`: tiny-skia
+        // compares a buffer with its own last frame but not the clear colour that frame had, so
+        // after a surround change every other frame would keep the old background.
+        let background = (!self.prefs.surround.is_transparent()).then(|| t.bg.to_color().into());
+        let base = container(
+            main.push(body.height(Length::Fill)).push(
+                container(status)
+                    .padding(4)
+                    .width(Length::Fill)
+                    .style(panel),
+            ),
+        )
+        .style(move |_: &Theme| container::Style {
+            background,
+            ..container::Style::default()
+        });
 
         // Widget state is matched by tree position: the base layer never changes shape when the
         // switcher / palette opens; they render as a centred card in layer 1 (`Space` when
