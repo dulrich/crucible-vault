@@ -100,8 +100,8 @@ fn main() -> anyhow::Result<()> {
             .ok()
             .and_then(|mut g| g.take())
             .unwrap_or_else(App::disconnected);
-        // plan memory-instrumentation-and-reduction WP-M2: the on-connect report.
-        let first = app.send_memory_report();
+        // The on-connect memory report and host state.
+        let first = app.boot_task();
         (app, first)
     };
     let res = iced::application(boot, App::update, App::view)

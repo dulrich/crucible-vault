@@ -12,8 +12,8 @@ use crate::daemon::{Shared, rpc_err};
 
 /// Armed actions that a client can start (have a command starter), as `ActionInfo`s.
 pub fn actions_list(runner: &Runner) -> Vec<ActionInfo> {
-    runner
-        .config()
+    let config = runner.config();
+    config
         .armed_actions()
         .filter(|a| a.has_command_starter())
         .map(|a| ActionInfo {
@@ -24,6 +24,7 @@ pub fn actions_list(runner: &Runner) -> Vec<ActionInfo> {
             params: a.params.clone(),
             needs: a.needs.clone(),
             durable: a.durable,
+            hub_only: runner.inner().replica_refusal(a, &config).is_some(),
         })
         .collect()
 }

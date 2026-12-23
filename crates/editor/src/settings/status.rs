@@ -8,8 +8,20 @@ use iced::widget::{button, column, row, text};
 use iced::{Element, Length};
 
 use super::SettingsMsg;
-use crate::message::Message;
+use crate::app::host::{HostState, now_s, status_rows};
+use crate::message::{HostMsg, Message};
 use crate::theme::Tokens;
+
+/// The most conflict copies listed.
+pub const COPY_ROWS: usize = 200;
+
+/// The line under a cut list of `n` conflict copies.
+#[must_use]
+pub fn left_out(n: usize) -> Option<String> {
+    n.checked_sub(COPY_ROWS)
+        .filter(|m| *m > 0)
+        .map(|m| format!("{m} more not listed"))
+}
 
 /// The Status page model.
 #[derive(Debug, Default)]
@@ -51,7 +63,7 @@ fn kv<'a>(k: &'a str, v: String, t: Tokens) -> Element<'a, Message> {
 }
 
 /// The page.
-pub fn view(s: &StatusPage, t: Tokens) -> Element<'_, Message> {
+pub fn view<'a>(s: &'a StatusPage, host: &'a HostState, t: Tokens) -> Element<'a, Message> {
     let refresh = button(crate::theme::control_label(
         if s.loading {
             "Refreshing…"
@@ -104,6 +116,23 @@ pub fn view(s: &StatusPage, t: Tokens) -> Element<'_, Message> {
             col = col.push(text("loading…").size(13).color(t.text_faint.to_color()));
         }
         None => {}
+    }
+    for (k, v) in status_rows(host, now_s(), &chrono::Local) {
+        col = col.push(kv(k, v, t));
+    }
+    if !host.copies.is_empty() {
+        col = col.push(text("Conflict copies").size(14).color(t.heading.to_color()));
+        for path in host.copies.iter().take(COPY_ROWS) {
+            col = col.push(
+                button(text(path.as_str()).size(13))
+                    .padding(0)
+                    .style(button::text)
+                    .on_press(Message::Host(HostMsg::Open(path.clone()))),
+            );
+        }
+        if let Some(more) = left_out(host.copies.len()) {
+            col = col.push(text(more).size(13).color(t.text_faint.to_color()));
+        }
     }
     if !s.unrouted.is_empty() {
         col = col.push(

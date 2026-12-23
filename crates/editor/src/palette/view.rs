@@ -5,7 +5,7 @@ use iced::widget::{button, column, pick_list, row, text, text_editor, toggler};
 use iced::{Element, Length};
 
 use super::prompt::{ParamValue, Prompt};
-use super::{INPUT_ID, Palette, PromptMsg, SHOWN};
+use super::{EntryId, INPUT_ID, Palette, PromptMsg, SHOWN};
 use crate::message::{Message, PaletteMsg};
 use crate::theme::Tokens;
 
@@ -116,8 +116,14 @@ pub fn view<'a>(p: &'a Palette, t: Tokens) -> Element<'a, Message> {
     for (row_i, &i) in p.results.iter().take(SHOWN).enumerate() {
         let Some(e) = p.entries.get(i) else { continue };
         let mut title = text(e.title.as_str()).size(14);
+        // A replica refuses a hub-only action: it stays listed, dimmed.
+        let dimmed =
+            matches!(&e.id, EntryId::Action(id) if p.action(id).is_some_and(|a| a.hub_only));
+        // The accent colour is the only mark of the selected row, so it wins over the dimming.
         if row_i == p.selected {
             title = title.color(t.accent_text.to_color());
+        } else if dimmed {
+            title = title.color(t.text_faint.to_color());
         }
         let hint = p.hints.get(i).cloned().flatten().unwrap_or_default();
         let hint_color = if !hint.is_empty() && p.query.trim().to_lowercase() == hint {

@@ -114,7 +114,19 @@ pub struct Search {
     pub seq: u64,
     pub results: Vec<SearchHit>,
     pub error: Option<String>,
+    /// The shown results are those of the local text index (a replica without its hub).
+    pub offline: bool,
 }
+
+/// The hits of one search and where they came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub hits: Vec<SearchHit>,
+    pub offline: bool,
+}
+
+/// The line above the results of an offline search.
+pub const SEARCH_OFFLINE: &str = "hub not reachable: results of the local text index";
 
 /// Panel state.
 #[derive(Default)]
@@ -229,25 +241,24 @@ pub fn load_backlinks(d: &dyn DaemonClient, path: &str) -> Result<Vec<Backlink>,
 /// Hybrid search through the daemon's `search` request, at most `limit` hits (blocking: runs
 /// off the UI thread; plan semsearch-crate WP-4). The editor never opens the search index, and
 /// there is no fallback to `index.db`: a daemon that cannot answer is [`SEARCH_UNAVAILABLE`].
-pub fn run_search(
-    d: &dyn DaemonClient,
-    input: &str,
-    limit: usize,
-) -> Result<Vec<SearchHit>, String> {
+pub fn run_search(d: &dyn DaemonClient, input: &str, limit: usize) -> Result<Found, String> {
     if input.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok(Found::default());
     }
     let limit = u32::try_from(limit).unwrap_or(u32::MAX);
     match d.search(input, limit) {
-        Ok(r) => Ok(r
-            .hits
-            .into_iter()
-            .map(|h| SearchHit {
-                path: h.path,
-                heading: h.heading,
-                snippet: snippet(&h.snippet.split_whitespace().collect::<Vec<_>>().join(" ")),
-            })
-            .collect()),
+        Ok(r) => Ok(Found {
+            offline: r.offline,
+            hits: r
+                .hits
+                .into_iter()
+                .map(|h| SearchHit {
+                    path: h.path,
+                    heading: h.heading,
+                    snippet: snippet(&h.snippet.split_whitespace().collect::<Vec<_>>().join(" ")),
+                })
+                .collect(),
+        }),
         Err(DaemonError::Disconnected | DaemonError::Io(_)) => Err(SEARCH_UNAVAILABLE.to_owned()),
         Err(e) => Err(format!("search failed: {e}")),
     }
@@ -502,6 +513,7 @@ pub fn update(
             p.search.query.clear();
             p.search.results.clear();
             p.search.error = None;
+            p.search.offline = false;
             // Invalidate any in-flight debounce/result for the old query.
             p.search.seq += 1;
             Effect::FocusSearchModal
@@ -541,6 +553,7 @@ pub fn update(
             let q = p.search.query.clone();
             if q.trim().is_empty() {
                 p.search.results.clear();
+                p.search.offline = false;
                 return Effect::None;
             }
             if !has_daemon {
@@ -553,7 +566,8 @@ pub fn update(
             if seq == p.search.seq {
                 match result {
                     Ok(r) => {
-                        p.search.results = r;
+                        p.search.results = r.hits;
+                        p.search.offline = r.offline;
                         p.search.error = None;
                     }
                     Err(e) => p.search.error = Some(e),
@@ -904,30 +918,35 @@ pub fn search_view<'a>(p: &'a Panels, t: Tokens, id: &'static str) -> Element<'a
     if let Some(e) = &p.search.error {
         c = c.push(text(e.as_str()).size(12).color(t.warn_text.to_color()));
     }
+    if p.search.offline {
+        c = c.push(text(SEARCH_OFFLINE).size(12).color(t.text_faint.to_color()));
+    }
     c.push(
         VirtualList::new(&p.search.results, ROW2, p.window(ListId::Search), |w| {
             pm(PanelsMsg::Scrolled(ListId::Search, w))
         })
         .view(move |_, h| {
-            button(column![
-                row![
-                    text(h.path.as_str())
-                        .size(13)
-                        .color(t.accent_text.to_color()),
-                    text(h.heading.as_str())
-                        .size(12)
-                        .color(t.text_dim.to_color()),
-                ]
-                .spacing(6),
-                text(h.snippet.as_str())
+            let head = row![
+                text(h.path.as_str())
+                    .size(13)
+                    .color(t.accent_text.to_color()),
+                text(h.heading.as_str())
                     .size(12)
                     .color(t.text_dim.to_color()),
-            ])
-            .style(button::text)
-            .padding(1)
-            .height(ROW2)
-            .on_press(pm(PanelsMsg::Open(h.path.clone())))
-            .into()
+            ]
+            .spacing(6);
+            // An offline hit has no snippet: no empty second line.
+            let snippet = (!h.snippet.is_empty()).then(|| {
+                text(h.snippet.as_str())
+                    .size(12)
+                    .color(t.text_dim.to_color())
+            });
+            button(column![head].push(snippet))
+                .style(button::text)
+                .padding(1)
+                .height(ROW2)
+                .on_press(pm(PanelsMsg::Open(h.path.clone())))
+                .into()
         }),
     )
     .into()

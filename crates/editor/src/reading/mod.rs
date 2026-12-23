@@ -38,7 +38,7 @@ use editor_model::visible::VisRun;
 use iced::{Element, Subscription, Task};
 
 use crate::app::{Docs, OpenDoc};
-use crate::daemon::DaemonClient;
+use crate::daemon::{DaemonClient, DaemonError};
 use crate::image_cache::{self, ImageCache};
 use crate::message::{CopyFeedback, Message, ReadingMsg};
 use crate::source::SourceBuffer;
@@ -518,8 +518,9 @@ impl ReadingStore {
     }
 
     /// Plan round-24 WP-3: requests vault image `key`'s description once per session, on the
-    /// blocking pool (an error, incl. an old daemon's method-not-found, caches "none").
-    fn describe_task(&mut self, d: &Arc<dyn DaemonClient>, key: &str) -> Task<Message> {
+    /// blocking pool. An error, incl. an old daemon's method-not-found, caches "none"; a replica
+    /// without its hub is not remembered ([`description_answer`]).
+    pub(crate) fn describe_task(&mut self, d: &Arc<dyn DaemonClient>, key: &str) -> Task<Message> {
         if self.descriptions.contains_key(key) {
             return Task::none();
         }
@@ -531,20 +532,28 @@ impl ReadingStore {
             async move {
                 tokio::task::spawn_blocking(move || d.image_description(&k))
                     .await
-                    .ok()
-                    .and_then(|r| {
-                        r.map_err(|e| tracing::debug!(error = %e, "image_description dropped"))
-                            .ok()
-                    })
-                    .flatten()
+                    .unwrap_or_else(|e| Err(DaemonError::Protocol(e.to_string())))
             },
-            move |narrative| {
-                Message::Reading(ReadingMsg::ImageDescribed {
-                    key: key.clone(),
-                    narrative,
-                })
-            },
+            move |r| Message::Reading(description_answer(key.clone(), r)),
         )
+    }
+}
+
+/// The message for an `image_description` answer about `key`.
+pub(crate) fn description_answer(
+    key: String,
+    r: crate::daemon::Result<Option<String>>,
+) -> ReadingMsg {
+    match r {
+        Ok(narrative) => ReadingMsg::ImageDescribed { key, narrative },
+        Err(e) if crate::daemon::is_unavailable(&e) => ReadingMsg::ImageUnavailable { key },
+        Err(e) => {
+            tracing::debug!(error = %e, "image_description dropped");
+            ReadingMsg::ImageDescribed {
+                key,
+                narrative: None,
+            }
+        }
     }
 }
 
@@ -779,6 +788,9 @@ fn update_store(
         }
         ReadingMsg::ImageDescribed { key, narrative } => {
             store.descriptions.insert(key, narrative);
+        }
+        ReadingMsg::ImageUnavailable { key } => {
+            store.descriptions.remove(&key);
         }
         ReadingMsg::ImageHidden {
             tab,

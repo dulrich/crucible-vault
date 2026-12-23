@@ -268,7 +268,10 @@ impl App {
                         self.refresh_bookmark_missing();
                     }
                     Notification::OpenRequested { path } => self.open(&path),
-                    Notification::ViewsInvalidated { view_ids } => self.views.invalidate(&view_ids),
+                    Notification::ViewsInvalidated { view_ids } => {
+                        self.views.invalidate(&view_ids);
+                        return self.host_invalidated();
+                    }
                     Notification::ConfigReloaded { errors } => {
                         self.palette.invalidate();
                         self.settings.route_reload_errors(&errors);

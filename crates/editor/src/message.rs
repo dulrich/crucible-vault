@@ -32,6 +32,8 @@ pub enum Message {
     Removals(RemovalsMsg),
     /// Plan intake-stage-jobs WP-7: the focused intake note's stage chip.
     IntakeChip(IntakeChipMsg),
+    /// Plan multi-host-replica WP-8: the daemon's host state (`app/host.rs`).
+    Host(HostMsg),
     Explorer(ExplorerMsg),
     Switcher(SwitcherMsg),
     Palette(PaletteMsg),
@@ -275,6 +277,22 @@ pub enum IntakeChipMsg {
     },
 }
 
+/// Plan multi-host-replica WP-8: the daemon's host state (`app/host.rs`).
+#[derive(Debug, Clone)]
+pub enum HostMsg {
+    /// A fetch of the connection at `epoch` finished (`Err`: the last answer stays).
+    Loaded {
+        epoch: u64,
+        result: Result<crate::app::host::HostAnswer, String>,
+    },
+    /// The replica's refresh tick.
+    Tick,
+    /// The status item's click: Settings → Status.
+    OpenStatus,
+    /// A conflict copy's row.
+    Open(String),
+}
+
 /// Plan intake-removals-sources-rescan WP-6: removal review (palette commands, daemon answers).
 #[derive(Debug, Clone)]
 pub enum RemovalsMsg {
@@ -352,6 +370,8 @@ pub enum ReadingMsg {
         key: String,
         narrative: Option<String>,
     },
+    /// The hub was not reachable for vault image `key`'s description: nothing is remembered.
+    ImageUnavailable { key: String },
     /// A host-note task checkbox was clicked: toggle the box at source `line` of `path`.
     ToggleTask { path: String, line: usize },
     /// plan usability-sprint-captures-links WP-4: a frontmatter boolean checkbox was clicked:
@@ -533,7 +553,7 @@ pub enum PanelsMsg {
     SearchDue(u64),
     SearchDone {
         seq: u64,
-        result: Result<Vec<crate::panels::SearchHit>, String>,
+        result: Result<crate::panels::Found, String>,
     },
     Scrolled(crate::panels::ListId, ListWindow),
     /// Plan round-12-feedback-todos WP-7: a `possible-duplicate` button — run `dupes-resolve`

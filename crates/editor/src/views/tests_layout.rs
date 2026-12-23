@@ -22,6 +22,7 @@ fn dec(cols: Vec<Column>, rows: Vec<Vec<Cell>>) -> Decoded {
         max_height: None,
         open_lines: None,
         select_by: None,
+        stale_since_ms: None,
     }
 }
 

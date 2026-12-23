@@ -35,6 +35,7 @@ mod config;
 mod connection;
 mod files;
 mod holds;
+pub mod host;
 mod identity;
 mod image_tab;
 pub mod intake_chip;
@@ -598,6 +599,8 @@ pub struct App {
     req_seq: u64,
     /// Plan intake-stage-jobs WP-7: the focused intake note's stage chip.
     pub intake_chip: intake_chip::IntakeChip,
+    /// Plan multi-host-replica WP-8: the daemon's role, sync, hub and the conflict copies.
+    pub host: host::HostState,
 }
 
 /// A quit in progress: the saves it waits on, and whether one failed.
@@ -737,6 +740,7 @@ impl App {
             opening: settle::Opening::new(),
             req_seq: 0,
             intake_chip: intake_chip::IntakeChip::default(),
+            host: host::HostState::default(),
         };
         // Plan round-17 WP-6: the restored section; a panel section makes the panels live.
         if let Some(s) = app.ui.side.0 {

@@ -37,6 +37,8 @@ pub struct Decoded {
     pub open_lines: Option<Vec<usize>>,
     /// Plan round-13 WP-4: the view's `select_by` property (`None` = not selectable).
     pub select_by: Option<String>,
+    /// A replica without its hub repeats an earlier result: when that was made.
+    pub stale_since_ms: Option<i64>,
 }
 
 /// Plan round-9-feedback-todos WP-5: the indices into `lines` that stay visible with "Only
@@ -102,6 +104,7 @@ pub fn decode(v: &Value) -> Result<Decoded, DecodeError> {
         max_height: r.max_height,
         open_lines,
         select_by: r.select_by,
+        stale_since_ms: r.stale_since_ms,
     })
 }
 

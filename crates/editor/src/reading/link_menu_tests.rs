@@ -143,6 +143,7 @@ fn selection_action_gets_reading_selection_and_split_recency() {
             params: vec![],
             needs: vec![cv_protocol::ContextNeed::Selection],
             durable: false,
+            hub_only: false,
         },
         Arc::new(move |p: &RunActionParams| {
             rec.lock().expect("lock").push(p.context.selection.clone());

@@ -254,11 +254,23 @@ impl App {
         self.palette.invalidate();
         self.palette.loading = false;
         let fetch = self.fetch_actions();
+        // Before the page refresh, so that its host fetch waits for this one.
+        let host = self.fetch_host_anew();
         let status = self.refresh_status_if_open();
         let ids = self.docs.ids();
         let saves: Vec<Task<Message>> = ids.into_iter().map(|i| self.resync_doc(i)).collect();
         let memory = self.send_memory_report();
-        Task::batch([released, fetch, status, memory].into_iter().chain(saves))
+        Task::batch(
+            [released, fetch, status, memory, host]
+                .into_iter()
+                .chain(saves),
+        )
+    }
+
+    /// What the first connection starts with: the memory report and the host state.
+    pub fn boot_task(&mut self) -> Task<Message> {
+        let memory = self.send_memory_report();
+        Task::batch([memory, self.fetch_host()])
     }
 
     /// Sends a `memory_report` to the daemon (plan memory-instrumentation-and-reduction WP-M2):

@@ -183,6 +183,22 @@ async fn a_replica_refuses_hub_work_and_keeps_local_work() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_list_marks_the_refused_actions_on_a_replica_only() {
+    let mut hub = replica_env();
+    hub.vars.remove("CV_ROLE");
+    for (env, replica) in [(replica_env(), true), (hub, false)] {
+        let d = start(&env, Arc::new(Recording(Arc::default()))).await;
+        let listed = env.client().request(Request::ActionsList).unwrap();
+        let listed: Vec<cv_protocol::ActionInfo> = serde_json::from_value(listed).unwrap();
+        let hub_only = |id: &str| listed.iter().find(|a| a.id == id).unwrap().hub_only;
+        assert_eq!(hub_only("track-youtube"), replica);
+        assert_eq!(hub_only("localize-vault-sweep"), replica);
+        assert!(!hub_only("lint-note"));
+        d.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_hub_job_fails_before_its_first_step_and_records_nothing() {
     let env = replica_env();
     let (id, jobs) = {

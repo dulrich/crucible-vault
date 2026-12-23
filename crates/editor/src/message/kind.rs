@@ -2,8 +2,8 @@
 //! completion / passive tracking message ([`MsgKind::Completion`]).
 
 use super::{
-    ExplorerMsg, FindMsg, IntakeChipMsg, Message, MsgKind, NavMsg, PaletteMsg, PanelsMsg, PanesMsg,
-    ReadingMsg, RemovalsMsg, SourceMsg, SwitcherMsg, TabsMsg, ViewsMsg,
+    ExplorerMsg, FindMsg, HostMsg, IntakeChipMsg, Message, MsgKind, NavMsg, PaletteMsg, PanelsMsg,
+    PanesMsg, ReadingMsg, RemovalsMsg, SourceMsg, SwitcherMsg, TabsMsg, ViewsMsg,
 };
 
 impl IntakeChipMsg {
@@ -11,6 +11,15 @@ impl IntakeChipMsg {
         match self {
             Self::Retry => MsgKind::Input,
             Self::Loaded { .. } | Self::Tick | Self::Retried { .. } => MsgKind::Completion,
+        }
+    }
+}
+
+impl HostMsg {
+    pub fn kind(&self) -> MsgKind {
+        match self {
+            Self::OpenStatus | Self::Open(_) => MsgKind::Input,
+            Self::Loaded { .. } | Self::Tick => MsgKind::Completion,
         }
     }
 }
@@ -105,6 +114,7 @@ impl Message {
             Self::Reading(m) => m.kind(),
             Self::Removals(m) => m.kind(),
             Self::IntakeChip(m) => m.kind(),
+            Self::Host(m) => m.kind(),
             Self::Explorer(m) => m.kind(),
             Self::Palette(m) => m.kind(),
             Self::Panels(m) => m.kind(),
@@ -142,6 +152,7 @@ impl ReadingMsg {
             | Self::ImageShown { .. }
             | Self::ImageHidden { .. }
             | Self::ImageDescribed { .. }
+            | Self::ImageUnavailable { .. }
             | Self::SelectDone { .. }
             | Self::CodeCopiedDone { .. } => MsgKind::Completion,
             Self::CycleMode

@@ -5,6 +5,7 @@ use iced::widget::{Space, button, column, container, row, text};
 use iced::{Element, Length, Theme};
 
 use super::{ConfigFile, LoadState, Section, Settings, SettingsMsg, body_scroll_id, pages, status};
+use crate::app::host::HostState;
 use crate::icons::Icon;
 use crate::message::Message;
 use crate::theme::Tokens;
@@ -14,7 +15,12 @@ fn msg(m: SettingsMsg) -> Message {
 }
 
 /// The rail + page.
-pub fn view<'a>(s: &'a Settings, paths: &'a [String], t: Tokens) -> Element<'a, Message> {
+pub fn view<'a>(
+    s: &'a Settings,
+    host: &'a HostState,
+    paths: &'a [String],
+    t: Tokens,
+) -> Element<'a, Message> {
     let mut rail = column![].spacing(2).width(Length::Fixed(220.0));
     for sec in Section::ALL {
         if let Some(g) = sec.group() {
@@ -56,7 +62,7 @@ pub fn view<'a>(s: &'a Settings, paths: &'a [String], t: Tokens) -> Element<'a, 
     let rail = container(rail)
         .padding(1)
         .style(crate::theme::seg_group_style(t));
-    let body = crate::theme::gutter_scroll(container(page(s, paths, t)).padding([0, 16]))
+    let body = crate::theme::gutter_scroll(container(page(s, host, paths, t)).padding([0, 16]))
         .id(body_scroll_id(s.section))
         .on_scroll({
             let sec = s.section;
@@ -76,9 +82,14 @@ pub fn view<'a>(s: &'a Settings, paths: &'a [String], t: Tokens) -> Element<'a, 
 
 /// One section's page (view build timed like `sync_buffers`: `CV_EDITOR_TRACE` debug line
 /// when it takes ≥1 ms).
-pub fn page<'a>(s: &'a Settings, paths: &'a [String], t: Tokens) -> Element<'a, Message> {
+pub fn page<'a>(
+    s: &'a Settings,
+    host: &'a HostState,
+    paths: &'a [String],
+    t: Tokens,
+) -> Element<'a, Message> {
     let t0 = std::time::Instant::now();
-    let el = page_inner(s, paths, t);
+    let el = page_inner(s, host, paths, t);
     let ms = t0.elapsed().as_secs_f64() * 1e3;
     if ms >= 1.0 {
         tracing::debug!(
@@ -94,11 +105,16 @@ fn sec_file(s: &Settings) -> Option<&ConfigFile> {
     s.section.file().and_then(|p| s.file(p))
 }
 
-fn page_inner<'a>(s: &'a Settings, paths: &'a [String], t: Tokens) -> Element<'a, Message> {
+fn page_inner<'a>(
+    s: &'a Settings,
+    host: &'a HostState,
+    paths: &'a [String],
+    t: Tokens,
+) -> Element<'a, Message> {
     let cx = pages::PageCx { s, paths, t };
     let heading = text(s.section.label()).size(20).color(t.heading.to_color());
     let body: Element<'a, Message> = match s.section {
-        Section::Status => status::view(&s.status, t),
+        Section::Status => status::view(&s.status, host, t),
         Section::Hotkeys => pages::hotkeys::view(cx),
         Section::Views => pages::views::view(cx),
         Section::Sources => match sec_file(s) {

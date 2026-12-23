@@ -296,6 +296,10 @@ impl DaemonClient for SocketDaemon {
         }
     }
 
+    fn learned_hosts(&self) -> Result<Vec<cv_protocol::LearnedHost>> {
+        Ok(self.call::<m::LearnedHosts>(())?.hosts)
+    }
+
     fn propose_source(&self, id: NoteId) -> Result<cv_protocol::ProposeSourceResult> {
         self.call::<m::ProposeSource>(cv_protocol::ProposeSourceParams { id })
     }

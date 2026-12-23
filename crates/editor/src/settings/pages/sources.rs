@@ -48,7 +48,9 @@ pub struct SourcesState {
     /// sources-publication-model WP-7).
     pub from_note: Option<super::sources_propose::FromNote>,
     /// The learned publication hosts, listed read-only (plan intake-foundations WP-3).
-    pub learned: Vec<cv_state::LearnedHost>,
+    pub learned: Vec<cv_protocol::LearnedHost>,
+    /// The last read failed for want of the hub.
+    pub hub_unreachable: bool,
 }
 
 /// Sources page messages (wrapped in [`SettingsMsg::Sources`]).
@@ -428,10 +430,13 @@ fn badge<'a>(label: &'static str, t: theme::Tokens) -> Element<'a, Message> {
     text(label).size(11).color(t.text_faint.to_color()).into()
 }
 
+/// The line above the learned hosts a replica could not refresh.
+pub const LEARNED_UNREACHABLE: &str = "hub not reachable: learned hosts not refreshed";
+
 /// The learned hosts grouped per publication (publications and hosts sorted), for the read-only
 /// list (plan intake-foundations WP-3).
 #[must_use]
-pub fn learned_by_publication(rows: &[cv_state::LearnedHost]) -> Vec<(String, Vec<String>)> {
+pub fn learned_by_publication(rows: &[cv_protocol::LearnedHost]) -> Vec<(String, Vec<String>)> {
     let mut m: std::collections::BTreeMap<&str, Vec<String>> = std::collections::BTreeMap::new();
     for h in rows {
         m.entry(h.publication.as_str())
@@ -448,7 +453,7 @@ pub fn learned_by_publication(rows: &[cv_state::LearnedHost]) -> Vec<(String, Ve
 }
 
 /// The read-only "Learned hosts" list: one line per publication, no edit or delete control.
-fn learned_view<'a>(rows: &[cv_state::LearnedHost], t: theme::Tokens) -> Element<'a, Message> {
+fn learned_view<'a>(rows: &[cv_protocol::LearnedHost], t: theme::Tokens) -> Element<'a, Message> {
     let groups = learned_by_publication(rows);
     if groups.is_empty() {
         return Space::new().into();
@@ -532,6 +537,13 @@ fn overview_view<'a>(cx: PageCx<'a>, f: &'a ConfigFile) -> Element<'a, Message> 
                 col = col.push(widgets::render(rows, rcx(cx, f)));
             }
         }
+    }
+    if cx.s.sources.hub_unreachable {
+        col = col.push(
+            text(LEARNED_UNREACHABLE)
+                .size(12)
+                .color(t.warn_text.to_color()),
+        );
     }
     col = col.push(learned_view(&cx.s.sources.learned, t));
     let len = doc.len(&Path::root().key("publication"));

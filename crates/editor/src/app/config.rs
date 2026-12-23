@@ -450,10 +450,13 @@ impl App {
             return Task::none();
         }
         self.settings.status.loading = true;
-        self.rpc(
+        let page = self.rpc(
             |d| d.status().map_err(|e| e.to_string()),
             |r| Message::Settings(SettingsMsg::StatusLoaded(r)),
-        )
+        );
+        // The conflict list and the replica rows come from the host state: refresh them with the
+        // page, on any host.
+        Task::batch([page, self.fetch_host()])
     }
 
     /// Plan round-13 WP-2: Tab traversal is live only while the focused pane shows Settings and no
@@ -505,7 +508,7 @@ impl App {
     }
 
     pub(super) fn update_settings(&mut self, m: crate::settings::SettingsMsg) -> Task<Message> {
-        use crate::settings::SettingsMsg;
+        use crate::settings::{LearnedHosts, SettingsMsg};
         match m {
             SettingsMsg::Open => {
                 self.open_singleton(TabKind::Settings, self.focus);
@@ -603,7 +606,13 @@ impl App {
             SettingsMsg::CreateSourceFromNote => return self.create_source_from_note(),
             SettingsMsg::SourceProposed(r) => return self.source_proposed(r),
             SettingsMsg::LearnedHostsLoaded(r) => match r {
-                Ok(v) => self.settings.sources.learned = v,
+                Ok(LearnedHosts::Known(v)) => {
+                    self.settings.sources.learned = v;
+                    self.settings.sources.hub_unreachable = false;
+                }
+                Ok(LearnedHosts::HubUnreachable) => {
+                    self.settings.sources.hub_unreachable = true;
+                }
                 Err(e) => tracing::warn!(error = %e, "learned hosts unreadable"),
             },
         }
@@ -614,7 +623,7 @@ impl App {
     fn fetch_learned_hosts(&mut self) -> Task<Message> {
         use crate::settings::SettingsMsg;
         self.rpc(
-            |d| crate::daemon::learned_hosts(d.state_db()).map_err(|e| e.to_string()),
+            |d| crate::settings::learned_answer(d.learned_hosts()),
             |r| Message::Settings(SettingsMsg::LearnedHostsLoaded(r)),
         )
     }

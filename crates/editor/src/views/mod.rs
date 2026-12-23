@@ -209,15 +209,21 @@ fn result_view<'a>(
     };
     let count = open.map_or(d.lines.len(), <[usize]>::len);
     let lengths = column_lengths(d, scale);
-    let mut items: Vec<Element<'a, Message>> = d
-        .notices
-        .iter()
-        .map(|n| {
+    let stale = d.stale_since_ms.map(|ms| {
+        Element::from(
+            text(crate::app::host::stale_line(ms, &chrono::Local))
+                .size(px(12.0, scale))
+                .color(t.warn_text.to_color()),
+        )
+    });
+    let mut items: Vec<Element<'a, Message>> = stale
+        .into_iter()
+        .chain(d.notices.iter().map(|n| {
             text(n.clone())
                 .size(px(12.0, scale))
                 .color(t.text_faint.to_color())
                 .into()
-        })
+        }))
         .collect();
     if d.kind != Kind::Tasks && !d.columns.is_empty() {
         items.push(

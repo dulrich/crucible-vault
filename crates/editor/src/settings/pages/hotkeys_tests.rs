@@ -83,6 +83,7 @@ fn info(id: &str, keys: &[&str]) -> ActionInfo {
         params: vec![],
         needs: vec![],
         durable: false,
+        hub_only: false,
     }
 }
 

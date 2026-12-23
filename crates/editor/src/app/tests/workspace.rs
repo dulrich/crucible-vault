@@ -298,6 +298,7 @@ pub(super) fn register_create(d: &Arc<FakeDaemon>) {
             params: vec![],
             needs: vec![],
             durable: false,
+            hub_only: false,
         },
         Arc::new(move |p: &RunActionParams| {
             let path = p
@@ -420,6 +421,7 @@ fn register_period(d: &Arc<FakeDaemon>, materialize: bool) -> Arc<Mutex<Vec<(Str
             params: vec![],
             needs: vec![],
             durable: false,
+            hub_only: false,
         },
         Arc::new(move |p: &RunActionParams| {
             let get = |k: &str| {

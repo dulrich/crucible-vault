@@ -336,6 +336,7 @@ fn hidden_ids_leave_the_palette_list() {
         params: vec![],
         needs: vec![],
         durable: false,
+        hub_only: false,
     };
     let all = build_entries(std::slice::from_ref(&action));
     let shown = visible_entries(all.clone(), &["quit".into(), "my.action".into()]);

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cv_protocol::{
-    IntakeRetryResult, JobState, NextFoldNoteParams, NextFoldNoteResult, ResolveRemovalsParams,
-    ResolveRemovalsResult, SearchResult, ViewResult,
+    IntakeRetryResult, JobState, LearnedHost, NextFoldNoteParams, NextFoldNoteResult,
+    ResolveRemovalsParams, ResolveRemovalsResult, SearchResult, StatusResult, ViewResult,
 };
 
 use super::{DaemonError, FakeDaemon, Notification, Result, RunActionParams, emit, terminal};
@@ -57,6 +57,16 @@ pub(super) struct Script {
     /// path answers `NOT_FOUND`, not an intake note) and every asked path.
     stages_replies: BTreeMap<String, cv_protocol::NoteStagesResult>,
     stages_calls: Vec<String>,
+    /// Plan multi-host-replica WP-8: the scripted `status` answer (`None`: a hub-less default)
+    /// and how often it was asked.
+    pub(super) status_reply: Option<std::result::Result<StatusResult, i64>>,
+    pub(super) host_status_calls: usize,
+    /// The scripted `learned_hosts` answer, `Err` = a JSON-RPC code (`None`: the fake's own
+    /// `state.db`).
+    pub(super) learned_reply: Option<std::result::Result<Vec<LearnedHost>, i64>>,
+    /// The scripted `image_description` answer per path, and every asked path.
+    pub(super) description_replies: BTreeMap<String, std::result::Result<Option<String>, i64>>,
+    pub(super) description_calls: Vec<String>,
 }
 
 impl Script {
@@ -88,6 +98,11 @@ impl Script {
             retry_calls: Vec::new(),
             stages_replies: BTreeMap::new(),
             stages_calls: Vec::new(),
+            status_reply: None,
+            host_status_calls: 0,
+            learned_reply: None,
+            description_replies: BTreeMap::new(),
+            description_calls: Vec::new(),
         }
     }
 
@@ -366,5 +381,46 @@ impl FakeDaemon {
     /// Every `note_stages` path so far, in order.
     pub fn stages_calls(&self) -> Result<Vec<String>> {
         Ok(self.lock()?.script.stages_calls.clone())
+    }
+
+    /// Scripts the `status` answer, `Err` = a JSON-RPC code (`None`: the default, with no role).
+    pub fn set_status_reply(
+        &self,
+        r: Option<std::result::Result<StatusResult, i64>>,
+    ) -> Result<()> {
+        self.lock()?.script.status_reply = r;
+        Ok(())
+    }
+
+    /// How often `status` was asked.
+    pub fn host_status_calls(&self) -> Result<usize> {
+        Ok(self.lock()?.script.host_status_calls)
+    }
+
+    /// Scripts the `learned_hosts` answer, `Err` = a JSON-RPC code.
+    pub fn set_learned_reply(
+        &self,
+        r: Option<std::result::Result<Vec<LearnedHost>, i64>>,
+    ) -> Result<()> {
+        self.lock()?.script.learned_reply = r;
+        Ok(())
+    }
+
+    /// Scripts the `image_description` answer for `path`, `Err` = a JSON-RPC code.
+    pub fn set_description_reply(
+        &self,
+        path: &str,
+        r: std::result::Result<Option<String>, i64>,
+    ) -> Result<()> {
+        self.lock()?
+            .script
+            .description_replies
+            .insert(path.to_owned(), r);
+        Ok(())
+    }
+
+    /// Every `image_description` path so far, in order.
+    pub fn description_calls(&self) -> Result<Vec<String>> {
+        Ok(self.lock()?.script.description_calls.clone())
     }
 }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::decode::{Decoded, decode};
+use super::decode::{Decoded, Line, decode};
 use super::{Key, list_id};
 use crate::message::ViewsMsg;
 use crate::ui_state::{ViewSortPref, view_sort_key};
@@ -112,6 +112,28 @@ impl ViewStore {
             .any(|((_, h), e)| h.as_deref() == Some(host) && e.is_select_ready())
     }
 
+    /// Whether the tracker row `key` shows only in repeated results (a replica without its
+    /// hub), so its status cannot be set.
+    pub fn row_is_read_only(&self, key: &str) -> bool {
+        let shows = |d: &Decoded| {
+            d.lines
+                .iter()
+                .any(|l| matches!(l, Line::Row(r) if r.key.as_deref() == Some(key)))
+        };
+        let mut repeated = false;
+        for e in self.entries.values() {
+            if let State::Ready(d) = &e.state
+                && shows(d)
+            {
+                if d.stale_since_ms.is_none() {
+                    return false;
+                }
+                repeated = true;
+            }
+        }
+        repeated
+    }
+
     /// WP-R3 (review E10): marks the entry at `key` stale and bumps its epoch (a shown fence asks
     /// again). `Loaded` re-bumps the epoch of a stale entry, so an in-flight run is covered too.
     fn invalidate_entry(&mut self, key: &Key) {
@@ -194,6 +216,9 @@ impl ViewStore {
             .collect()
     }
 }
+
+/// The end of a forwarded change's error when it was sent before the hub link failed.
+const UNCONFIRMED: &str = "the change is not confirmed and may have been made";
 
 /// What the app must do after [`update`].
 #[derive(Debug, Clone, PartialEq)]
@@ -331,13 +356,27 @@ pub fn update(store: &mut ViewStore, m: ViewsMsg) -> Effect {
             Effect::None
         }
         ViewsMsg::Open { path, line } => Effect::Open { path, line },
+        // Also for a menu that was open when the result went stale.
+        ViewsMsg::SetStatus { key, .. } if store.row_is_read_only(&key) => {
+            Effect::Notice("hub not reachable: the status cannot be changed".into())
+        }
         ViewsMsg::SetStatus { key, status } => match views::result::TrackerKey::decode(&key) {
             Some(key) => Effect::SetStatus { key, status },
             None => Effect::Notice("status toggle: malformed row key".into()),
         },
         // Success needs nothing: the refresh arrives as `views_invalidated`.
         ViewsMsg::StatusSet(Ok(())) => Effect::None,
-        ViewsMsg::StatusSet(Err(e)) => Effect::Notice(format!("status change failed: {e}")),
+        ViewsMsg::StatusSet(Err(e)) => {
+            let failed = format!("status change failed: {e}");
+            Effect::Notice(if e.ends_with(UNCONFIRMED) {
+                // The row may or may not have changed: ask the views again, and lead with
+                // that, since the status bar cuts a long notice.
+                store.invalidate(&[]);
+                format!("not confirmed, may have been made: {failed}")
+            } else {
+                failed
+            })
+        }
         ViewsMsg::SetBool { path, key, value } => Effect::SetBool { path, key, value },
         // Success needs nothing: the refresh arrives with the file change.
         ViewsMsg::BoolSet(Ok(())) => Effect::None,

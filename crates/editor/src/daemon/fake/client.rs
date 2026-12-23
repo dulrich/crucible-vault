@@ -214,7 +214,11 @@ impl DaemonClient for FakeDaemon {
     }
 
     fn status(&self) -> Result<StatusResult> {
-        let g = self.lock()?;
+        let mut g = self.lock()?;
+        g.script.host_status_calls += 1;
+        if let Some(r) = &g.script.status_reply {
+            return r.clone().map_err(|code| scripted_error(code, "status"));
+        }
         Ok(StatusResult {
             hub: None,
             generation: g.index.generation()?,
@@ -229,6 +233,36 @@ impl DaemonClient for FakeDaemon {
             role: None,
             sync: None,
         })
+    }
+
+    fn learned_hosts(&self) -> Result<Vec<cv_protocol::LearnedHost>> {
+        let g = self.lock()?;
+        if let Some(r) = &g.script.learned_reply {
+            return r
+                .clone()
+                .map_err(|code| scripted_error(code, "learned_hosts"));
+        }
+        Ok(g.ids
+            .learned_hosts()?
+            .into_iter()
+            .map(|h| cv_protocol::LearnedHost {
+                host: h.host,
+                publication: h.publication,
+                first_ms: h.first_ms,
+                evidence: h.evidence,
+            })
+            .collect())
+    }
+
+    fn image_description(&self, path: &str) -> Result<Option<String>> {
+        let mut g = self.lock()?;
+        g.script.description_calls.push(path.to_owned());
+        match g.script.description_replies.get(path) {
+            Some(r) => r
+                .clone()
+                .map_err(|code| scripted_error(code, "image_description")),
+            None => Ok(None),
+        }
     }
 
     fn views_list(&self) -> Result<ViewsListResult> {
@@ -347,4 +381,13 @@ impl DaemonClient for FakeDaemon {
     fn state_db(&self) -> &Path {
         &self.state_db
     }
+}
+
+/// A scripted failure with JSON-RPC `code`.
+fn scripted_error(code: i64, method: &str) -> DaemonError {
+    DaemonError::Rpc(cv_protocol::RpcError {
+        code,
+        message: format!("scripted failure of {method}"),
+        data: None,
+    })
 }

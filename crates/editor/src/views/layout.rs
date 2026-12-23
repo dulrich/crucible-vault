@@ -238,7 +238,12 @@ pub(super) fn line_inner<'a>(
                         if let Some((checked, msg)) = checkbox_cell(r, &d.columns, i) {
                             status_box(if checked { 'x' } else { ' ' }, Some(msg), None, t, scale)
                         } else if let Some(st) = status_cell(r, &d.columns, i) {
-                            status_box(st.unwrap_or(' '), open, status_menu_target(r), t, scale)
+                            // A repeated result's tracker status is read-only.
+                            let (press, menu) = match d.stale_since_ms {
+                                Some(_) => (None, None),
+                                None => (open, status_menu_target(r)),
+                            };
+                            status_box(st.unwrap_or(' '), press, menu, t, scale)
                         } else {
                             cell_view(
                                 r.cells.get(i).unwrap_or(&Cell::Null),

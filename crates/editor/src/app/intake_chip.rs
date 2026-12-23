@@ -195,7 +195,11 @@ impl App {
                 let Some(id) = self.intake_chip.id else {
                     return Task::none();
                 };
-                if self.intake_chip.flight.retrying() || self.daemon.is_none() {
+                // A replica runs no intake stage.
+                if self.host.is_replica()
+                    || self.intake_chip.flight.retrying()
+                    || self.daemon.is_none()
+                {
                     return Task::none();
                 }
                 self.intake_chip.flight = match self.intake_chip.flight {
@@ -237,6 +241,11 @@ impl App {
         }
     }
 
+    /// Whether the chip in `state` has a Retry button: a failed stage, not on a replica.
+    pub(super) fn offers_retry(&self, state: &ChipState) -> bool {
+        matches!(state, ChipState::Failed(_)) && !self.host.is_replica()
+    }
+
     /// The chip for the focused pane (`None`: no chip).
     pub(super) fn intake_chip_view<'a>(&self, t: Tokens) -> Option<Element<'a, Message>> {
         let state = self.intake_chip.state()?;
@@ -248,7 +257,7 @@ impl App {
         let mut bar = row![text(state.label()).size(12).color(col.to_color())]
             .spacing(8)
             .align_y(iced::Alignment::Center);
-        if matches!(state, ChipState::Failed(_)) {
+        if self.offers_retry(&state) {
             let retry = if self.intake_chip.flight.retrying() {
                 button(text("Retrying…").size(12))
             } else {

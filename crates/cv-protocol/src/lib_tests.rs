@@ -406,6 +406,7 @@ fn results_round_trip() {
         }],
         needs: vec![ContextNeed::ActivePath],
         durable: true,
+        hub_only: false,
     }]);
     round_trip(&RunActionResult {
         job_id: "j".into(),

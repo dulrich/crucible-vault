@@ -190,7 +190,27 @@ pub enum SettingsMsg {
     SourceProposed(Result<cv_protocol::ProposeSourceResult, String>),
     /// The learned publication hosts for the Sources page (plan
     /// intake-foundations WP-3), or the read failure.
-    LearnedHostsLoaded(Result<Vec<cv_state::LearnedHost>, String>),
+    LearnedHostsLoaded(Result<LearnedHosts, String>),
+}
+
+/// What a `learned_hosts` read gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LearnedHosts {
+    Known(Vec<cv_protocol::LearnedHost>),
+    /// A replica without its hub: the page keeps what it had.
+    HubUnreachable,
+}
+
+/// Sorts a `learned_hosts` answer: an older daemon has none; without the hub nothing is known.
+pub fn learned_answer(
+    r: crate::daemon::Result<Vec<cv_protocol::LearnedHost>>,
+) -> Result<LearnedHosts, String> {
+    match r {
+        Ok(v) => Ok(LearnedHosts::Known(v)),
+        Err(e) if crate::daemon::is_method_not_found(&e) => Ok(LearnedHosts::Known(Vec::new())),
+        Err(e) if crate::daemon::is_unavailable(&e) => Ok(LearnedHosts::HubUnreachable),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg(test)]

@@ -214,7 +214,7 @@ fn search_goes_through_the_daemon_with_headings_and_a_seq_gate() {
     // A stale result (older seq) arriving late is dropped.
     let _ = app.send(Message::Panels(PanelsMsg::SearchDone {
         seq,
-        result: Ok(Vec::new()),
+        result: Ok(crate::panels::Found::default()),
     }));
     assert_eq!(app.panels.search.results.len(), 1);
     // The row renders (path + heading + snippet) without panicking.

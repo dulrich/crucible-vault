@@ -127,7 +127,14 @@ pub fn build_entries(actions: &[ActionInfo]) -> Vec<Entry> {
         Entry {
             id: EntryId::Action(a.id.clone()),
             title: a.title.clone(),
-            group: a.group.clone().unwrap_or_else(|| "Actions".into()),
+            group: {
+                let group = a.group.clone().unwrap_or_else(|| "Actions".into());
+                if a.hub_only {
+                    format!("{group} · hub only")
+                } else {
+                    group
+                }
+            },
             keys: DEFAULT_ACTIONS
                 .iter()
                 .filter(|(_, p)| p.period.is_none() && p.action == a.id)

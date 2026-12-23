@@ -267,6 +267,9 @@ impl App {
             self.status.set_error(format!("unknown action {id}"));
             return Task::none();
         };
+        if self.refuse_hub_only(id) {
+            return Task::none();
+        }
         if !info.params.is_empty() {
             let today = self.today();
             self.palette.begin_prompt(info, today);
@@ -281,8 +284,28 @@ impl App {
         })
     }
 
+    /// Whether this replica refuses action `id`; says so and closes the palette. Every route
+    /// passes here before a parameter prompt opens and before a dirty note is saved.
+    fn refuse_hub_only(&mut self, id: &str) -> bool {
+        let Some(title) = self
+            .palette
+            .action(id)
+            .filter(|a| a.hub_only)
+            .map(|a| a.title.clone())
+        else {
+            return false;
+        };
+        self.palette.close();
+        self.status
+            .notify(Severity::Warning, format!("{title} runs on the hub only"));
+        true
+    }
+
     /// Save-first (dirty active buffer), then `run_action`.
     pub(crate) fn run_call(&mut self, call: crate::palette::Call) -> Task<Message> {
+        if self.refuse_hub_only(&call.action_id) {
+            return Task::none();
+        }
         let Some(ps) = self.panes.get_mut(self.focus) else {
             return self.dispatch_call(call);
         };

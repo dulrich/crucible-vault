@@ -108,6 +108,7 @@ fn fake_scripted_action_runs() {
             params: vec![],
             needs: vec![],
             durable: false,
+            hub_only: false,
         },
         Arc::new(|p: &RunActionParams| {
             p.params
@@ -277,6 +278,7 @@ fn declaration_order_replies_decode_like_sorted_ones() {
         params: Vec::new(),
         needs: Vec::new(),
         durable: true,
+        hub_only: false,
     }];
     let (decl, sorted) = both(&actions);
     assert_eq!(decl, actions);

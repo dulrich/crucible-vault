@@ -64,6 +64,7 @@ mod find_keys;
 mod gone_restore;
 mod hold_gaps;
 mod holds;
+mod host;
 mod image_menu;
 mod image_pins;
 mod index_follow;

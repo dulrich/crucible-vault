@@ -206,6 +206,11 @@ pub trait DaemonClient: Send + Sync {
     fn image_description(&self, _path: &str) -> Result<Option<String>> {
         Ok(None)
     }
+    /// The publication hosts learned by the hub. An old daemon answers method-not-found (the
+    /// default here); a replica without its hub answers `UNAVAILABLE`.
+    fn learned_hosts(&self) -> Result<Vec<cv_protocol::LearnedHost>> {
+        Err(method_not_found("learned_hosts"))
+    }
     /// Plan sources-publication-model WP-7: the publication record the note `id` belongs to, or
     /// a proposed one (read-only). An old daemon answers method-not-found (the default here, for
     /// fakes), which the command reports as "restart the daemon".
@@ -263,13 +268,6 @@ pub trait DaemonClient: Send + Sync {
     }
 }
 
-/// Plan intake-foundations WP-3: the learned publication hosts, read-only from the local
-/// `state.db` at `state_db` (none before schema v22). A local read, not an RPC, so it is a free
-/// function over the path rather than a [`DaemonClient`] method.
-pub fn learned_hosts(state_db: &Path) -> Result<Vec<cv_state::LearnedHost>> {
-    Ok(cv_state::StateReader::open(state_db)?.learned_hosts()?)
-}
-
 /// The daemon's "method not found" answer for `method` (what an older daemon sends).
 pub fn method_not_found(method: &str) -> DaemonError {
     DaemonError::Rpc(cv_protocol::RpcError {
@@ -282,6 +280,11 @@ pub fn method_not_found(method: &str) -> DaemonError {
 /// Whether `e` is the daemon's "method not found" answer.
 pub fn is_method_not_found(e: &DaemonError) -> bool {
     matches!(e, DaemonError::Rpc(r) if r.code == cv_protocol::error_codes::METHOD_NOT_FOUND)
+}
+
+/// Whether `e` says that a replica cannot reach its hub.
+pub fn is_unavailable(e: &DaemonError) -> bool {
+    matches!(e, DaemonError::Rpc(r) if r.code == cv_protocol::error_codes::UNAVAILABLE)
 }
 
 /// The user-facing text of a failed call, prefixed with `what`; an older daemon that lacks the

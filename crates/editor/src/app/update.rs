@@ -204,6 +204,7 @@ impl App {
             }
             Message::Removals(m) => return self.update_removals(m),
             Message::IntakeChip(m) => return self.update_intake_chip(m),
+            Message::Host(m) => return self.update_host(m),
             Message::Reading(crate::message::ReadingMsg::ToggleTask { path, line }) => {
                 return self.toggle_task(&path, line);
             }
@@ -679,6 +680,7 @@ impl App {
             crate::palette::subscription(&self.palette, self.panels.visible),
             // Plan intake-stage-jobs WP-7: the chip's refresh, only while it shows.
             self.intake_chip_subscription(),
+            self.host_subscription(),
             // plan round-5 WP-3: a 1 s expiry tick while a notice is up (shares PaletteMsg::Tick).
             if self.status.notice.is_some() && self.palette.jobs.toast.is_none() {
                 iced::time::every(std::time::Duration::from_secs(1))

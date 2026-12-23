@@ -49,7 +49,12 @@ impl App {
     pub(super) fn tab_body<'a>(&'a self, tab: &'a Tab) -> Element<'a, Message> {
         let path = match &tab.kind {
             TabKind::Settings => {
-                return crate::settings::view(&self.settings, &self.explorer.paths, self.tokens);
+                return crate::settings::view(
+                    &self.settings,
+                    &self.host,
+                    &self.explorer.paths,
+                    self.tokens,
+                );
             }
             TabKind::Log => return crate::log::view(&self.status.log, self.tokens),
             TabKind::File {
@@ -809,13 +814,32 @@ impl App {
             .into()
         }))
         .spacing(16);
-        let status = row![
-            failsafes,
-            text(self.status.line()).size(16),
-            text(toast).size(16).color(t.accent_text.to_color()),
-            notice,
-        ]
-        .spacing(16);
+        let segments = super::host::status_segments(&self.host, super::host::now_s());
+        let host = (!segments.is_empty()).then(|| {
+            let mut bar = row![].spacing(6);
+            for (i, s) in segments.into_iter().enumerate() {
+                if i > 0 {
+                    bar = bar.push(text("·").size(16).color(t.text_faint.to_color()));
+                }
+                let color = if s.warn { t.warn_text } else { t.text_dim };
+                bar = bar.push(text(s.text).size(16).color(color.to_color()));
+            }
+            button(bar)
+                .padding(0)
+                .style(button::text)
+                .on_press(Message::Host(crate::message::HostMsg::OpenStatus))
+        });
+        let status = row![failsafes]
+            .push(host)
+            .push(
+                row![
+                    text(self.status.line()).size(16),
+                    text(toast).size(16).color(t.accent_text.to_color()),
+                    notice,
+                ]
+                .spacing(16),
+            )
+            .spacing(16);
 
         let main = column![];
         let section_width = if self.ui.side.0.is_some() {

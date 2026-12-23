@@ -39,6 +39,7 @@ fn action(id: &str, params: Vec<ParamSpec>, keys: &[&str]) -> ActionInfo {
         params,
         needs: vec![cv_protocol::ContextNeed::ActivePath],
         durable: false,
+        hub_only: false,
     }
 }
 
