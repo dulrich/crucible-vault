@@ -267,7 +267,8 @@ fn ignore_shorts_candidate_click_adds_the_chip() {
     let mut ui = Ui {
         renderer: renderer(),
         tree: None,
-        height: 3000.0,
+        // The whole Pipelines page: the adder sits below 3000 px without fonts.
+        height: 6000.0,
     };
     // The chip adder: the 160 px input level with the field's help text.
     let s = spots(&mut ui, &app);
@@ -363,7 +364,8 @@ fn ignore_shorts_list_add_again_across_save_echo() {
     let mut ui = Ui {
         renderer: renderer(),
         tree: None,
-        height: 3000.0,
+        // As above.
+        height: 6000.0,
     };
     let chans = cv_schema::Path::parse("ignore_shorts.channels").expect("p");
     let adder = |ui: &mut Ui, app: &App| {
