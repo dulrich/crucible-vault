@@ -21,6 +21,14 @@ The expected layout is `../crucible-tui/crates/ofm` next to this directory. The 
 
 `./install.sh` builds, installs the binaries, applies pending data migrations and restarts the daemon (and closes and relaunches the editor). The vault defaults to `~/vault`; override it with `CV_VAULT=/path/to/vault`. Configuration is a set of TOML files in `<vault>/_custom/crucible-vault/`, hot-reloaded by the daemon; Ctrl+, opens the editor Settings tab, which edits them in place (comments kept). `editor.toml` holds editor prefs and hotkeys. Annotated examples are in `config/examples/` (actions, agents, captures, kinds, pipelines, providers, schedules, sources, vault); example view definitions and notes are in `config/examples/views/` and `config/examples/notes/`.
 
+### Recommended fonts
+
+The editor bundles only its icon font and takes the rest from the system. Restart it after installing a font.
+
+- Inter (Debian `fonts-inter`): the interface and reading font, requested by name; without it the text falls back to another sans-serif.
+- Noto Color Emoji (Debian `fonts-noto-color-emoji`): emoji in notes and views, for example the 🔒 in the Access column of the intake and reading-list views.
+- Symbola (Debian `fonts-symbola`), optional: rarer symbols in notes that neither of the others has.
+
 ### Suggested vault structure
 
 Every folder below is a documented default and can be changed in config; nothing requires you to use these names.
