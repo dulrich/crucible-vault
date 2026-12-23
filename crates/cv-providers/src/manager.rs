@@ -7,7 +7,8 @@
 //! (Obsidian-induced / inventory #23): `requestUrl`, the session `describeModel`/model-list caches
 //! and catalog probes.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -40,6 +41,8 @@ pub struct ProviderManager {
     http: reqwest::Client,
     limiter: Arc<ConcurrencyLimiter>,
     secrets: Arc<dyn SecretSource>,
+    /// Calls so far per (provider id, configured model id) of a model with `wire_ids`.
+    turns: Mutex<HashMap<(String, String), usize>>,
 }
 
 /// Connect timeout of the provider HTTP client (SR8).
@@ -89,6 +92,7 @@ impl ProviderManager {
             http,
             limiter: Arc::new(ConcurrencyLimiter::new()),
             secrets,
+            turns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -96,8 +100,27 @@ impl ProviderManager {
         &self.limiter
     }
 
+    /// The index at which this call starts in a list of `len` wire ids: one further each call.
+    fn next_turn(&self, provider: &str, model: &str, len: usize) -> usize {
+        let mut turns = self
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = turns
+            .entry((provider.to_owned(), model.to_owned()))
+            .or_default();
+        let start = *n % len;
+        *n = n.wrapping_add(1);
+        start
+    }
+
     /// Completion-class call, gated by the provider's concurrency limit. The in-flight request
     /// owns the slot; a caller that drops/times out this future does not free it early.
+    ///
+    /// A model with `wire_ids` starts one id further on each call and, inside the same slot, goes
+    /// on to the next id after an error that [`ProviderError::goes_to_next_wire_id`], each id at
+    /// most once. Any other error is returned at once. When every id failed, the last retryable
+    /// error is returned, else the last one.
     pub async fn complete(
         &self,
         p: &ProviderConfig,
@@ -110,7 +133,6 @@ impl ProviderManager {
             .filter(|n| *n > 0)
             .unwrap_or(DEFAULT_MAX_TOKENS);
         let limit = resolve_concurrency_limit(p);
-        let (p2, model) = (p.clone(), p.wire_model(model).to_owned());
         if p.kind == ProviderKind::Cli {
             if !req.images.is_empty() {
                 return Err(ProviderError::Unsupported {
@@ -118,6 +140,7 @@ impl ProviderManager {
                     capability: "take image input",
                 });
             }
+            let (p2, model) = (p.clone(), p.wire_model(model).to_owned());
             let fut = async move {
                 let text = run_cli_completion(&p2, &model, &req.system, &req.user).await?;
                 Ok(Completion {
@@ -129,22 +152,68 @@ impl ProviderManager {
             return self.limiter.run(&p.id, limit, fut).await;
         }
         let key = resolve_api_key(p, self.secrets.as_ref())?;
-        let mut wire = wire::build_completion(
-            p,
-            key.as_deref(),
-            &model,
-            &req.system,
-            &req.user,
-            &req.images,
-            max_tokens,
-        )?;
-        wire::apply_extras(p.kind, &mut wire, &req.extras);
+        let ids: Vec<&str> = match p.wire_ids(model) {
+            Some(ids) => {
+                let start = self.next_turn(&p.id, model, ids.len());
+                (0..ids.len())
+                    .map(|i| ids[(start + i) % ids.len()].as_str())
+                    .collect()
+            }
+            None => vec![p.wire_model(model)],
+        };
+        let attempts = ids
+            .into_iter()
+            .map(|id| {
+                let mut wire = wire::build_completion(
+                    p,
+                    key.as_deref(),
+                    id,
+                    &req.system,
+                    &req.user,
+                    &req.images,
+                    max_tokens,
+                )?;
+                wire::apply_extras(p.kind, &mut wire, &req.extras);
+                Ok((id.to_owned(), wire))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let http = self.http.clone();
         let kind = p.kind;
         let timeout = request_timeout(p);
+        let (provider, configured) = (p.id.clone(), model.to_owned());
         let fut = async move {
-            let v = post(&http, "completion API", timeout, wire).await?;
-            wire::parse_completion(kind, &v)
+            let mut retryable = None;
+            let mut attempts = attempts.into_iter().peekable();
+            while let Some((wire_id, wire)) = attempts.next() {
+                let e = match post(&http, "completion API", timeout, wire).await {
+                    Ok(v) => return wire::parse_completion(kind, &v),
+                    Err(e) => e,
+                };
+                if !e.goes_to_next_wire_id() {
+                    return Err(e);
+                }
+                if attempts.peek().is_none() {
+                    return Err(match retryable {
+                        Some(earlier) if !e.failure().kind.is_retryable() => earlier,
+                        _ => e,
+                    });
+                }
+                let reason = match &e {
+                    ProviderError::Http { status, .. } => format!("HTTP {status}"),
+                    _ => "connect error".to_owned(),
+                };
+                tracing::warn!(
+                    provider = %provider,
+                    model = %configured,
+                    wire_id = %wire_id,
+                    reason = %reason,
+                    "trying the next wire id"
+                );
+                if e.failure().kind.is_retryable() {
+                    retryable = Some(e);
+                }
+            }
+            Err(ProviderError::Config("no wire id to try".into()))
         };
         self.limiter.run(&p.id, limit, fut).await
     }

@@ -46,6 +46,7 @@ max_tokens = 16384
 # at its default (low) effort; the spike's answers were well under 4k tokens. Repoint `model`
 # at another route (e.g. the local llama.cpp provider or MiMo-V2.6-Pro) without code changes.
 [intake-enrich]
+# `model` may name a model with several `wire_ids` (providers.toml); calls then alternate.
 name = "Intake Enrich"
 prompt_file = "_custom/prompts/Intake Enrich.md"
 input = "{{content}}"

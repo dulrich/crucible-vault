@@ -27,8 +27,14 @@ pub static MODEL: Record = Record {
             "Id sent to the server; absent = id",
             Node::Str,
         ),
+        field(
+            "wire_ids",
+            "Wire ids",
+            "Chat only: two or more ids; calls alternate and fail over",
+            STR_LIST,
+        ),
     ],
-    rules: &[],
+    rules: &[Rule::AtMostOneOf(&["wire_id", "wire_ids"])],
     summary: None,
 };
 

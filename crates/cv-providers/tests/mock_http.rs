@@ -424,3 +424,161 @@ async fn http_request_times_out_per_provider_timeout() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(e.failure().kind, cv_providers::FailureKind::Timeout, "{e}");
 }
+
+const TWO_IDS: &str =
+    "models = [{ id = \"m\", wire_ids = [\"login-a/chat-model\", \"login-b/chat-model\"] }]\n";
+
+/// A mock answering each wire id with its own status (200 = a completion).
+async fn by_wire_id(a: u16, b: u16) -> Mock {
+    mock(Arc::new(move |r: Recorded| {
+        let status = if r.body["model"] == "login-a/chat-model" {
+            a
+        } else {
+            b
+        };
+        (status, json!({"choices": [{"message": {"content": "ok"}}]}))
+    }))
+    .await
+}
+
+fn sent(m: &Mock) -> Vec<String> {
+    m.log()
+        .iter()
+        .map(|r| r.body["model"].as_str().unwrap_or_default().to_owned())
+        .map(|w| w.trim_end_matches("/chat-model").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn wire_ids_alternate_between_calls() {
+    let m = by_wire_id(200, 200).await;
+    let p = provider("openai-compatible", &m.base, TWO_IDS);
+    let mgr = manager();
+    for _ in 0..3 {
+        mgr.complete(&p, "m", req(None)).await.unwrap();
+    }
+    assert_eq!(sent(&m), ["login-a", "login-b", "login-a"]);
+}
+
+#[tokio::test]
+async fn login_and_server_failures_go_to_the_next_wire_id() {
+    for status in [401, 403, 429, 500] {
+        let m = by_wire_id(status, 200).await;
+        let p = provider("openai-compatible", &m.base, TWO_IDS);
+        let c = manager().complete(&p, "m", req(None)).await.unwrap();
+        assert_eq!(c.text, "ok", "{status}");
+        assert_eq!(sent(&m), ["login-a", "login-b"], "{status}");
+    }
+}
+
+#[tokio::test]
+async fn request_error_ends_the_call_also_after_a_429() {
+    for (a, b, attempts) in [(400, 200, 1), (429, 400, 2)] {
+        let m = by_wire_id(a, b).await;
+        let p = provider("openai-compatible", &m.base, TWO_IDS);
+        let e = manager().complete(&p, "m", req(None)).await.unwrap_err();
+        assert!(e.to_string().contains("HTTP 400"), "{a} {b}: {e}");
+        assert_eq!(sent(&m).len(), attempts, "{a} {b}");
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_does_not_go_to_the_next_wire_id() {
+    let never = MockHttp::fixed(Reply::hang());
+    let extra = format!("timeout_seconds = 1\n{TWO_IDS}");
+    let p = provider("openai-compatible", &never.url(), &extra);
+    let e = manager().complete(&p, "m", req(None)).await.unwrap_err();
+    assert_eq!(e.failure().kind, cv_providers::FailureKind::Timeout, "{e}");
+    assert_eq!(never.hits(), 1);
+}
+
+#[tokio::test]
+async fn all_failed_returns_the_retryable_error_in_either_order() {
+    let m = by_wire_id(401, 429).await;
+    let p = provider("openai-compatible", &m.base, TWO_IDS);
+    let mgr = manager();
+    // The first call starts at login-a (401 then 429), the second at login-b.
+    for _ in 0..2 {
+        let e = mgr.complete(&p, "m", req(None)).await.unwrap_err();
+        assert!(e.to_string().contains("HTTP 429"), "{e}");
+    }
+    assert_eq!(sent(&m), ["login-a", "login-b", "login-b", "login-a"]);
+}
+
+#[tokio::test]
+async fn all_failed_without_a_retryable_error_returns_the_last() {
+    let m = by_wire_id(401, 403).await;
+    let p = provider("openai-compatible", &m.base, TWO_IDS);
+    let e = manager().complete(&p, "m", req(None)).await.unwrap_err();
+    assert!(e.to_string().contains("HTTP 403"), "{e}");
+    assert_eq!(sent(&m).len(), 2);
+}
+
+#[tokio::test]
+async fn both_attempts_of_a_call_hold_one_slot() {
+    let gate = Arc::new(Gate::default());
+    let g2 = gate.clone();
+    let m = mock(Arc::new(move |r: Recorded| {
+        g2.wait();
+        let status = if r.body["model"] == "login-a/chat-model" {
+            429
+        } else {
+            200
+        };
+        (status, json!({"choices": [{"message": {"content": "ok"}}]}))
+    }))
+    .await;
+    let extra = format!("max_concurrent_requests = 1\n{TWO_IDS}");
+    let p = provider("openai-compatible", &m.base, &extra);
+    let mgr = Arc::new(manager());
+    let call = || {
+        let (mgr, p) = (mgr.clone(), p.clone());
+        tokio::spawn(async move { mgr.complete(&p, "m", req(None)).await })
+    };
+    let pause = || tokio::time::sleep(Duration::from_millis(50));
+    let first = call();
+    pause().await;
+    let second = call();
+    pause().await;
+    assert_eq!(sent(&m), ["login-a"]);
+    gate.notify_one();
+    pause().await;
+    assert_eq!(
+        sent(&m),
+        ["login-a", "login-b"],
+        "the second call waits for both attempts of the first"
+    );
+    // The first call's second attempt, then the second call (which starts at login-b).
+    gate.notify_one();
+    gate.notify_one();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(sent(&m), ["login-a", "login-b", "login-b"]);
+}
+
+#[tokio::test]
+async fn a_model_without_wire_ids_makes_one_attempt() {
+    let m = mock(fixed(429, json!({}))).await;
+    let p = provider("openai-compatible", &m.base, "");
+    assert!(manager().complete(&p, "m", req(None)).await.is_err());
+    assert_eq!(m.log().len(), 1);
+}
+
+#[tokio::test]
+async fn rerank_fallback_fails_over_on_a_model_with_wire_ids() {
+    let m = mock(Arc::new(|r: Recorded| {
+        if r.body["model"] == "login-a/chat-model" {
+            (429, json!({}))
+        } else {
+            (
+                200,
+                json!({"message": {"content": "{\"results\":[{\"index\":0,\"relevance_score\":0.5}]}"}}),
+            )
+        }
+    }))
+    .await;
+    let p = provider("ollama", &m.base, TWO_IDS);
+    let r = manager().rerank(&p, "m", "q", &["a".into()]).await.unwrap();
+    assert_eq!(r.len(), 1);
+    assert_eq!(sent(&m), ["login-a", "login-b"]);
+}

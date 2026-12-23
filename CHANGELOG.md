@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- A provider model may declare `wire_ids`, two or more ids it is served under (chat only, not on `cli` providers). Calls alternate between them, and a call that meets a connect error, 401, 403, 429 or 5xx tries the next id inside the same concurrency slot; each switch is logged. A daemon older than this rejects the key and with it all of `providers.toml`.
+
 ## 1.11.1 — 2026-12-23
 
 ### Added

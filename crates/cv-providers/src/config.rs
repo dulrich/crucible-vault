@@ -73,6 +73,10 @@ pub struct ModelConfig {
     /// when the serving endpoint names the same model differently, e.g. the search index's
     /// embedding space `bge-m3-f16` served by the router as `bge-m3`.
     pub wire_id: Option<String>,
+    /// Several wire ids for one configured model: calls alternate between them and a call that
+    /// fails on one (`ProviderError::goes_to_next_wire_id`) tries the next. Chat-only, not
+    /// together with `wire_id`, and not on a `cli` provider.
+    pub wire_ids: Option<Vec<String>>,
 }
 
 impl ModelConfig {
@@ -124,11 +128,21 @@ impl ProviderConfig {
         self.models.iter().find(|m| m.id == id)
     }
 
-    /// The model id to send on the wire for configured id `id`: its declared `wire_id`, else `id`.
+    /// The model id to send on the wire for configured id `id`: its declared `wire_id`, else the
+    /// first of its `wire_ids`, else `id`.
     pub fn wire_model<'a>(&'a self, id: &'a str) -> &'a str {
         self.model(id)
-            .and_then(|m| m.wire_id.as_deref())
+            .and_then(|m| {
+                m.wire_id
+                    .as_deref()
+                    .or_else(|| m.wire_ids.as_ref()?.first().map(String::as_str))
+            })
             .unwrap_or(id)
+    }
+
+    /// Every wire id of configured id `id`, when it declares `wire_ids`.
+    pub fn wire_ids(&self, id: &str) -> Option<&[String]> {
+        self.model(id)?.wire_ids.as_deref()
     }
 }
 
@@ -190,6 +204,16 @@ impl ProvidersConfig {
                     p.id, m.id
                 )));
             }
+            for m in &p.models {
+                if let Some(ids) = &m.wire_ids {
+                    check_wire_ids(p.kind, m, ids).map_err(|why| {
+                        ProviderError::Config(format!(
+                            "provider {:?} model {:?}: {why}",
+                            p.id, m.id
+                        ))
+                    })?;
+                }
+            }
         }
         Ok(cfg)
     }
@@ -197,6 +221,36 @@ impl ProvidersConfig {
     pub fn get(&self, id: &str) -> Option<&ProviderConfig> {
         self.providers.iter().find(|p| p.id == id)
     }
+}
+
+/// The rules of a model's `wire_ids`. Nothing is trimmed, deduplicated or dropped.
+fn check_wire_ids(
+    kind: ProviderKind,
+    m: &ModelConfig,
+    ids: &[String],
+) -> std::result::Result<(), &'static str> {
+    if ids.len() < 2 {
+        return Err("`wire_ids` needs at least two ids");
+    }
+    if ids.iter().any(|w| w.trim().is_empty()) {
+        return Err("every id in `wire_ids` must be non-empty");
+    }
+    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err("the ids in `wire_ids` must be distinct");
+    }
+    if m.wire_id.is_some() {
+        return Err("set `wire_id` or `wire_ids`, not both");
+    }
+    if m.capabilities
+        .as_deref()
+        .is_some_and(|c| c != [Capability::Chat])
+    {
+        return Err("`wire_ids` is only for chat-only models");
+    }
+    if kind == ProviderKind::Cli {
+        return Err("`wire_ids` is not supported on kind \"cli\"");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -277,6 +331,67 @@ command = "codex"
         assert_eq!(r.wire_model("undeclared"), "undeclared");
         let empty = "[[provider]]\nid = \"r\"\nkind = \"openai-compatible\"\nmodels = [{ id = \"m\", wire_id = \" \" }]\n";
         assert!(ProvidersConfig::from_toml(empty).is_err());
+    }
+
+    #[test]
+    fn wire_ids_parse_and_the_first_is_the_plain_wire_model() {
+        let cfg = ProvidersConfig::from_toml(
+            "[[provider]]\nid = \"r\"\nkind = \"anthropic\"\nmodels = [{ id = \"m\", wire_ids = [\"login-a/chat-model\", \"login-b/chat-model\"] }, { id = \"c\", wire_ids = [\"a\", \"b\"], capabilities = [\"chat\"] }, { id = \"q\" }]\n",
+        )
+        .unwrap();
+        let r = cfg.get("r").unwrap();
+        assert_eq!(r.wire_model("m"), "login-a/chat-model");
+        assert_eq!(
+            r.wire_ids("m").unwrap(),
+            ["login-a/chat-model", "login-b/chat-model"]
+        );
+        assert_eq!(r.wire_ids("q"), None);
+        assert_eq!(r.wire_ids("undeclared"), None);
+    }
+
+    #[test]
+    fn wire_ids_refuses_every_bad_combination() {
+        let load = |kind: &str, model: &str| {
+            let extra = if kind == "cli" {
+                "command = \"c\"\n"
+            } else {
+                ""
+            };
+            ProvidersConfig::from_toml(&format!(
+                "[[provider]]\nid = \"r\"\nkind = \"{kind}\"\n{extra}models = [{{ id = \"m\", {model} }}]\n"
+            ))
+        };
+        for (kind, model) in [
+            ("anthropic", "wire_ids = []"),
+            ("anthropic", "wire_ids = [\"a\"]"),
+            ("anthropic", "wire_ids = [\"a\", \"\"]"),
+            ("anthropic", "wire_ids = [\"a\", \"  \"]"),
+            ("anthropic", "wire_ids = [\"a\", \"b\", \"a\"]"),
+            ("anthropic", "wire_ids = [\"a\", \"b\"], wire_id = \"c\""),
+            ("anthropic", "wire_ids = [\"a\", \"b\"], capabilities = []"),
+            (
+                "anthropic",
+                "wire_ids = [\"a\", \"b\"], capabilities = [\"embed\"]",
+            ),
+            (
+                "anthropic",
+                "wire_ids = [\"a\", \"b\"], capabilities = [\"rerank\"]",
+            ),
+            (
+                "anthropic",
+                "wire_ids = [\"a\", \"b\"], capabilities = [\"chat\", \"embed\"]",
+            ),
+            ("cli", "wire_ids = [\"a\", \"b\"]"),
+        ] {
+            let e = load(kind, model).unwrap_err();
+            let ProviderError::Config(msg) = e else {
+                panic!("{model}: {e}");
+            };
+            assert!(
+                msg.starts_with("provider \"r\" model \"m\": "),
+                "{model}: {msg}"
+            );
+        }
     }
 
     #[test]

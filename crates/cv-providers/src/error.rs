@@ -52,6 +52,55 @@ impl ProviderError {
         };
         Failure::new(kind)
     }
+
+    /// Whether a model with several `wire_ids` tries the next id after this error. Not
+    /// [`crate::FailureKind::is_retryable`]: a 401 or 403 is the login's fault, and a request
+    /// timeout or another transport error may already have been processed. The one rule for a
+    /// connect timeout: it counts as a connect error, because nothing was sent and it costs at
+    /// most [`crate::manager::CONNECT_TIMEOUT`].
+    #[must_use]
+    pub fn goes_to_next_wire_id(&self) -> bool {
+        match self {
+            ProviderError::Transport(t) => t.is_connect(),
+            ProviderError::Http { status, .. } => matches!(status, 401 | 403 | 429 | 500..=599),
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ProviderError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_login_and_server_failures_go_to_the_next_wire_id() {
+        let http = |status| ProviderError::Http { api: "x", status };
+        for status in [401, 403, 429, 500, 503, 599] {
+            assert!(http(status).goes_to_next_wire_id(), "{status}");
+        }
+        for status in [200, 400, 402, 404, 408, 422, 600] {
+            assert!(!http(status).goes_to_next_wire_id(), "{status}");
+        }
+        for e in [
+            ProviderError::Config("c".into()),
+            ProviderError::Secret("s".into()),
+            ProviderError::Malformed("m".into()),
+            ProviderError::Task("t".into()),
+        ] {
+            assert!(!e.goes_to_next_wire_id(), "{e}");
+        }
+        // A port that was just free: the connection is refused.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let refused = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(ProviderError::from(refused).goes_to_next_wire_id());
+    }
+}

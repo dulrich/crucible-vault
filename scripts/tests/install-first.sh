@@ -107,11 +107,11 @@ export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_NOSYSTEM=1
 unset CV_SYNC_PEER CV_SOCKET CV_ROLE CV_AUTOMATION GIT_SSH GIT_SSH_COMMAND GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 unset CV_CONFIG_DIR CV_STATE_DB CV_SNAPSHOT_DIR CARGO_INSTALL_ROOT CDE_SOCKET DISPLAY CV_MIGRATIONS_LIB
 
-# The tracked migrations up to 0049 and the tracked baseline; later ones expect a live config.
+# The tracked migrations up to 0050 and the tracked baseline; later ones expect a live config.
 for f in "$LIVE"/[0-9][0-9][0-9][0-9]-*.sh; do
   n=${f##*/}
   n=${n%%-*}
-  if ((10#$n <= 49)); then cp "$f" "$T/migrations/"; fi
+  if ((10#$n <= 50)); then cp "$f" "$T/migrations/"; fi
 done
 cp "$LIVE/baseline" "$T/migrations/"
 
@@ -158,7 +158,7 @@ check "1 exit code" 0 "$rc"
 check "1 only crates/cv built" "cargo install --locked --path $REPO/crates/cv" "$(grep '^cargo ' "$STUB_LOG")"
 check "1 no desktop entry" no "$(exists "$XDG_DATA_HOME/applications/cvault-editor.desktop")"
 check "1 no desktop warning" no "$(has 'desktop entry' "$out")"
-check "1 36 baseline keys" 36 "$(adopted | wc -l)"
+check "1 37 baseline keys" 37 "$(adopted | wc -l)"
 check "1 adopted keys are the tracked baseline" "$(baseline_keys)" "$(adopted)"
 check "1 0034 recorded" 1 "$(count '^0034-unit-maildir-host-env:stopped ' "$LEDGER")"
 check "1 0034 ran, not adopted" 0 "$(count '^0034-unit-maildir-host-env:stopped .* baseline$' "$LEDGER")"
@@ -211,7 +211,7 @@ install_run --first-install --daemon-only
 check "4 re-run exit code" 0 "$rc"
 check "4 re-run stops the installed unit" 1 "$(count '^systemctl --user stop ' "$STUB_LOG")"
 check "4 fixture recorded" 1 "$(count '^0099-fixture:stopped ' "$LEDGER")"
-check "4 baseline keys not duplicated" 36 "$(adopted | wc -l)"
+check "4 baseline keys not duplicated" 37 "$(adopted | wc -l)"
 check "4 ledger keys unique" "" "$(cut -d' ' -f1 "$LEDGER" | sort | uniq -d)"
 
 # --- 5: a directory without a baseline file ----------------------------------------------------
@@ -268,7 +268,7 @@ derived=$(
   for f in "$LIVE"/[0-9][0-9][0-9][0-9]-*.sh; do
     id=$(basename "$f" .sh)
     n=$((10#${id%%-*}))
-    ((n >= 18 && n <= 49)) || continue
+    ((n >= 18 && n <= 50)) || continue
     (
       export CV_MIGRATIONS_LIB=$REPO/deploy/migrations/lib
       # shellcheck source=/dev/null
@@ -425,7 +425,7 @@ install_run --first-install --daemon-only --replica hubalias
 unset STUB_EXTRA_URL
 check "10 exit code (checkout ahead of the hub)" 0 "$rc"
 check "10 no warning about the forward" no "$(has 'is not up' "$out")"
-check "10 baseline adopted" 36 "$(adopted | wc -l)"
+check "10 baseline adopted" 37 "$(adopted | wc -l)"
 check "10 role drop-in" "$ROLE_WANT" "$(cat "$ROLE")"
 check "10 automation off" 1 "$(count '^Environment=CV_AUTOMATION=off$' "$AUTO")"
 for f in crucible-vault-sync.service crucible-vault-sync.timer crucible-vault-hub-socket.service; do
@@ -463,6 +463,27 @@ install_run --daemon-only
 check "10 ordinary install: exit code" 0 "$rc"
 check "10 ordinary install: role and units not rewritten" "$before" "$(now_stamps)"
 check "10 ordinary install: nothing enabled, no ssh" 0 "$(count '^\(ssh \|systemctl --user enable \)' "$STUB_LOG")"
+
+# An upgrade of the installed replica with 0050 pending: its config is the hub's and stays.
+cfg=$CV_VAULT/_custom/crucible-vault
+cat >"$cfg/providers.toml" <<'TOML'
+[[provider]]
+id = "router"
+
+[[provider.models]]
+id = "codex-profile-a/gpt-6.1-terra"
+TOML
+printf '[intake-enrich]\nmodel = "router:codex-profile-a/gpt-6.1-terra"\n[transcript-refine]\nmodel = "router:codex-profile-a/gpt-6.1-terra"\n' >"$cfg/agents.toml"
+cp "$cfg/providers.toml" "$cfg/agents.toml" "$H/"
+sed -i '/^0050-codex-both-logins:stopped /d' "$LEDGER"
+install_run --daemon-only
+check "10 upgrade: exit code" 0 "$rc"
+check "10 upgrade: 0050 ran" 1 "$(count '^0050-codex-both-logins:stopped ' "$LEDGER")"
+check "10 upgrade: replica named" yes "$(has '0050: this host is a replica' "$out")"
+for f in providers.toml agents.toml; do
+  check "10 upgrade: $f untouched" 0 "$(cmp -s "$H/$f" "$cfg/$f" && echo 0 || echo 1)"
+done
+rm "$cfg/providers.toml" "$cfg/agents.toml"
 
 install_run --daemon-only --replica hubalias
 check "10 again: exit code" 0 "$rc"

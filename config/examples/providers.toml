@@ -17,6 +17,12 @@ local = true
 id = "local-chat-model"
 # label = "Local chat model"
 
+# `wire_ids` (chat only) gives one model several ids on the server: calls alternate between them,
+# and after a connect error, 401, 403, 429 or 5xx the call tries the next one.
+# [[provider.models]]
+# id = "both/local-chat-model"
+# wire_ids = ["login-a/chat-model", "login-b/chat-model"]
+
 [[provider.models]]
 id = "local-embed-model"
 capabilities = ["embed"]
