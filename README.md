@@ -50,6 +50,14 @@ A change that needs a live-config or state edit ships as a migration script. `in
 
 The daemon runs as a systemd user service. An example user unit will live under `deploy/examples/`; adapt the paths and environment to your machine.
 
+### obsidian:// links
+
+`./install.sh`, run in a terminal on a host with the editor and `xdg-mime`, asks whether `cv` should open `obsidian://` links, which is how the Web Clipper hands over a clip. It asks only when `cv` does not have them yet, and a "no" is remembered in the state directory (`no-obsidian-links`; delete the file to be asked again).
+
+### A second host (replica)
+
+`./install.sh --first-install --replica <ssh-alias>` sets up a host whose vault is synced with a hub's through git; it reads tracker, intake and search data from the hub's daemon over a forwarded socket. The hub's `authorized_keys` has to allow port forwarding for the replica's key: with `no-port-forwarding` or `restrict` on it the vault still syncs, but `cv status` on the replica says `hub: unreachable`.
+
 ### Optional CDE integration
 
 If the `crucible` CLI of the [Crucible Dev Env (CDE)](https://github.com/dulrich/crucible-dev-env) compositor is on `PATH`, `install.sh` uses it to close and relaunch the editor around a deploy. When the CLI is absent those hooks are a no-op.

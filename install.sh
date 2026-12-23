@@ -83,7 +83,15 @@ usage: ./install.sh [--list] [--skip-build] [--no-editor] [--daemon-only]
                 the hub's daemon socket. With --first-install, or again on a
                 replica; not with --hub-units or --automation on. The vault's
                 repository needs one git remote <alias>:/<path> (`fleet-git
-                remotes --apply` creates it) and has to hold the hub's master
+                remotes --apply` creates it) and has to hold the hub's master.
+                The hub has to allow port forwarding for this host's ssh key (no
+                `no-port-forwarding` or `restrict` in authorized_keys); without it
+                the vault syncs, but the replica never reaches the hub's daemon
+
+On a host with the editor and `xdg-mime`, a run in a terminal asks whether `cv`
+should open obsidian:// links (the Web Clipper) when another program or none does.
+"No" is recorded in <state dir>/no-obsidian-links and not asked again; delete that
+file to be asked again.
 
 environment:
   CV_SNAPSHOT_DIR    with --hub-units: absolute directory for the state.db snapshot,
@@ -555,6 +563,35 @@ if [[ $list_only = 1 ]]; then
   exit 0
 fi
 
+# --- obsidian:// links: the question --------------------------------------------------------
+
+# Asked before the build, acted on once the binaries are there. The scheme is never taken
+# without a yes: it may belong to Obsidian.
+LINKS_ENTRY=cv-uri.desktop
+LINKS_TYPE=x-scheme-handler/obsidian
+NO_LINKS=$STATE_DIR/no-obsidian-links
+links=skip    # skip, keep (cv has them: refresh the entry) or take
+if [[ $daemon_only = 0 ]] && command -v xdg-mime >/dev/null; then
+  handler=$(xdg-mime query default "$LINKS_TYPE" 2>/dev/null) || handler=
+  if [[ $handler == "$LINKS_ENTRY" ]]; then
+    links=keep
+  elif [[ -e $NO_LINKS ]]; then
+    :
+  elif [[ -t 0 ]]; then
+    answer=
+    read -r -p "Let cv open obsidian:// links, for example from the Web Clipper (now: ${handler:-no program})? [y/n, Enter asks again next time] " answer || true
+    case $answer in
+      [yY] | [yY][eE][sS]) links=take ;;
+      [nN] | [nN][oO])
+        : >"$NO_LINKS"
+        echo "    obsidian:// links: left alone (recorded in $NO_LINKS; delete it to be asked again)"
+        ;;
+    esac
+  else
+    echo "    obsidian:// links: opened by ${handler:-no program}; run ./install.sh in a terminal to be asked about cv"
+  fi
+fi
+
 # --- build ---------------------------------------------------------------------------------
 
 # `cv` is called by bare name below; a fresh host's PATH may lack the cargo bin dir.
@@ -593,6 +630,28 @@ EOF
   echo "    desktop entry: $apps_dir/cvault-editor.desktop"
 else
   warn "no cvault-editor at $editor_bin; desktop entry not written"
+fi
+
+# Exec is a plain absolute path: on a desktop it does not know, xdg-open splits Exec at spaces
+# and ignores quoting, so an `sh -c "..."` form fails there.
+if [[ $links != skip ]]; then
+  mkdir -p "$apps_dir"
+  cat >"$apps_dir/$LINKS_ENTRY" <<EOF
+[Desktop Entry]
+Type=Application
+Name=crucible-vault URI handler
+Exec=$cargo_bin/cv uri %u
+NoDisplay=true
+Terminal=false
+MimeType=$LINKS_TYPE;
+EOF
+  if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$apps_dir" || true; fi
+  if [[ $links = take ]] && { ! xdg-mime default "$LINKS_ENTRY" "$LINKS_TYPE" ||
+    [[ $(xdg-mime query default "$LINKS_TYPE" 2>/dev/null) != "$LINKS_ENTRY" ]]; }; then
+    warn "obsidian:// links: cv is not the handler (xdg-mime default $LINKS_ENTRY $LINKS_TYPE did not take effect)"
+  else
+    echo "    obsidian:// links: $apps_dir/$LINKS_ENTRY"
+  fi
 fi
 
 # --- close the editor ----------------------------------------------------------------------
@@ -675,7 +734,19 @@ if [[ -n $replica ]]; then
 fi
 
 status=$(cv status)
+# A replica's first contact with its hub can come a moment after the start.
+if is_replica_host; then
+  for _ in $(seq 1 10); do
+    grep -q '^hub: unreachable' <<<"$status" || break
+    sleep 1
+    status=$(cv status)
+  done
+fi
 echo "$status"
+# The forward's local socket exists even when the hub refuses the forward itself.
+if grep -q '^hub: unreachable' <<<"$status"; then
+  warn "the hub's daemon does not answer — it may be down, or the hub's sshd refuses the forward ('refused streamlocal port forward' in its log): this host's key needs port forwarding in the hub's authorized_keys (see --replica in --help)"
+fi
 config_ok=1
 if ! grep -qx 'config errors: none' <<<"$status"; then
   config_ok=0

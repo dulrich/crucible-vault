@@ -2,9 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 1.11.1 — 2026-12-23
+
+### Added
+
+- `./install.sh` asks in a terminal whether `cv` should open `obsidian://` links when another program or none does, and registers it on a yes. A "no" is recorded in the state directory (`no-obsidian-links`) and not asked again. A host where `cv` already has the links gets a rewritten entry on every run.
+- On a replica `./install.sh` warns when the hub's daemon does not answer and names the usual reason: the hub's `authorized_keys` denies port forwarding for the replica's key. Up to now the install looked complete, because the forward's local socket exists even then.
 
 ### Fixed
+
+- The `obsidian://` handler entry works with `xdg-open` on desktops it does not know, where the shipped `deploy/cv-uri.desktop` failed with a quoting error. The installer writes the entry now and the shipped file is gone.
 
 - On the CPU renderer a change of the surround no longer flashes between the old and the new background, or stays on the old one (seen as Med looking like Dark). The renderer reused a buffer that still had the old background wherever the view drew nothing, most of all on the Settings tab. The view now paints the background of an opaque surround itself.
 
