@@ -19,9 +19,9 @@ pub use enums::{
     BreakerState, ContextNeed, FailureKind, Lane, TrackerOutcome, TrashLocation, TrashReason,
 };
 pub use hub::{
-    DeliverRemovalLabelsParams, DeliverRemovalLabelsResult, DeliveredRemovalLabel, HubStatus,
-    ImageNarrativeParams, LearnedHost, LearnedHostsResult, NoteStagesByPathParams,
-    NoteStagesByPathResult,
+    DeliverMailParams, DeliverMailResult, DeliverRemovalLabelsParams, DeliverRemovalLabelsResult,
+    DeliveredRemovalLabel, HubStatus, ImageNarrativeParams, LearnedHost, LearnedHostsResult,
+    NoteStagesByPathParams, NoteStagesByPathResult,
 };
 pub use jobs::*;
 pub use methods::{METHOD_NAMES, Method};
@@ -254,6 +254,10 @@ pub enum Request {
     /// Stores removal verdicts made on a replica (WP-7) → [`DeliverRemovalLabelsResult`]. A key
     /// that is stored already is counted, not stored again. Answered by a hub only.
     DeliverRemovalLabels(DeliverRemovalLabelsParams),
+    /// Stores a `.eml` message of a replica in the hub's mail folder, under the digest of its
+    /// bytes (plan replica-mail-forwarding) → [`DeliverMailResult`]. The answer comes only once
+    /// the message is durable. Answered by a hub only.
+    DeliverMail(DeliverMailParams),
     /// The publication hosts learned from tracker observations (WP-7) → [`LearnedHostsResult`].
     /// An old daemon answers `METHOD_NOT_FOUND`.
     LearnedHosts,

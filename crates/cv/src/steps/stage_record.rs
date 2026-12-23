@@ -145,6 +145,10 @@ pub(crate) fn happened(
 /// The wrapper's hook: after a step ran, records its stage outcome when it is a stage body.
 /// Never fails the step (a recorder error is logged).
 pub(crate) fn after_step(step: &Step, ctx: &StepCtx<'_>, r: &Result<StepOutcome, StepError>) {
+    // A step that a replica passes over is no evidence about the stage.
+    if ctx.admitter.replica() {
+        return;
+    }
     let Some(stage) = body_stage(ctx.action, step) else {
         return;
     };

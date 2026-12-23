@@ -55,7 +55,7 @@ pub(crate) fn wanted(cfg: &MailPipeline) -> Option<PathBuf> {
 }
 
 /// Whether `p` is a message path under `root` (by name only; no read).
-fn is_message(root: &Path, p: &Path) -> bool {
+pub(super) fn is_message(root: &Path, p: &Path) -> bool {
     let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
         return false;
     };

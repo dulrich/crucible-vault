@@ -22,6 +22,9 @@
 //!      ([`super::reconcile::body_verdict`], `cv_ingest::access::completeness`).
 //!    - Other kinds are linked only. The live tracker has no X rows, so no `x` arm exists.
 //!
+//! On a replica the step succeeds with zero counts and reads and writes nothing (plan
+//! replica-mail-forwarding): the rows are the hub's, which ticks them when the note reaches it.
+//!
 //! Writes `state.db` only, never a note; holds `intake::identity` (step-intrinsic). A note with
 //! no resolvable row is a no-op success. The per-note core is [`finalize_note`] (also run by
 //! `intake_reconcile`, with a dry-run flag and a one-kind filter): the read-only [`decide`] and its
@@ -51,7 +54,7 @@ impl StepModule for IntakeFinalize {
     type Params = Option<String>;
 
     fn hub_only(_: StepKind) -> bool {
-        true
+        false
     }
 
     fn service_key(
@@ -170,6 +173,11 @@ fn resolve_rows<D: IntakeRead + ?Sized>(
 }
 
 fn run(path: Option<&str>, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+    if ctx.admitter.replica() {
+        let mut out = StepOutcome::default();
+        out.set_vars(&Vars::default());
+        return Ok(out);
+    }
     let path = note_path(ctx, path)?;
     let (bytes, _) = ctx.read_required(&path)?;
     let text = String::from_utf8(bytes).map_err(|_| StepError::failed("note is not UTF-8"))?;

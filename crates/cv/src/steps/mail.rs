@@ -97,7 +97,7 @@ struct Vars {
 
 /// Where a message was found (decides how it is moved on).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Where {
+pub(crate) enum Where {
     /// `<maildir>/new/`.
     New,
     /// A loose `<maildir>/*.eml`.
@@ -105,7 +105,7 @@ enum Where {
 }
 
 /// The files to scan, sorted by name within each group (`new/` first).
-fn scan(root: &Path) -> Vec<(PathBuf, Where)> {
+pub(crate) fn scan(root: &Path) -> Vec<(PathBuf, Where)> {
     let list = |dir: &Path, loose: bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -148,7 +148,12 @@ fn destination(root: &Path, processed: &str, file: &Path, origin: Where) -> Path
     dest
 }
 
-fn move_file(root: &Path, processed: &str, file: &Path, origin: Where) -> std::io::Result<()> {
+pub(crate) fn move_file(
+    root: &Path,
+    processed: &str,
+    file: &Path,
+    origin: Where,
+) -> std::io::Result<()> {
     let dest = destination(root, processed, file, origin);
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir)?;

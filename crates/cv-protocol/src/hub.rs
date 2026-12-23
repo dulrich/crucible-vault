@@ -71,6 +71,21 @@ pub struct DeliverRemovalLabelsResult {
     pub known: u64,
 }
 
+/// `deliver_mail` params: one `.eml` message of a replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliverMailParams {
+    /// The message's bytes, at most 25 MiB decoded.
+    pub data_base64: String,
+}
+
+/// `deliver_mail` result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliverMailResult {
+    /// False when the hub had these bytes already.
+    pub stored: bool,
+}
+
 /// `learned_hosts` result.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LearnedHostsResult {
@@ -105,4 +120,7 @@ pub struct HubStatus {
     pub last_contact_ms: Option<i64>,
     /// Removal verdicts made here that the hub has not confirmed.
     pub verdicts_waiting: u64,
+    /// Messages in this host's mail folder; absent when mail intake is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_waiting: Option<u64>,
 }

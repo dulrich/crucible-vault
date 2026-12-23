@@ -80,6 +80,7 @@ pub(super) fn route(req: &Request, tracker_view: impl Fn(&str) -> bool) -> Route
         Request::NoteStagesByPath(_) => Route::Refused("request \"note_stages_by_path\""),
         Request::ImageNarrative(_) => Route::Refused("request \"image_narrative\""),
         Request::DeliverRemovalLabels(_) => Route::Refused("request \"deliver_removal_labels\""),
+        Request::DeliverMail(_) => Route::Refused("request \"deliver_mail\""),
     }
 }
 
@@ -98,7 +99,9 @@ struct Link {
 /// A replica's hub.
 pub(super) struct Hub {
     socket: Option<PathBuf>,
-    times: HubTimes,
+    pub(super) times: HubTimes,
+    /// What the mail passes know about the files; it outlives every connection.
+    pub(super) mail: Arc<Mutex<forward_mail::Memory>>,
     link: Mutex<Link>,
     views: Mutex<ViewCache>,
     /// A failed call took the link down: the link task drops its connection.
@@ -116,6 +119,7 @@ impl Hub {
         Self {
             socket,
             times,
+            mail: Arc::default(),
             link: Mutex::new(Link {
                 up: false,
                 reason: reason.to_owned(),
@@ -222,7 +226,7 @@ fn offline(e: HubError) -> RpcError {
 }
 
 impl Shared {
-    fn hub(&self) -> Result<&Hub, HubError> {
+    pub(super) fn hub(&self) -> Result<&Hub, HubError> {
         self.hub
             .as_ref()
             .ok_or_else(|| HubError::unreachable("this daemon is not a replica"))
@@ -251,12 +255,23 @@ impl Shared {
         epoch: u64,
         params: M::Params,
     ) -> Result<M::Result, HubError> {
+        let bound = self.hub()?.times.deliver;
+        self.call_on::<M>(epoch, params, bound).await
+    }
+
+    /// One request on the link `epoch` within `bound`; its caller judges a failure.
+    pub(super) async fn call_on<M: Method>(
+        &self,
+        epoch: u64,
+        params: M::Params,
+        bound: std::time::Duration,
+    ) -> Result<M::Result, HubError> {
         let hub = self.hub()?;
         let (socket, now) = hub.up()?;
         if now != epoch {
             return Err(HubError::unreachable("the link was renewed"));
         }
-        let r = hub_client::call::<M>(socket, params, hub.times.deliver).await;
+        let r = hub_client::call::<M>(socket, params, bound).await;
         if !matches!(r, Err(HubError::Unreachable { .. })) {
             hub.contact();
         }
@@ -344,6 +359,7 @@ impl Shared {
                         let e = tokio::select! {
                             e = self.hub_session(hub, epoch, conn) => e,
                             never = self.deliver_while_up(epoch) => match never {},
+                            never = self.forward_mail_while_up(epoch) => match never {},
                         };
                         self.hub_down(epoch, &e.reason());
                     }
@@ -416,6 +432,7 @@ impl Shared {
             reason: (!link.up).then(|| link.reason.clone()),
             last_contact_ms: link.last_contact_ms,
             verdicts_waiting,
+            mail_waiting: None,
         })
     }
 
@@ -428,7 +445,9 @@ impl Shared {
                 s.link_records = theirs.link_records;
                 s.intake = theirs.intake;
             }
-            s.hub = Some(self.hub_status(hub)?);
+            let mut link = self.hub_status(hub)?;
+            link.mail_waiting = self.mail_waiting().await;
+            s.hub = Some(link);
         }
         s.memory = Some(Box::new(self.memory_status().await));
         Ok(s)

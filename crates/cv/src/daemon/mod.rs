@@ -2,8 +2,8 @@
 //!
 //! Submodules: [`errors`] (RPC error mapping), [`notes`] (vault/note RPCs), [`apply`]
 //! (`vault_apply`), [`queue`] (job/queue/intake/tracker/status RPCs), [`bridge`] (vault events →
-//! notifications → views), [`background`] (spool drain, config poller), [`hub`] and [`deliver`]
-//! (what a replica reads from and delivers to its hub).
+//! notifications → views), [`background`] (spool drain, config poller), [`hub`], [`deliver`] and
+//! [`forward_mail`] (what a replica reads from and delivers to its hub).
 //!
 //! Startup order (brief pin 4): config → `StateDb` → `VaultFs` → `VaultWriter::open` → an
 //! interrupted vault apply is finished → writer+watcher thread — all on the calling thread, before
@@ -46,6 +46,7 @@ mod background;
 mod bridge;
 mod deliver;
 mod errors;
+mod forward_mail;
 mod hub;
 mod images;
 mod mail_watch;
@@ -643,6 +644,7 @@ impl Shared {
             Request::DeliverRemovalLabels(p) => {
                 reply::<m::DeliverRemovalLabels>(self.accept_removal_labels(p))
             }
+            Request::DeliverMail(p) => reply::<m::DeliverMail>(self.deliver_mail(p).await),
             Request::LearnedHosts => reply::<m::LearnedHosts>(self.learned_hosts()),
         }
     }

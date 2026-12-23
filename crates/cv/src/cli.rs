@@ -328,8 +328,11 @@ fn render_hub(out: &mut String, hub: &HubStatus, now: u64) {
         let reason = hub.reason.as_deref().unwrap_or("no reason given");
         format!("unreachable ({reason}), last contact {contact}")
     };
+    let mail = hub
+        .mail_waiting
+        .map_or_else(String::new, |n| format!(", mail waiting: {n}"));
     out.push_str(&format!(
-        "hub: {link}, verdicts waiting: {}\n",
+        "hub: {link}, verdicts waiting: {}{mail}\n",
         hub.verdicts_waiting
     ));
 }
@@ -616,6 +619,7 @@ mod tests {
                 reason: reason.map(Into::into),
                 last_contact_ms: contact_s.map(|s| i64::try_from(s * 1000).unwrap()),
                 verdicts_waiting,
+                mail_waiting: None,
             };
             render_hub(&mut out, &hub, NOW);
             out
@@ -635,6 +639,19 @@ mod tests {
         assert_eq!(
             line(false, None, Some(NOW + 5), 0),
             "hub: unreachable (no reason given), last contact in the future, verdicts waiting: 0\n"
+        );
+        let mut out = String::new();
+        let waiting = HubStatus {
+            reachable: true,
+            reason: None,
+            last_contact_ms: None,
+            verdicts_waiting: 0,
+            mail_waiting: Some(2),
+        };
+        render_hub(&mut out, &waiting, NOW);
+        assert_eq!(
+            out,
+            "hub: reachable, verdicts waiting: 0, mail waiting: 2\n"
         );
         assert!(usage().contains("CV_HUB_SOCKET"));
     }

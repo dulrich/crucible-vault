@@ -15,6 +15,9 @@ use super::*;
 use crate::hub_client::tests::{Act, Peer, fails, greets, ok};
 use crate::hub_client::{Conn, HubTimes, hello};
 
+#[path = "tests_hub_mail.rs"]
+mod mail;
+
 /// The md5 of the bytes `described`.
 const MD5_OF_PNG: &str = "e764d1a0bbe357da8b48d3bc08c68415";
 const TRACKED: &str = "tracked#All";
@@ -31,6 +34,9 @@ fn times() -> HubTimes {
         ping_every: Duration::from_millis(100),
         ping: long,
         retry: Duration::from_millis(50),
+        mail: long,
+        mail_every: Duration::from_millis(100),
+        mail_again: long,
     }
 }
 

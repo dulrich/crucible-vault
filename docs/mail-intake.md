@@ -36,6 +36,15 @@ An empty `maildir` is "unset" and the step does nothing. Handled messages are mo
 
 With `watch = true` (the default) the daemon watches `<maildir>` and `<maildir>/new` (non-recursive) and enqueues `track-mail` the moment a dropped message is ready, with no quiet window: a writer-finished event (a rename into place, which covers a browser `.part` → `.eml` and mbsync `tmp/` → `new/`, or a close-after-write) on a message whose bytes pass a structural completeness check (headers terminated, every MIME multipart closed by its `--boundary--` line, nested levels included). An incomplete message waits for its next event. The `track-mail` scan applies the same check to every candidate whatever triggered it: an incomplete message is left untouched in place (counted `incomplete`) and picked up by a later scan, so a complete message never gets a half-written neighbour consumed. The 15-minute schedule stays as the backstop, and a missing directory is logged once and left to the schedule until the config changes. Migration `0002-intake-followups` writes the explicit `watch = true` into an existing `[mail]` block.
 
+### Mail saved on the replica
+
+A message saved into the folder of the replica is handed to the hub, which makes the note; the replica processes no mail itself (D45). `[mail]` has to be on and `maildir` set on both hosts.
+
+- Once a minute while the link is up, the replica sends each message that two passes in a row saw unchanged. Every loose `.eml` in the folder is taken, as is everything in `new/`.
+- After the hub has a message, the replica moves its own copy on: a loose file to `<maildir>/processed/`, one from `new/` to the configured `processed` folder. Nothing is deleted on either host.
+- `mail waiting: N` in `cv status` on the replica counts the messages still in its folder.
+- A message the hub refuses or answers late stays and is tried again after 15 minutes. A message over 25 MiB is not sent and stays, as does one that is unreadable, incomplete or not a message.
+
 ## 4. Describe the senders: `[[publication]]` records
 
 In `sources.toml` (editable in the Settings tab, Sources page, grouped by kind). One record describes one publication, and its newsletter is just its `from` / `list_id` matchers (plan `sources-publication-model`, D33):

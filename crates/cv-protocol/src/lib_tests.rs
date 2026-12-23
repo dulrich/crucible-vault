@@ -855,6 +855,12 @@ fn method_markers_match_the_wire() {
         s,
     );
     check::<m::DeliverRemovalLabels>(DeliverRemovalLabelsParams { labels: vec![] }, s);
+    check::<m::DeliverMail>(
+        DeliverMailParams {
+            data_base64: String::new(),
+        },
+        s,
+    );
     check::<m::LearnedHosts>((), s);
     assert_eq!(seen, METHOD_NAMES);
     // Unit methods carry no `params` key, exactly as the enum always serialised them.
@@ -1579,6 +1585,21 @@ fn hub_request_wire_shapes() {
         json!({"stored": 2, "known": 1})
     );
     assert_eq!(
+        round_trip(&Request::DeliverMail(DeliverMailParams {
+            data_base64: "eA==".into()
+        })),
+        json!({"method": "deliver_mail", "params": {"data_base64": "eA=="}})
+    );
+    assert_eq!(
+        round_trip(&DeliverMailResult { stored: false }),
+        json!({"stored": false})
+    );
+    assert!(
+        serde_json::from_value::<DeliverMailParams>(json!({"data_base64": "", "name": "a.eml"}))
+            .is_err(),
+        "no file name crosses"
+    );
+    assert_eq!(
         round_trip(&NoteStagesByPathResult::NotIntake),
         json!({"state": "not_intake"})
     );
@@ -1612,6 +1633,7 @@ fn hub_fields_are_additive() {
         reason: None,
         last_contact_ms: Some(9),
         verdicts_waiting: 0,
+        mail_waiting: None,
     });
     assert_eq!(
         round_trip(&s)["hub"],
@@ -1622,10 +1644,11 @@ fn hub_fields_are_additive() {
         reason: Some("r".into()),
         last_contact_ms: None,
         verdicts_waiting: 3,
+        mail_waiting: Some(0),
     });
     assert_eq!(
         round_trip(&s)["hub"],
-        json!({"reachable": false, "reason": "r", "verdicts_waiting": 3})
+        json!({"reachable": false, "reason": "r", "verdicts_waiting": 3, "mail_waiting": 0})
     );
 
     let old = json!({"hits": [], "semantic": false});

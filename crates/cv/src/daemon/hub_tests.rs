@@ -47,6 +47,7 @@ fn all_requests() -> Vec<Request> {
                 "vault_apply" => json!({"commit": "a"}),
                 "image_narrative" => json!({"md5s": []}),
                 "deliver_removal_labels" => json!({"labels": []}),
+                "deliver_mail" => json!({"data_base64": ""}),
                 _ => json!({}),
             };
             let unit = json!({ "method": m });
@@ -79,6 +80,7 @@ fn every_request_has_its_pinned_route() {
             "deliver_removal_labels",
             "request \"deliver_removal_labels\"",
         ),
+        ("deliver_mail", "request \"deliver_mail\""),
     ];
     const LOCAL: &[&str] = &[
         "hello",

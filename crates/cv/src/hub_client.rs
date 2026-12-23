@@ -37,6 +37,12 @@ pub struct HubTimes {
     pub ping: Duration,
     /// Pause before the link is tried again.
     pub retry: Duration,
+    /// One mail message, over the steps of a call.
+    pub mail: Duration,
+    /// Pause between two passes over the mail folder.
+    pub mail_every: Duration,
+    /// Pause before a message the hub did not take is sent again.
+    pub mail_again: Duration,
 }
 
 impl Default for HubTimes {
@@ -48,6 +54,9 @@ impl Default for HubTimes {
             ping_every: Duration::from_secs(20),
             ping: Duration::from_secs(5),
             retry: Duration::from_secs(15),
+            mail: Duration::from_secs(60),
+            mail_every: Duration::from_secs(60),
+            mail_again: Duration::from_secs(15 * 60),
         }
     }
 }

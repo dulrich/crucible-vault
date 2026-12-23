@@ -332,3 +332,117 @@ async fn status_shows_the_role_and_the_last_sync_and_a_replica_has_no_counts() {
         d.shutdown().await.unwrap();
     }
 }
+
+/// The shipped `file-as-kind` with the live action's extra step, `intake_finalize`.
+fn live_file_as_kind(env: &Env) {
+    let at = env.root.join("config/actions.toml");
+    let shipped = std::fs::read_to_string(&at).unwrap();
+    let lint = "[[action.steps]]\ntype = \"lint\"\npath = \"{vars.moved_path}\"";
+    assert_eq!(shipped.matches(lint).count(), 1);
+    let both = format!(
+        "[[action.steps]]\ntype = \"intake_finalize\"\npath = \"{{vars.moved_path}}\"\n{lint}"
+    );
+    std::fs::write(at, shipped.replace(lint, &both)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_files_a_note_and_leaves_its_rows_and_stages_to_the_hub() {
+    let env = replica_env();
+    live_file_as_kind(&env);
+    let outcome = |note_id| StageOutcomeRow {
+        stage: cv_ingest::stage::Stage::Finalize,
+        ..failed_row(note_id)
+    };
+    let row = cv_state::TrackerItem {
+        source_kind: "blog".into(),
+        source_key: "k".into(),
+        item_id: "1".into(),
+        title: "T".into(),
+        url: "https://nowhere.example/a".into(),
+        first_seen_ms: 1,
+        day: "2026-01-02".into(),
+        outcome: cv_protocol::TrackerOutcome::Note,
+        score: None,
+        full_body: None,
+        note_path: None,
+        source_name: None,
+        duration_s: None,
+        word_count: None,
+        access: None,
+        complete: None,
+        full_word_count: None,
+    };
+    let rows_of = |db: &StateDb| {
+        (
+            db.tracker_item("blog", "k", "1").unwrap().unwrap(),
+            db.tracker_item_status("blog", "k", "1").unwrap(),
+        )
+    };
+    // The stage action has no command starter, so its job is queued before the daemon starts.
+    let (id, stage_job, before) = {
+        let mut db = db(&env);
+        db.insert_tracker_item(&row).unwrap();
+        let id = db.note_id_bind(CLIP).unwrap();
+        db.upsert_stage_outcome(&outcome(id)).unwrap();
+        let params = JobParams {
+            action_id: "stage-finalize".into(),
+            params: serde_json::Map::new(),
+            context: ActionContext {
+                active_id: Some(id),
+                ..on(CLIP)
+            },
+            trigger: Trigger::Stage { note: id },
+            chain: Vec::new(),
+        };
+        let job = NewJob {
+            job_type: "action:stage-finalize".into(),
+            lane: cv_protocol::Lane::Background,
+            dedupe_key: None,
+            params: serde_json::to_value(&params).unwrap(),
+            resource_keys: Vec::new(),
+            service: None,
+        };
+        let stage_job = match db.enqueue(job, 1).unwrap() {
+            cv_state::EnqueueOutcome::Enqueued(id) => id,
+            other => panic!("{other:?}"),
+        };
+        (id, stage_job, rows_of(&db))
+    };
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let d = start(&env, Arc::new(Recording(Arc::clone(&steps)))).await;
+    let c = env.client();
+    let rows = || rows_of(&d.shared().state().lock().unwrap());
+    let outcomes = || {
+        let state = d.shared().state().lock().unwrap();
+        state.stage_outcomes_for(&[id]).unwrap()
+    };
+
+    // The stage action itself: its step has nothing to say about the stage here.
+    let job = settled(&d, &stage_job);
+    assert_eq!(job.status, JobStatus::Done, "{:?}", job.error);
+    assert_eq!(outcomes(), [outcome(id)]);
+    assert_eq!(rows(), before);
+
+    let r = c
+        .request(run("file-as-kind", json!({"kind": "post"}), on(CLIP)))
+        .unwrap();
+    let job = settled(&d, r["job_id"].as_str().unwrap());
+    assert_eq!(job.status, JobStatus::Done, "{:?}", job.error);
+    assert!(!env.vault().join(CLIP).exists(), "filed");
+    assert_eq!(
+        steps.lock().unwrap().as_slice(),
+        [
+            "intake_finalize",
+            "intake_admit",
+            "move",
+            "fanfic_title",
+            "upsert_tags",
+            "intake_finalize",
+            "lint",
+            "intake_admit"
+        ]
+    );
+    assert_eq!(rows(), before, "no row written");
+    drop(c);
+    d.shutdown().await.unwrap();
+}

@@ -29,6 +29,7 @@ fn hub(reachable: bool) -> HubStatus {
         reason: (!reachable).then(|| "no socket".to_owned()),
         last_contact_ms: (!reachable).then_some(0),
         verdicts_waiting: 3,
+        mail_waiting: None,
     }
 }
 

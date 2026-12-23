@@ -78,13 +78,18 @@ fn config(env: &Env) -> Config {
     ] {
         std::fs::write(conf.join(name), text).unwrap();
     }
+    resolved(env)
+}
+
+fn resolved(env: &Env) -> Config {
+    let dir = env.dir.path();
     let vars: HashMap<&str, PathBuf> = HashMap::from([
         ("HOME", dir.join("home")),
         ("CV_VAULT", env.path("vault")),
         ("CV_STATE_DB", dir.join("state.db")),
         ("CV_SEARCH_DB", dir.join("search.db")),
         ("CV_INDEX_DB", dir.join("index.db")),
-        ("CV_CONFIG_DIR", conf),
+        ("CV_CONFIG_DIR", dir.join("config")),
         ("CV_SOCKET", dir.join("run/d.sock")),
     ]);
     Config::resolve(|k| vars.get(k).map(|v| v.display().to_string())).unwrap()
@@ -512,4 +517,115 @@ fn a_start_stops_when_the_interrupted_apply_cannot_be_finished() {
         e,
         "finishing an interrupted vault apply: the marker of an interrupted apply cannot be read"
     );
+}
+
+/// A daemon over the shipped actions, with the production executor.
+async fn serve_intake(env: &Env) -> RunningDaemon {
+    // The shipped actions replace those `config` writes, before a daemon reads them.
+    drop(config(env));
+    let conf = env.dir.path().join("config");
+    for (name, text) in [
+        (
+            "actions.toml",
+            include_str!("../../../config/examples/actions.toml"),
+        ),
+        (
+            "captures.toml",
+            include_str!("../../../config/examples/captures.toml"),
+        ),
+        (
+            "kinds.toml",
+            include_str!("../../../config/examples/kinds.toml"),
+        ),
+    ] {
+        std::fs::write(conf.join(name), text).unwrap();
+    }
+    let opts = DaemonOptions {
+        watch: WatchConfig {
+            debounce: Duration::from_millis(50),
+            echo_ttl: Duration::from_secs(5),
+        },
+        ..DaemonOptions::default()
+    };
+    Daemon::start(resolved(env), opts)
+        .unwrap()
+        .spawn()
+        .await
+        .unwrap()
+}
+
+/// Rows of clippings filed on a replica are the hub's to tick (plan replica-mail-forwarding):
+/// when the unfiled clipping arrives, and by the sweep when only the filed version finds the row
+/// open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hub_ticks_the_row_of_a_clipping_that_arrives_and_of_one_filed_elsewhere() {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    // Each clipping has its own words: the same body would be taken for a duplicate.
+    let clip = |url: &str, tag: &str, words: &str| {
+        format!(
+            "---\nsource: {url}\ncreated: {today}\ncomplete: true\ntags:\n  - {tag}\n---\n{}",
+            long(words)
+        )
+    };
+    let item = |id: &str, url: &str| TrackerItem {
+        source_kind: "blog".into(),
+        source_key: "k".into(),
+        item_id: id.into(),
+        title: "T".into(),
+        url: url.into(),
+        first_seen_ms: 1,
+        day: today.clone(),
+        outcome: TrackerOutcome::Note,
+        score: None,
+        full_body: None,
+        note_path: None,
+        source_name: None,
+        duration_s: None,
+        word_count: None,
+        access: None,
+        complete: None,
+        full_word_count: None,
+    };
+    let (first, second) = ("https://example.test/1", "https://example.test/2");
+    let env = Env::new(&[(
+        "vault/Clippings/old.md",
+        &clip(second, "clippings", "older"),
+    )]);
+    let arrives =
+        env.next(|e| e.write("vault/Clippings/new.md", &clip(first, "clippings", "newer")));
+    let d = serve_intake(&env).await;
+    let c = client(&env);
+    let insert = |i: &TrackerItem| env.state.lock().unwrap().insert_tracker_item(i).unwrap();
+    let status = |id: &str| {
+        let db = env.state.lock().unwrap();
+        db.tracker_item_status("blog", "k", id).unwrap().unwrap()
+    };
+
+    insert(&item("1", first));
+    let done = request(&c, &arrives).unwrap();
+    assert!(matches!(done, VaultApplyResult::Applied { .. }));
+    poll(|| status("1") == Some('x'));
+    // The start-up sweep's stage jobs for `old.md` would tick a row inserted while they wait.
+    poll(|| {
+        let jobs = env.state.lock().unwrap().list(&ListQuery::default());
+        jobs.unwrap().iter().all(|j| j.status.is_terminal())
+    });
+
+    insert(&item("2", second));
+    let filed = env.next(|e| {
+        e.rename("vault/Clippings/old.md", "vault/post/old.md");
+        e.write("vault/post/old.md", &clip(second, "post", "older"));
+    });
+    let done = request(&c, &filed).unwrap();
+    assert!(matches!(done, VaultApplyResult::Applied { moves: 1, .. }));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(status("2"), None, "a move starts nothing");
+    c.call::<m::RunAction>(RunActionParams {
+        action_id: "intake-converge".into(),
+        params: serde_json::Map::new(),
+        context: ActionContext::default(),
+    })
+    .unwrap();
+    poll(|| status("2") == Some('x'));
+    d.shutdown().await.unwrap();
 }

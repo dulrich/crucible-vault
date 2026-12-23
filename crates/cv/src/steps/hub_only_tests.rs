@@ -23,6 +23,7 @@ fn the_table_of_hub_only_steps_is_pinned() {
         K::FanficTitle,
         K::SearchDelete,
         K::IntakeAdmit,
+        K::IntakeFinalize,
         K::RunAction,
     ];
     let hub = [
@@ -42,7 +43,6 @@ fn the_table_of_hub_only_steps_is_pinned() {
         K::TrackMail,
         K::AutoFile,
         K::IntakeReconcile,
-        K::IntakeFinalize,
         K::IgnoreVideo,
         K::DailyBrief,
         K::DupesScan,
@@ -132,6 +132,7 @@ fn a_replica_accepts_these_example_actions() {
             "note.create",
             "period.fill-created",
             "period.open",
+            "stage-finalize",
             "tag-note",
             "tidy",
         ]

@@ -99,5 +99,6 @@ methods! {
     NoteStagesByPath = "note_stages_by_path" (NoteStagesByPathParams) -> NoteStagesByPathResult;
     ImageNarrative = "image_narrative" (ImageNarrativeParams) -> ImageDescriptionResult;
     DeliverRemovalLabels = "deliver_removal_labels" (DeliverRemovalLabelsParams) -> DeliverRemovalLabelsResult;
+    DeliverMail = "deliver_mail" (DeliverMailParams) -> DeliverMailResult;
     LearnedHosts = "learned_hosts" -> LearnedHostsResult;
 }
