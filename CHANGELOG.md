@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.13.0 — 2026-12-23
+
+### Added
+
+- Mail saved on a replica reaches the hub. Once a minute while the link is up, the replica sends each finished message in its `[mail]` folder with the new request `deliver_mail` and moves its own copy to `processed` once the hub has stored it. The hub makes the note as for its own mail. A message saved while the hub is away waits, one sent twice makes one note, and nothing is deleted on either host. `[mail]` must be on and `maildir` set on both. An older hub does not know the request, and the mail waits.
+- `cv status` on a replica adds `mail waiting: N` to its `hub:` line, the number of messages still in its folder.
+
+### Changed
+
+- "File as kind" and `stage-finalize` run on a replica. Their step `intake_finalize` does nothing there instead of refusing the action, and the hub ticks the tracker row of the note.
+
 ## 1.12.1 — 2026-12-23
 
 ### Fixed
