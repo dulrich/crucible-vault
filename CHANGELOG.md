@@ -2,12 +2,6 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
-
-### Notes
-
-- Correction to 1.12.0, which shipped this without an entry: its deploy migration 0050 points the agents `[intake-enrich]` and `[transcript-refine]` at the new model `router:codex/gpt-6.1-terra`, whose `wire_ids` name both Codex logins. It changes nothing on a replica, whose config comes from the hub.
-
 ## 1.13.0 — 2026-12-23
 
 ### Added
@@ -30,6 +24,10 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - A provider model may declare `wire_ids`, two or more ids it is served under (chat only, not on `cli` providers). Calls alternate between them, and a call that meets a connect error, 401, 403, 429 or 5xx tries the next id inside the same concurrency slot; each switch is logged. A daemon older than this rejects the key and with it all of `providers.toml`.
+
+### Notes
+
+- Correction to 1.12.0, which shipped this without an entry: its deploy migration 0050 points the agents `[intake-enrich]` and `[transcript-refine]` at the new model `router:codex/gpt-6.1-terra`, whose `wire_ids` name both Codex logins. It changes nothing on a replica, whose config comes from the hub.
 
 ## 1.11.1 — 2026-12-23
 

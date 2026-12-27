@@ -2,7 +2,7 @@
 
 A Rust Obsidian-Flavored-Markdown vault app that replaces Obsidian and the [Crucible](https://github.com/dulrich/obsidian-crucible) plugin for one vault at a fraction of the memory footprint. It is a headless core daemon (`cv`: the vault index, the only writer, the action runner, a durable queue and `obsidian://` intake) plus an editor GUI client (`cvault-editor`). The Obsidian Web Clipper stays the capture path: clips arrive through `obsidian://` and the daemon files them, with or without the editor open.
 
-Status: 1.0.0. Design decisions are recorded in `docs/decisions.md`; the newsletter Maildir intake is described in `docs/mail-intake.md`.
+Design decisions are recorded in `docs/decisions.md`; the newsletter Maildir intake is described in `docs/mail-intake.md`.
 
 ## Build
 
