@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Notes
+
+- Correction to 1.12.0, which shipped this without an entry: its deploy migration 0050 points the agents `[intake-enrich]` and `[transcript-refine]` at the new model `router:codex/gpt-6.1-terra`, whose `wire_ids` name both Codex logins. It changes nothing on a replica, whose config comes from the hub.
+
 ## 1.13.0 — 2026-12-23
 
 ### Added
