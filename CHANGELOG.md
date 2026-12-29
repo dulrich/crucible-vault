@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.14.1 — 2026-12-29
+
+### Security
+
+- `zbus` 5.19.0 → 5.19.1 (and `zbus_macros` 5.19.0 → 5.19.2) for RUSTSEC-2026-0724: a message with an unknown header field could cut the editor off from D-Bus; no other behaviour change.
+
 ## 1.14.0 — 2026-12-28
 
 ### Added
