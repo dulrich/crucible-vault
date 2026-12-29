@@ -407,7 +407,10 @@ pub(crate) fn run_note(
 /// body the way capture and the boilerplate strip derive it ([`super::mail::mail_description`])
 /// when it is daemon-derived — equal to that derivation of the pre-edit body `old_body`; any other
 /// (authored) `description` is left alone.
-fn redescribe_mail(doc: &mut FrontmatterDoc, old_body: &str) -> Result<(), cv_note::FmError> {
+pub(super) fn redescribe_mail(
+    doc: &mut FrontmatterDoc,
+    old_body: &str,
+) -> Result<(), cv_note::FmError> {
     let mail = doc
         .get_str("via")
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("email"));

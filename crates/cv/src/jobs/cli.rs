@@ -17,6 +17,10 @@ pub enum Command {
     IntakeReconcile {
         dry_run: bool,
     },
+    /// `cv intake restore-stripped [--dry-run]`: put back mail text the old strip rule took.
+    IntakeRestoreStripped {
+        dry_run: bool,
+    },
     /// `cv intake retry <note>`: clear the note's stage outcomes, then admit its stages.
     IntakeRetry(String),
     /// `cv intake pending [--days N] [--verbose]`: daemon-free (`crate::intake_pending`).
@@ -176,6 +180,10 @@ pub fn parse(args: &[String]) -> Option<Command> {
         }
         ["intake", "reconcile"] => Some(Command::IntakeReconcile { dry_run: false }),
         ["intake", "reconcile", "--dry-run"] => Some(Command::IntakeReconcile { dry_run: true }),
+        ["intake", "restore-stripped"] => Some(Command::IntakeRestoreStripped { dry_run: false }),
+        ["intake", "restore-stripped", "--dry-run"] => {
+            Some(Command::IntakeRestoreStripped { dry_run: true })
+        }
         ["tracker", "seed", rest @ ..] => {
             let (mut before, mut apply) = (None, false);
             let mut it = rest.iter();

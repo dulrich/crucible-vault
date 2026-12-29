@@ -111,13 +111,17 @@ async fn a_replica_refuses_hub_work_and_keeps_local_work() {
     ));
     assert_eq!(refusal(asked).0, error_codes::INVALID_PARAMS);
 
-    // The three requests.
+    // The four requests.
     for (request, subject) in [
         (
             Request::ReconcileIntake(cv_protocol::ReconcileIntakeParams {
                 dry_run: false,
                 sources_only: false,
             }),
+            "action \"intake-reconcile\"",
+        ),
+        (
+            Request::RestoreStripped(cv_protocol::RestoreStrippedParams { dry_run: false }),
             "action \"intake-reconcile\"",
         ),
         (

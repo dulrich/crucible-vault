@@ -173,7 +173,7 @@ const BLOG: &str = "[[blog]]\nname = \"Feed Pub\"\nlink = \"https://feed.example
 const RSS_FOOT1: &str = "Thanks for reading Feed Pub, subscribe for more.";
 const RSS_FOOT2: &str = "Share this post with a friend today.";
 
-fn label(publication: &str, line: &str, verdict: &str) -> cv_state::RemovalLabel {
+pub(super) fn label(publication: &str, line: &str, verdict: &str) -> cv_state::RemovalLabel {
     let verdict = match verdict {
         "keep" => cv_protocol::RemovalVerdict::Keep,
         _ => cv_protocol::RemovalVerdict::Delete,
@@ -190,7 +190,7 @@ fn label(publication: &str, line: &str, verdict: &str) -> cv_state::RemovalLabel
     }
 }
 
-fn add_labels(w: &World, rows: &[cv_state::RemovalLabel]) {
+pub(super) fn add_labels(w: &World, rows: &[cv_state::RemovalLabel]) {
     w.env
         .state
         .lock()
@@ -416,7 +416,7 @@ fn both_feed_note() -> String {
     )
 }
 
-fn both_eml(mid: &str, day: u32, lines: &[String]) -> Vec<u8> {
+pub(super) fn both_eml(mid: &str, day: u32, lines: &[String]) -> Vec<u8> {
     let html: String = lines.iter().map(|l| format!("<p>{l}</p>")).collect();
     format!(
         "From: Sender <hello@plain.example>\nSubject: Issue {mid}\nDate: Tue, {day} Oct 2026 10:00:00 +0000\nMessage-ID: <{mid}>\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n{html}\n"

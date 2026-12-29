@@ -36,7 +36,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 500;
 
 /// Usage lines (also appended to the top-level `cv --help`).
-pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv tracker seed --before <RFC 3339 time> [--apply]   sort what the YouTube and blog trackers would surface by publish time against the cutoff; prints counts as key=value and a report path\n                   without --apply nothing is recorded; with it, the older items are recorded as seen\n                   exits 1 when a source could not be read (it is listed, and nothing is recorded for it)\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
+pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake restore-stripped [--dry-run]   put back article text the old mail clean-up took from the start and end of mail notes (lines you deleted stay deleted); prints counts as key=value; look at the dry run first\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv tracker seed --before <RFC 3339 time> [--apply]   sort what the YouTube and blog trackers would surface by publish time against the cutoff; prints counts as key=value and a report path\n                   without --apply nothing is recorded; with it, the older items are recorded as seen\n                   exits 1 when a source could not be read (it is listed, and nothing is recorded for it)\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
 
 fn page_limit(l: Option<u32>) -> u32 {
     l.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
@@ -134,6 +134,12 @@ pub fn call(config: &Config, cmd: &Command) -> Result<String> {
             render_intake(&client.call::<methods::IntakeList>(p.clone()).map_err(e)?)
         }
         Command::IntakeReconcile { dry_run } => reconcile(&client, *dry_run, false)?,
+        Command::IntakeRestoreStripped { dry_run } => {
+            counts(client.call_within::<methods::RestoreStripped>(
+                cv_protocol::RestoreStrippedParams { dry_run: *dry_run },
+                RECONCILE_CALL_WAIT,
+            ))?
+        }
         Command::SourcesRescan { dry_run } => reconcile(&client, *dry_run, true)?,
         Command::TrackerSeed { before, apply } => seed::render(
             client
@@ -173,18 +179,21 @@ pub fn call(config: &Config, cmd: &Command) -> Result<String> {
 /// How long `cv intake reconcile` and `cv tracker seed` wait for the daemon (its own bounded wait is 10 min).
 const RECONCILE_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(660);
 
-/// Runs the reconcile job through the daemon and renders its counts as `key=value` lines; a job
-/// that did not complete is an error (exit 1).
+/// Runs the reconcile job through the daemon ([`counts`]).
 fn reconcile(client: &Client, dry_run: bool, sources_only: bool) -> Result<String> {
-    let r = client
-        .call_within::<methods::ReconcileIntake>(
-            cv_protocol::ReconcileIntakeParams {
-                dry_run,
-                sources_only,
-            },
-            RECONCILE_CALL_WAIT,
-        )
-        .map_err(|e| anyhow!("{e}"))?;
+    counts(client.call_within::<methods::ReconcileIntake>(
+        cv_protocol::ReconcileIntakeParams {
+            dry_run,
+            sources_only,
+        },
+        RECONCILE_CALL_WAIT,
+    ))
+}
+
+/// Renders the counts of a settled reconcile job as `key=value` lines; a job that did not complete
+/// is an error (exit 1).
+fn counts(reply: Result<cv_protocol::ReconcileIntakeResult, ClientError>) -> Result<String> {
+    let r = reply.map_err(|e| anyhow!("{e}"))?;
     if r.status != JobState::Done {
         return Err(anyhow!(
             "reconcile job {} {}{}",

@@ -391,29 +391,27 @@ pub struct Plan {
     pub guarded: bool,
 }
 
-/// Classifies `lines` (one body) against the learned `set` and the publication's `labels`.
-/// `protected[i]` (missing = false) marks a line that is never boilerplate and never removed
-/// (generated blocks, an existing fold). The anchored head/tail run, gap and half-body guards are
-/// [`strip_tiered`]'s. In a run: mail strips every line but a Keep-labelled one; RSS strips Delete-labelled lines and folds the
-/// rest (gap and blank lines included, so a group is contiguous).
-pub fn plan(
+/// The [`Kind`] of each of `lines` and how many a Keep label vetoed. `recurs` says whether a
+/// learned count makes a line boilerplate, `ends_run` whether a line that is neither boilerplate
+/// nor Keep-labelled ends a run. `protected` as in [`plan`].
+fn classify(
     lines: &[&str],
     protected: &[bool],
     set: &LineSet,
     labels: &Labels,
-    recur: Recur,
-) -> Plan {
+    recurs: impl Fn(u32) -> bool,
+    ends_run: impl Fn(&str) -> bool,
+) -> (Vec<Kind>, usize) {
     let fenced = fence_mask(lines);
-    let prot = |i: usize| protected.get(i).copied().unwrap_or(false);
     let mut vetoed = 0;
-    let kinds: Vec<Kind> = lines
+    let kinds = lines
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            if prot(i) {
+            if protected.get(i).copied().unwrap_or(false) {
                 return Kind::Content;
             }
-            let content = if recur.ends_run(l) {
+            let content = if ends_run(l) {
                 Kind::Wall
             } else {
                 Kind::Content
@@ -426,7 +424,7 @@ pub fn plan(
             };
             let k = masked_key(&n);
             let deleted = labels.delete.contains(&k);
-            let recurs = recur.recurs(set.counts.get(&k).copied().unwrap_or(0));
+            let recurs = recurs(set.counts.get(&k).copied().unwrap_or(0));
             if labels.keep.contains(&k) {
                 vetoed += usize::from(deleted || recurs);
                 Kind::Kept
@@ -437,11 +435,79 @@ pub fn plan(
             }
         })
         .collect();
+    (kinds, vetoed)
+}
+
+/// The lengths of the anchored head and tail runs of a classified body.
+fn runs(kinds: &[Kind]) -> (usize, usize) {
+    let fwd: Vec<usize> = (0..kinds.len()).collect();
+    let back: Vec<usize> = (0..kinds.len()).rev().collect();
+    (run_len(&fwd, kinds), run_len(&back, kinds))
+}
+
+/// The count at which a mail line was boilerplate under the old mail rule.
+const OLD_THRESHOLD: u32 = 2;
+
+/// Which of `lines` (one rendered mail) the **old** mail rule strips and today's rule does not.
+/// This is the only home of the old rule, and it exists only for `cv intake restore-stripped`
+/// (plan `mail-strip-double-count` WP-2); nothing strips by it. The old rule: a count of 2 with or
+/// without feed posts, and a gap of up to [`MAX_GAP`] lines of any length.
+///
+/// The half-body guard is left out on both sides. On the old side the sets have grown since the
+/// strip, so today's guard says nothing about it; on today's side a line in a run is boilerplate
+/// whether or not the guard would spare the body, and boilerplate is no loss.
+pub fn lost_to_old_mail_rule(
+    lines: &[&str],
+    set: &LineSet,
+    labels: &Labels,
+    feed_posts: bool,
+) -> Vec<bool> {
+    let covered = |kinds: &[Kind]| -> Vec<bool> {
+        let (head, tail) = runs(kinds);
+        let n = kinds.len();
+        (0..n)
+            .map(|i| (i < head || i >= n - tail) && kinds[i] != Kind::Kept)
+            .collect()
+    };
+    let now = Recur::Mail { feed_posts };
+    let old = covered(&classify(lines, &[], set, labels, |c| c >= OLD_THRESHOLD, |_| false).0);
+    let new = covered(
+        &classify(
+            lines,
+            &[],
+            set,
+            labels,
+            |c| now.recurs(c),
+            |l| now.ends_run(l),
+        )
+        .0,
+    );
+    old.iter().zip(&new).map(|(o, n)| *o && !*n).collect()
+}
+
+/// Classifies `lines` (one body) against the learned `set` and the publication's `labels`.
+/// `protected[i]` (missing = false) marks a line that is never boilerplate and never removed
+/// (generated blocks, an existing fold). The anchored head/tail run, gap and half-body guards are
+/// [`strip_tiered`]'s. In a run: mail strips every line but a Keep-labelled one; RSS strips Delete-labelled lines and folds the
+/// rest (gap and blank lines included, so a group is contiguous).
+pub fn plan(
+    lines: &[&str],
+    protected: &[bool],
+    set: &LineSet,
+    labels: &Labels,
+    recur: Recur,
+) -> Plan {
+    let prot = |i: usize| protected.get(i).copied().unwrap_or(false);
+    let (kinds, vetoed) = classify(
+        lines,
+        protected,
+        set,
+        labels,
+        |count| recur.recurs(count),
+        |line| recur.ends_run(line),
+    );
     let n = lines.len();
-    let fwd: Vec<usize> = (0..n).collect();
-    let back: Vec<usize> = (0..n).rev().collect();
-    let head = run_len(&fwd, &kinds);
-    let tail = run_len(&back, &kinds);
+    let (head, tail) = runs(&kinds);
     let mut actions = vec![Action::Keep; n];
     let blank = |i: usize| lines[i].trim().is_empty();
     for (i, a) in actions.iter_mut().enumerate() {

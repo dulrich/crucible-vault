@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- `cv intake restore-stripped [--dry-run]` puts back the article text that the old clean-up took from the start and the end of newsletter notes, from the saved messages. You start it by hand on the hub; a replica refuses it. Lines you deleted stay deleted, and images are not restored. When a note no longer lines up with its message, it is skipped and counted. Text you removed by hand at the start or end of a note leaves no record and can come back, so look at the dry run first. It has a socket request of its own, `restore_stripped`; an older daemon does not know it.
+
 ### Fixed
 
 - The clean-up of newsletter mail no longer takes article text for boilerplate. A post that came both by feed and by mail was counted twice, so its own first and last lines looked like recurring ones. A line of a publication that also has feed posts now has to be in three learned items before it goes, instead of two; a new footer of such a publication therefore goes only after two or three issues.

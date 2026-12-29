@@ -17,6 +17,7 @@ pub mod html;
 pub mod identity;
 pub mod mail;
 pub mod rename_plan;
+pub mod restore;
 pub mod signals;
 pub mod stage;
 pub mod supersede;

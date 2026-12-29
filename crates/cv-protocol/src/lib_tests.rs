@@ -802,6 +802,7 @@ fn method_markers_match_the_wire() {
         },
         s,
     );
+    check::<m::RestoreStripped>(RestoreStrippedParams { dry_run: true }, s);
     check::<m::TrackerSeed>(
         TrackerSeedParams {
             before: "2026-12-19T20:40:23-06:00".into(),

@@ -119,6 +119,15 @@ Re-running is a no-op (the Message-ID is recorded).
 
 The `.eml` files must still sit in the processed folders for the re-match; rows whose message is gone stay `unknown-sender`.
 
+### Text the old clean-up took: `cv intake restore-stripped` (plan `mail-strip-double-count` WP-2)
+
+The mail clean-up used to remove article text from the start and the end of some notes: a post that came by feed and by mail counted twice, and a long line between two footer lines went with them. The rule is fixed, but the text it took is gone from those notes. `cv intake restore-stripped [--dry-run]` puts it back from the saved messages. You start it by hand on the hub (a replica refuses it); no schedule runs it. It uses no model and changes only the notes, not the learned lines or your labels.
+
+- **What comes back.** For each `via: email` note of a known sender, the lines that the old rule removed and today's rule keeps, before the first and after the last line the note still has, in the order of the mail. Nothing in your text changes. `word-count` is updated when the note has one, and `description` only when it was the generated one.
+- **What stays out.** A line you deleted, on this note or on another note of the publication, stays deleted, even when a Keep label exists for it (`rs_lines_deleted`). A line in the removed fold stays there (`rs_lines_folded`). Images, attachments and lines with no text besides a link address are not restored (`rs_lines_no_text`).
+- **Notes it skips.** The saved message is gone (`rs_skip_no_message`), it is not clear which message the note holds (`rs_skip_ambiguous`), the start or the end of the note was rewritten or the order changed (`rs_skip_misaligned`), the next clean-up would remove a restored line again (`rs_skip_strips_again`), or the note was edited meanwhile (`rs_skip_conflict`). `rs_notes_restored` and `rs_lines_restored` count what came back.
+- **Limit.** Text you removed by hand in the editor at the start or the end of a note leaves no record, so it can come back. Look at the dry run first: it prints the same counts and writes nothing. The counts name no notes. A second run changes nothing.
+
 ## Saving sources re-matches; Create Source from note (plan `sources-publication-model`, D33)
 
 - **Reload-triggered re-match.** When the daemon's config watcher sees `sources.toml` change in a way that alters the records (a Settings save, a hand edit), it enqueues a sources-only run of `intake-reconcile` (job param `only = "sources"`): the unknown-sender re-match and the publication phase, without the other repairs. Mail that was `unknown-sender` because its sender had no record is re-keyed to the new record and its note gets the record's kind, tags and `publication`, with no manual reconcile. A save that lands while a re-match is already running is folded into that run and may not be picked up until the next save or a full `cv intake reconcile`.

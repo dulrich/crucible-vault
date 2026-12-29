@@ -390,6 +390,9 @@ type = "intake_converge"
 # [--dry-run]` (a job param `dry_run = true` writes nothing). The step holds `intake::identity`.
 # A job param `only = "sources"` runs just the unknown-sender re-match and the publication phase
 # (plan sources-publication-model WP-4); the daemon enqueues it when a hot reload changes `sources.toml`.
+# `only = "restore-stripped"` runs just the restore of mail text the old clean-up rule took (plan
+# mail-strip-double-count WP-2). Start it by hand with `cv intake restore-stripped [--dry-run]`; do not
+# put it on a schedule. Any other value of `only` is an error.
 [[action]]
 id = "intake-reconcile"
 label = "Reconcile intake rows"

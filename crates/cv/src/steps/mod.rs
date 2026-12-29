@@ -118,6 +118,7 @@ mod reconcile_tests;
 pub mod removals_review;
 #[cfg(test)]
 mod removals_review_tests;
+mod restore_stripped;
 pub(crate) mod review_note;
 pub(crate) mod seam;
 pub mod search;

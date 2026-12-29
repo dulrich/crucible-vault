@@ -74,7 +74,9 @@ pub(super) fn route(req: &Request, tracker_view: impl Fn(&str) -> bool) -> Route
         | Request::ResolveRemovals(_)
         | Request::NextFoldNote(_)
         | Request::VaultApply(_) => Route::Local,
-        Request::ReconcileIntake(_) => Route::Refused("action \"intake-reconcile\""),
+        Request::ReconcileIntake(_) | Request::RestoreStripped(_) => {
+            Route::Refused("action \"intake-reconcile\"")
+        }
         Request::TrackerSeed(_) => Route::Refused("action \"tracker-seed\""),
         Request::IntakeRetry(_) => Route::Refused("intake retry"),
         Request::NoteStagesByPath(_) => Route::Refused("request \"note_stages_by_path\""),

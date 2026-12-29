@@ -44,7 +44,7 @@
 //! `dry` learns into in-memory sets only and writes nothing to `state.db` or the vault.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cv_ingest::boilerplate::{self, Labels, LineSet, Plan, Recur};
 use cv_ingest::mail;
@@ -203,7 +203,7 @@ pub(crate) fn learn_and_fold_rss(
 }
 
 /// In-run learned sets (loaded from `state.db` on first use; dry runs never persist).
-struct Sets {
+pub(super) struct Sets {
     dry: bool,
     sets: HashMap<String, LineSet>,
     /// Learned items per key (the RSS share denominator).
@@ -216,7 +216,36 @@ struct Sets {
 }
 
 impl Sets {
-    fn set(&mut self, ctx: &StepCtx<'_>, key: &str) -> Result<&mut LineSet, StepError> {
+    pub(super) fn new(dry: bool) -> Self {
+        Self {
+            dry,
+            sets: HashMap::new(),
+            posts: HashMap::new(),
+            feed_posts: HashMap::new(),
+            seen: HashSet::new(),
+            labels: HashMap::new(),
+        }
+    }
+
+    /// The recurrence rule of a `source` item under `key`, from the learned items so far.
+    pub(super) fn recur(
+        &mut self,
+        ctx: &StepCtx<'_>,
+        key: &str,
+        source: Source,
+    ) -> Result<Recur, StepError> {
+        self.set(ctx, key)?;
+        Ok(match source {
+            Source::Mail => Recur::Mail {
+                feed_posts: self.feed_posts.get(key).copied().unwrap_or(false),
+            },
+            Source::Rss => Recur::Rss {
+                posts: self.posts.get(key).copied().unwrap_or(0),
+            },
+        })
+    }
+
+    pub(super) fn set(&mut self, ctx: &StepCtx<'_>, key: &str) -> Result<&mut LineSet, StepError> {
         if !self.sets.contains_key(key) {
             let entries = ctx.state().mail_boilerplate_lines(key)?;
             let posts = ctx.state().mail_boilerplate_seen_count(key)?;
@@ -256,7 +285,11 @@ impl Sets {
     }
 
     /// The labels of `publication` (cached).
-    fn labels(&mut self, ctx: &StepCtx<'_>, publication: &str) -> Result<&Labels, StepError> {
+    pub(super) fn labels(
+        &mut self,
+        ctx: &StepCtx<'_>,
+        publication: &str,
+    ) -> Result<&Labels, StepError> {
         if !self.labels.contains_key(publication) {
             let l = load_labels(ctx, publication)?;
             self.labels.insert(publication.to_owned(), l);
@@ -280,47 +313,56 @@ fn anchored_boiler(body: &str, set: &LineSet, recur: Recur) -> bool {
         .any(|n| recur.recurs(set.count(&n)))
 }
 
-fn is_email(doc: &FrontmatterDoc) -> bool {
+pub(super) fn is_email(doc: &FrontmatterDoc) -> bool {
     doc.get_str("via")
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("email"))
 }
 
 /// The source kind of one strip target (its [`Recur`] is resolved once the sets are seeded).
 #[derive(Clone, Copy)]
-enum Source {
+pub(super) enum Source {
     Mail,
     Rss,
 }
 
 /// One note the tiers apply to, under its record's learned set `key`.
-struct Target {
-    key: String,
-    path: String,
-    source: Source,
+pub(super) struct Target {
+    pub(super) key: String,
+    pub(super) path: String,
+    pub(super) source: Source,
+    /// This run learned the item from the note's current body (nothing is persisted for it yet).
+    pub(super) from_note: bool,
 }
 
-/// The boilerplate phase (after the re-clean, before the repair phases).
-pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<(), StepError> {
-    let mut sets = Sets {
-        dry: sh.dry,
-        sets: HashMap::new(),
-        posts: HashMap::new(),
-        feed_posts: HashMap::new(),
-        seen: HashSet::new(),
-        labels: HashMap::new(),
-    };
-    let cfg = ctx.config.pipelines().mail.clone();
-    let map = if cfg.maildir.trim().is_empty() {
+/// The saved messages of the configured Maildir, by Message-ID; none without a Maildir.
+pub(super) fn saved_messages(ctx: &StepCtx<'_>) -> HashMap<String, PathBuf> {
+    let cfg = &ctx.config.pipelines().mail;
+    if cfg.maildir.trim().is_empty() {
         HashMap::new()
     } else {
         message_map(Path::new(cfg.maildir.trim()), &cfg.processed)
-    };
+    }
+}
+
+/// Reads one saved message.
+pub(super) fn read_message(file: &Path) -> Option<mail::MailPost> {
+    std::fs::read(file).ok().and_then(|b| mail::parse_eml(&b))
+}
+
+/// Seeds `sets` from the saved messages `map` and from the notes (module doc) and returns the
+/// notes the tiers apply to. With dry `sets` nothing is persisted.
+pub(super) fn seed(
+    ctx: &mut StepCtx<'_>,
+    sets: &mut Sets,
+    map: &HashMap<String, PathBuf>,
+    c: &mut Counts,
+) -> Result<Vec<Target>, StepError> {
     let sources = ctx.config.sources().clone();
     // Seed from the processed messages.
     let mut files: Vec<_> = map.values().cloned().collect();
     files.sort();
     for f in files {
-        let Some(post) = std::fs::read(&f).ok().and_then(|b| mail::parse_eml(&b)) else {
+        let Some(post) = read_message(&f) else {
             continue;
         };
         let Some(nl) = resolve_newsletter(&post, &sources) else {
@@ -362,23 +404,36 @@ pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<
                 key: rec.name.clone(),
                 path,
                 source: Source::Rss,
+                from_note: learned,
             });
             continue;
         }
         if !is_email(&doc) {
             continue;
         }
-        if !map.contains_key(&r.item_id) {
-            c.bp_learned += u32::from(sets.learn(ctx, &r.source_key, &r.item_id, &body)?);
-        }
+        let from_note =
+            !map.contains_key(&r.item_id) && sets.learn(ctx, &r.source_key, &r.item_id, &body)?;
+        c.bp_learned += u32::from(from_note);
         targets.push(Target {
             key: r.source_key,
             path,
             source: Source::Mail,
+            from_note,
         });
     }
+    Ok(targets)
+}
+
+/// The boilerplate phase (after the re-clean, before the repair phases).
+pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<(), StepError> {
+    let mut sets = Sets::new(sh.dry);
+    let map = saved_messages(ctx);
+    let targets = seed(ctx, &mut sets, &map, c)?;
     let mut touched: BTreeSet<String> = BTreeSet::new();
-    for Target { key, path, source } in targets {
+    for Target {
+        key, path, source, ..
+    } in targets
+    {
         let Some((bytes, hash)) = ctx.read(&path)? else {
             continue;
         };
@@ -390,15 +445,7 @@ pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<
             .map(|p| p.trim().to_owned())
             .unwrap_or_default();
         let labels = sets.labels(ctx, &publication)?.clone();
-        sets.set(ctx, &key)?;
-        let recur = match source {
-            Source::Mail => Recur::Mail {
-                feed_posts: sets.feed_posts.get(&key).copied().unwrap_or(false),
-            },
-            Source::Rss => Recur::Rss {
-                posts: sets.posts.get(&key).copied().unwrap_or(0),
-            },
-        };
+        let recur = sets.recur(ctx, &key, source)?;
         let set = sets.set(ctx, &key)?;
         let (changed, plan) = apply(&text, set, &labels, recur);
         let new = match (changed, recur) {

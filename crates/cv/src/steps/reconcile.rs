@@ -38,9 +38,15 @@
 //!
 //! A job param `only = "sources"` (plan `sources-publication-model` WP-4) runs only phase 5's
 //! re-match (with its leading mail-key rename), phase 9 and phase 11 — no link, probe, tick, re-clean,
-//! boilerplate or network; any other `only` value is a step error. The daemon enqueues it when a
+//! boilerplate or network. An `only` value that is not listed here is a step error. The daemon enqueues it when a
 //! hot reload changes `sources.toml`. It composes with `dry_run`, and the full run is unchanged
 //! without the param. Vars of phases that did not run are 0; `only` is echoed.
+//!
+//! `only = "restore-stripped"` (`cv intake restore-stripped`; plan `mail-strip-double-count` WP-2)
+//! runs none of the phases above. It puts back the lines the old mail strip rule took from the
+//! start and the end of mail notes ([`super::restore_stripped`]); it writes notes only, never
+//! `state.db`, and its vars are `dry_run`, `only` and its own `rs_*` counts. It is started by hand:
+//! nothing the project ships passes this value on a schedule.
 //!
 //! `dry_run` (step param; a job param `dry_run`, bool or `"true"`/`"false"`, wins over it) computes every count of every phase and
 //! writes nothing to `state.db` or the vault (the probe is a read-only fetch); it is echoed as the
@@ -59,6 +65,7 @@ use super::params::{check_keys, get_bool};
 use super::reconcile_backfill as backfill;
 use super::reconcile_boilerplate as boilerplate;
 use super::reconcile_repair as repair;
+use super::restore_stripped as restore;
 use super::tracker::blogs::PROBE_SERVICE;
 use super::tracker::substack;
 use super::util::fetch_bounded;
@@ -96,12 +103,12 @@ impl StepModule for IntakeReconcile {
     }
 
     fn run(p: Params, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
-        let only = only_sources(ctx.params).map_err(StepError::failed)?;
+        let only = Only::from_params(ctx.params).map_err(StepError::failed)?;
         let dry = super::params::job_dry_run(ctx, p.dry_run);
-        if only {
-            run_sources(dry, p.guarded, ctx)
-        } else {
-            run(dry, p.guarded, ctx)
+        match only {
+            None => run(dry, p.guarded, ctx),
+            Some(Only::Sources) => run_sources(dry, p.guarded, ctx),
+            Some(Only::RestoreStripped) => run_restore(dry, ctx),
         }
     }
 }
@@ -117,28 +124,76 @@ pub(crate) struct Params {
     pub(crate) guarded: bool,
 }
 
-/// The only accepted value of the `only` job param.
-const ONLY_SOURCES: &str = "sources";
-
-/// Marks job `params` as a sources-only run (`only = "sources"`), the one spelling every caller
-/// enqueues.
-pub(crate) fn insert_only_sources(params: &mut serde_json::Map<String, serde_json::Value>) {
-    params.insert(
-        "only".to_owned(),
-        serde_json::Value::String(ONLY_SOURCES.to_owned()),
-    );
+/// The accepted values of the `only` job param: a run of one part of the step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Only {
+    /// The phases that follow a `sources.toml` change.
+    Sources,
+    /// The restore of stripped mail text; no phase of the reconcile.
+    RestoreStripped,
 }
 
-/// The `only` job param: `Ok(true)` for `"sources"`, `Ok(false)` when absent; any other value
-/// (another string, blank, null, another type) is an error naming the accepted one.
-fn only_sources(params: &serde_json::Map<String, serde_json::Value>) -> Result<bool, String> {
-    match params.get("only") {
-        None => Ok(false),
-        Some(serde_json::Value::String(s)) if s == ONLY_SOURCES => Ok(true),
-        Some(v) => Err(format!(
-            "intake_reconcile: job param `only` {v} is not accepted; the only value is {ONLY_SOURCES:?}"
-        )),
+impl Only {
+    const ALL: [Self; 2] = [Self::Sources, Self::RestoreStripped];
+
+    /// The one spelling every caller enqueues.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sources => "sources",
+            Self::RestoreStripped => "restore-stripped",
+        }
     }
+
+    /// Marks job `params` as a run of this part only.
+    pub(crate) fn insert(self, params: &mut serde_json::Map<String, serde_json::Value>) {
+        params.insert(
+            "only".to_owned(),
+            serde_json::Value::String(self.as_str().to_owned()),
+        );
+    }
+
+    /// The `only` job param, `None` when absent; any value but an accepted one (another string,
+    /// blank, null, another type) is an error naming those.
+    fn from_params(
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Self>, String> {
+        let Some(v) = params.get("only") else {
+            return Ok(None);
+        };
+        let found = Self::ALL.into_iter().find(|o| v == o.as_str());
+        found.map(Some).ok_or_else(|| {
+            let accepted = Self::ALL.map(|o| format!("{:?}", o.as_str())).join(", ");
+            format!(
+                "intake_reconcile: job param `only` {v} is not accepted; the accepted values are {accepted}"
+            )
+        })
+    }
+}
+
+/// Marks job `params` as a sources-only run (`only = "sources"`).
+pub(crate) fn insert_only_sources(params: &mut serde_json::Map<String, serde_json::Value>) {
+    Only::Sources.insert(params);
+}
+
+/// The outcome vars of a restore run: no phase ran, so no phase's vars are listed.
+#[derive(Serialize)]
+struct RestoreVars {
+    dry_run: bool,
+    only: &'static str,
+    #[serde(flatten)]
+    counts: restore::Counts,
+}
+
+/// The restore run (`only = "restore-stripped"`).
+fn run_restore(dry: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+    let counts = restore::run(ctx, dry)?;
+    let mut out = StepOutcome::default();
+    out.set_vars(&RestoreVars {
+        dry_run: dry,
+        only: Only::RestoreStripped.as_str(),
+        counts,
+    });
+    Ok(out)
 }
 
 /// `intake_reconcile` outcome vars (aggregates only).
@@ -281,7 +336,7 @@ const PHASES: &[PhaseRow] = &[
 fn run_sources(dry: bool, guarded: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
     let mut v = Vars {
         dry_run: dry,
-        only: Some(ONLY_SOURCES),
+        only: Some(Only::Sources.as_str()),
         ..Vars::default()
     };
     let mut pass = Pass {

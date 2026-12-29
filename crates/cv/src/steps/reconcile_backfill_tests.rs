@@ -512,6 +512,9 @@ mod boilerplate;
 #[path = "reconcile_backfill_repair_tests.rs"]
 mod repair;
 
+#[path = "restore_stripped_tests.rs"]
+mod restore_stripped;
+
 /// Plan sources-publication-model WP-2: a `blog = ` link folds a newsletter into a record of
 /// another name; the reconcile re-keys that newsletter's mail rows and learned boilerplate to
 /// the record name, once.

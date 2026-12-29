@@ -203,6 +203,11 @@ pub enum Request {
     /// Runs the `intake-reconcile` action and waits (bounded) for it (plan auto-intake-sprint
     /// WP-6) → [`ReconcileIntakeResult`]. An unknown action is `NOT_FOUND`.
     ReconcileIntake(ReconcileIntakeParams),
+    /// Runs the `intake-reconcile` action with `only = "restore-stripped"` and waits (bounded) for
+    /// it (plan mail-strip-double-count WP-2) → [`ReconcileIntakeResult`]. A request of its own,
+    /// so that an older daemon answers `METHOD_NOT_FOUND`: it would ignore an unknown field of
+    /// [`ReconcileIntakeParams`] and run the full reconcile.
+    RestoreStripped(RestoreStrippedParams),
     /// Runs the `tracker-seed` action and waits (bounded) for it (plan multi-host-hub WP-4) →
     /// [`TrackerSeedResult`]. An unknown action is `NOT_FOUND`; a `before` that is not an RFC 3339
     /// time with an offset is `INVALID_PARAMS`.
@@ -362,7 +367,15 @@ pub struct ReconcileIntakeParams {
     pub sources_only: bool,
 }
 
-/// `reconcile_intake` result: the job's terminal (or, after the bounded wait, last) state and
+/// `restore_stripped` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreStrippedParams {
+    /// Compute every count but write nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `reconcile_intake` and `restore_stripped` result: the job's terminal (or, after the bounded wait, last) state and
 /// its aggregate outcome counts (never note text or paths).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileIntakeResult {

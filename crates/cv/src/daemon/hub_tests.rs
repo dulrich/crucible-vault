@@ -72,6 +72,7 @@ fn every_request_has_its_pinned_route() {
     ];
     const REFUSED: &[(&str, &str)] = &[
         ("reconcile_intake", "action \"intake-reconcile\""),
+        ("restore_stripped", "action \"intake-reconcile\""),
         ("tracker_seed", "action \"tracker-seed\""),
         ("intake_retry", "intake retry"),
         ("note_stages_by_path", "request \"note_stages_by_path\""),

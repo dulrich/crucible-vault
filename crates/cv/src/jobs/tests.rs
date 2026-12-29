@@ -41,6 +41,15 @@ fn parse_accepts_and_rejects() {
         parse(&a(&["intake", "reconcile", "--dry-run"])),
         Some(Command::IntakeReconcile { dry_run: true })
     );
+    for (args, dry_run) in [
+        (&["intake", "restore-stripped"][..], false),
+        (&["intake", "restore-stripped", "--dry-run"], true),
+    ] {
+        assert_eq!(
+            parse(&a(args)),
+            Some(Command::IntakeRestoreStripped { dry_run })
+        );
+    }
     assert_eq!(
         parse(&a(&["intake", "pending"])),
         Some(Command::IntakePending {
@@ -102,6 +111,8 @@ fn parse_accepts_and_rejects() {
         &["intake", "reconcile", "stray"],
         &["intake", "reconcile", "--dry-run", "x"],
         &["intake", "reconcile", "--dryrun"],
+        &["intake", "restore-stripped", "--apply"],
+        &["intake", "restore-stripped", "--dry-run", "x"],
         &["intake", "pending", "--days"],
         &["intake", "pending", "--days", "0"],
         &["intake", "pending", "--days", "x"],

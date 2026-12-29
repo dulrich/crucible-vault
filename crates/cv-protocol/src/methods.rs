@@ -86,6 +86,7 @@ methods! {
     NoteSetBool = "note_set_bool" (NoteSetBoolParams) -> NoteSetBoolResult;
     MemoryReport = "memory_report" (crate::MemoryReport) -> ();
     ReconcileIntake = "reconcile_intake" (ReconcileIntakeParams) -> ReconcileIntakeResult;
+    RestoreStripped = "restore_stripped" (RestoreStrippedParams) -> ReconcileIntakeResult;
     TrackerSeed = "tracker_seed" (TrackerSeedParams) -> TrackerSeedResult;
     IntakeRetry = "intake_retry" (IntakeRetryParams) -> IntakeRetryResult;
     NoteStages = "note_stages" (NoteStagesParams) -> NoteStagesResult;

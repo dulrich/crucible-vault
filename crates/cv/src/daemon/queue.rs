@@ -400,6 +400,25 @@ impl Shared {
         if p.sources_only {
             crate::steps::reconcile::insert_only_sources(&mut params);
         }
+        self.run_reconcile(params).await
+    }
+
+    /// `restore_stripped`: as [`Self::reconcile_intake`], with the restore run of the step.
+    pub(super) async fn restore_stripped(
+        &self,
+        p: cv_protocol::RestoreStrippedParams,
+    ) -> Result<cv_protocol::ReconcileIntakeResult, RpcError> {
+        let mut params = serde_json::Map::new();
+        params.insert("dry_run".into(), Value::Bool(p.dry_run));
+        crate::steps::reconcile::Only::RestoreStripped.insert(&mut params);
+        self.run_reconcile(params).await
+    }
+
+    /// Runs the `intake-reconcile` action with `params` and returns its counts.
+    async fn run_reconcile(
+        &self,
+        params: serde_json::Map<String, Value>,
+    ) -> Result<cv_protocol::ReconcileIntakeResult, RpcError> {
         let (status, vars) = self.run_and_settle("intake-reconcile", params).await?;
         Ok(cv_protocol::ReconcileIntakeResult {
             job_id: status.job_id,
