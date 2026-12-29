@@ -49,3 +49,12 @@ Indicative, counts only. 1.14.0 on both hosts, same vault commit, no verdicts wa
 - **What the restore changed besides the added lines:** 13 `word-count` values and 1 generated `description`. A second run restores 0 notes.
 - **Reconcile after the restore, on the copy:** all 13 notes unchanged, 5 second copies merged. The guarded dry run on the live vault gives the same counts (`bp_stripped=15 bp_lines_stripped=98 bp_rss_folded=5 dup_merged=5`).
 - **Not looked into:** why the 3 mail-only paragraphs after the last surviving one stay out.
+
+# The first guarded reconcile: 2026-12-29 09:14
+
+The schedule went back on at 09:14 and the missed 05:00 run started at once.
+
+- **Counts:** `dup_merged=5 bp_stripped=20 bp_lines_stripped=104 bp_rss_folded=10 bp_lines_folded=54`; the dry run a few minutes earlier had 15, 98, 5 and 17.
+- **4 of the 13 restored notes changed**, the 4 the first dry run had skipped. Their opening lines count as recurring again (28 learned items), so they were folded and 1 single-word line per note was stripped. Compared line by line, nothing else of the 4 notes is gone; no long line is.
+- **Verifier after it:** both ways 1 paragraph missing, as before; mail only 3 unconfirmed paragraphs in 2 notes, as in the trial; the rule would strip 0 lines (`strip_new_notes=0`).
+- **Images:** 11 moved to another folder with the merges, none lost; every reference from a live note resolves.
