@@ -27,3 +27,25 @@ Indicative, counts only. `verify.py` (its header says what each key means) on th
 - **The limit for the restore's dry run is 16 notes** (10 + 6). If it would change more, stop and find out why.
 - **After the restore**, the 105 paragraphs of the both-ways notes should drop to 1 (the one between surviving paragraphs) plus those the restore reports as skipped; the 15 labelled ones stay missing.
 - **Differences from `WP-0-FINDINGS.md`** (107 and 30 paragraphs, 23 mail-only notes): that count took in 6 notes of unknown senders, whose mail is never stripped, and counted words after dropping punctuation instead of as written. The notes with an unconfirmed loss are the same number in both.
+
+# The restore: 2026-12-29
+
+Indicative, counts only. 1.14.0 on both hosts, same vault commit, no verdicts waiting. Every live step was first run on a scratch copy of the vault, `state.db` and the saved mails on the hub (a second daemon without network, everything outside the copy read-only).
+
+| | first dry run (08:56) | real run (about 09:07) |
+|---|---|---|
+| notes restored / lines | 9 / 57 | 13 / 191 |
+| notes skipped as strips-again | 4 | 0 |
+| lines left out: deleted / in a fold / no text | 6 / 23 / 29 | 6 / 23 / 29 |
+
+| verifier | before | after |
+|---|---|---|
+| both ways: notes / long paragraphs missing | 10 / 105 | 1 / 1 (between surviving paragraphs) |
+| mail only: unconfirmed notes / paragraphs | 6 / 10 | 3 / 4 (3 after, 1 between) |
+| mail only: paragraphs under a Delete label, still out | 15 | 15 |
+| the rule of 1.14.0 would strip: notes / lines / long lines found only there | 16 / 99 / 0 | 15 / 98 / 0 |
+
+- **Why the counts changed between the runs.** The 4 skipped notes are of one publication. Some of its opening lines were in 8 of 26 learned items, 30.8 %, over the feed rule's 30 % (`RSS_MIN_PERCENT`), so the next reconcile would have folded the first 7 restored lines and then stripped 1 single-word line. One such line makes the restore skip the note. A new post at about 09:00 made it 8 of 27, 29.6 %. The run guarded on the first counts stopped, and the trial was repeated on a new copy before the real run.
+- **What the restore changed besides the added lines:** 13 `word-count` values and 1 generated `description`. A second run restores 0 notes.
+- **Reconcile after the restore, on the copy:** all 13 notes unchanged, 5 second copies merged. The guarded dry run on the live vault gives the same counts (`bp_stripped=15 bp_lines_stripped=98 bp_rss_folded=5 dup_merged=5`).
+- **Not looked into:** why the 3 mail-only paragraphs after the last surviving one stay out.
