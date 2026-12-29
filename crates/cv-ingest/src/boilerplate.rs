@@ -3,8 +3,12 @@
 //! caller (the daemon) persists the set.
 //!
 //! The caller learns from each message's pre-strip cleaned body, then strips. A message that was
-//! learned into the set sees its own lines at count 1, so a line is boilerplate (count >= 2) only
-//! when it appeared in at least one other message.
+//! learned into the set sees its own lines at count 1, so a mail line is boilerplate at count 2:
+//! it appeared in at least one other message. A publication that also has feed posts needs count
+//! 3, because one post that comes by feed and by mail is learned twice and its own text would
+//! look recurring (plan `mail-strip-double-count`). The cost: a new footer of such a publication
+//! goes after two or three issues. Both facts of the mail rule, the count and the long line that
+//! ends a run, live in [`Recur`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,8 +16,15 @@ use std::collections::{HashMap, HashSet};
 const MIN_CHARS: usize = 3;
 /// Non-boilerplate lines tolerated inside a head/tail run.
 const MAX_GAP: usize = 2;
-/// Count at which a line is boilerplate.
+/// Count at which a mail line is boilerplate when its publication has no feed posts: this message
+/// and one other.
 const THRESHOLD: u32 = 2;
+/// The same when the publication also has feed posts: a post that comes by feed and by mail is
+/// learned twice, so a count of 2 may be one post.
+const THRESHOLD_WITH_FEED: u32 = 3;
+/// A non-boilerplate mail line of at least this many whitespace-separated words ends a run: it is
+/// more likely article text than a date or a byline inside a footer.
+const LONG_WORDS: usize = 12;
 
 /// Trims and collapses inner whitespace; `None` for blank or very short (<= 3 chars) lines.
 pub fn normalize_line(line: &str) -> Option<String> {
@@ -201,13 +212,17 @@ enum Kind {
         delete: bool,
     },
     Content,
+    /// Content that ends a run at once ([`Recur::ends_run`]), so no run covers it.
+    Wall,
     /// Content because a Keep label vetoed it (never removed, even as a run's gap line).
     Kept,
 }
 
 /// Length of the anchored run walking `order` (indices from one end): boilerplate lines, with up
-/// to [`MAX_GAP`] content lines tolerated when a boilerplate line follows. Returns the number of
-/// positions of `order` covered.
+/// to [`MAX_GAP`] content lines tolerated when a boilerplate line follows. A [`Kind::Wall`] line
+/// ends the walk: it and everything behind it (towards the middle of the body) is not covered,
+/// what the run covered up to its last boilerplate line still is. Returns the number of positions
+/// of `order` covered.
 fn run_len(order: &[usize], kinds: &[Kind]) -> usize {
     let mut end = 0;
     let mut gap = 0;
@@ -218,6 +233,7 @@ fn run_len(order: &[usize], kinds: &[Kind]) -> usize {
                 end = pos + 1;
                 gap = 0;
             }
+            Kind::Wall => break,
             Kind::Content | Kind::Kept => {
                 gap += 1;
                 if gap > MAX_GAP {
@@ -229,13 +245,14 @@ fn run_len(order: &[usize], kinds: &[Kind]) -> usize {
     end
 }
 
-/// Strips the anchored head and tail runs of boilerplate lines (count >= 2 in `set`, so seen in
-/// at least one other message when the caller learned this body first). Mid-body boilerplate is
-/// kept; if head+tail would remove more than half of the non-blank lines the body is unchanged.
-/// The publication's removal labels apply ([`plan`] with [`Recur::Mail`]): a Keep-labelled line is never stripped, a Delete-labelled line is boilerplate in an anchored run.
-pub fn strip_tiered(body: &str, set: &LineSet, labels: &Labels) -> String {
+/// Strips the anchored head and tail runs of boilerplate lines of a mail body (`recur` is the
+/// caller's [`Recur::Mail`], which decides the count a line recurs at). A long line that is not
+/// boilerplate ends a run and stays. Mid-body boilerplate is kept; if head+tail would remove more
+/// than half of the non-blank lines the body is unchanged.
+/// The publication's removal labels apply ([`plan`]): a Keep-labelled line is never stripped, a Delete-labelled line is boilerplate in an anchored run.
+pub fn strip_tiered(body: &str, set: &LineSet, labels: &Labels, recur: Recur) -> String {
     let lines: Vec<&str> = body.lines().collect();
-    let p = plan(&lines, &[], set, labels, Recur::Mail);
+    let p = plan(&lines, &[], set, labels, recur);
     if !p.actions.contains(&Action::Strip) {
         return body.to_owned();
     }
@@ -316,22 +333,34 @@ impl Labels {
 /// The source kind deciding the recurrence tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recur {
-    /// Mail: recurring at count >= 2 (one other message); recurring lines are stripped.
-    Mail,
+    /// Mail: recurring at count >= 2 (one other message), or >= 3 when the publication also has
+    /// learned feed posts (`feed_posts`), because one post that comes by feed and by mail is
+    /// learned twice. Recurring lines are stripped, and a long line that is not boilerplate ends
+    /// a run.
+    Mail { feed_posts: bool },
     /// RSS: recurring at count >= [`RSS_MIN_POSTS`] and >= [`RSS_MIN_PERCENT`] % of `posts`
     /// (the publication's learned posts); recurring lines are folded, never stripped.
     Rss { posts: u32 },
 }
 
 impl Recur {
-    fn recurs(self, count: u32) -> bool {
+    /// Whether a line learned `count` times is boilerplate by recurrence.
+    pub fn recurs(self, count: u32) -> bool {
         match self {
-            Self::Mail => count >= THRESHOLD,
+            Self::Mail { feed_posts: false } => count >= THRESHOLD,
+            Self::Mail { feed_posts: true } => count >= THRESHOLD_WITH_FEED,
             Self::Rss { posts } => {
                 count >= RSS_MIN_POSTS
                     && u64::from(count) * 100 >= u64::from(posts) * u64::from(RSS_MIN_PERCENT)
             }
         }
+    }
+
+    /// Whether `line` (as written), which is neither boilerplate nor Keep-labelled, ends a run:
+    /// in mail a line of [`LONG_WORDS`] words or more. Never for RSS, whose gap lines are folded
+    /// where the user can review them.
+    fn ends_run(self, line: &str) -> bool {
+        matches!(self, Self::Mail { .. }) && line.split_whitespace().count() >= LONG_WORDS
     }
 }
 
@@ -365,7 +394,7 @@ pub struct Plan {
 /// Classifies `lines` (one body) against the learned `set` and the publication's `labels`.
 /// `protected[i]` (missing = false) marks a line that is never boilerplate and never removed
 /// (generated blocks, an existing fold). The anchored head/tail run, gap and half-body guards are
-/// [`strip`]'s. In a run: mail strips every line; RSS strips Delete-labelled lines and folds the
+/// [`strip_tiered`]'s. In a run: mail strips every line but a Keep-labelled one; RSS strips Delete-labelled lines and folds the
 /// rest (gap and blank lines included, so a group is contiguous).
 pub fn plan(
     lines: &[&str],
@@ -381,8 +410,16 @@ pub fn plan(
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            if fenced[i] || prot(i) {
+            if prot(i) {
                 return Kind::Content;
+            }
+            let content = if recur.ends_run(l) {
+                Kind::Wall
+            } else {
+                Kind::Content
+            };
+            if fenced[i] {
+                return content;
             }
             let Some(n) = normalize_line(l) else {
                 return Kind::Neutral;
@@ -396,7 +433,7 @@ pub fn plan(
             } else if deleted || recurs {
                 Kind::Boiler { delete: deleted }
             } else {
-                Kind::Content
+                content
             }
         })
         .collect();
@@ -414,7 +451,7 @@ pub fn plan(
             continue;
         }
         *a = match recur {
-            Recur::Mail => Action::Strip,
+            Recur::Mail { .. } => Action::Strip,
             Recur::Rss { .. } if kinds[i] == (Kind::Boiler { delete: true }) => Action::Strip,
             Recur::Rss { .. } if in_head => Action::FoldHead,
             Recur::Rss { .. } => Action::FoldTail,
@@ -483,10 +520,10 @@ pub fn apply(
     use crate::enrich::{FoldRange, SpanKind, fold_ranges};
     let raw: Vec<&str> = body.split('\n').collect();
     let classes = cv_text::blocks::generated(&raw).classes;
-    if recur == Recur::Mail && !classes.iter().any(|c| c.is_generated()) {
+    if matches!(recur, Recur::Mail { .. }) && !classes.iter().any(|c| c.is_generated()) {
         let lines: Vec<&str> = body.lines().collect();
         let plan = plan(&lines, &[], set, labels, recur);
-        return Ok((strip_plain_mail(body, set, labels), plan));
+        return Ok((strip_plain_mail(body, set, labels, recur), plan));
     }
     let plain: Vec<usize> = (0..raw.len())
         .filter(|&i| !classes[i].is_generated())
@@ -542,7 +579,7 @@ pub fn apply(
 
 /// A mail body without generated blocks stripped by [`strip_tiered`], its leading and trailing
 /// newlines kept byte-for-byte; `None` when nothing changes.
-fn strip_plain_mail(body: &str, set: &LineSet, labels: &Labels) -> Option<String> {
+fn strip_plain_mail(body: &str, set: &LineSet, labels: &Labels, recur: Recur) -> Option<String> {
     let newline = |c: char| c == '\n' || c == '\r';
     let core = body.trim_matches(newline);
     if core.is_empty() {
@@ -550,13 +587,18 @@ fn strip_plain_mail(body: &str, set: &LineSet, labels: &Labels) -> Option<String
     }
     let lead = &body[..body.len() - body.trim_start_matches(newline).len()];
     let trail = &body[body.trim_end_matches(newline).len()..];
-    let out = format!("{lead}{}{trail}", strip_tiered(core, set, labels));
+    let out = format!("{lead}{}{trail}", strip_tiered(core, set, labels, recur));
     (out != body).then_some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mail of a publication without feed posts.
+    const MAIL: Recur = Recur::Mail { feed_posts: false };
+    /// Mail of a publication that also has feed posts.
+    const MAIL_AND_FEED: Recur = Recur::Mail { feed_posts: true };
 
     fn set_of(msgs: &[&str]) -> LineSet {
         let mut s = LineSet::new();
@@ -575,7 +617,7 @@ mod tests {
         let mut s = set_of(&[&a, &b]);
         learn(&mut s, &c);
         assert_eq!(
-            strip_tiered(&c, &s, &Labels::default()),
+            strip_tiered(&c, &s, &Labels::default(), MAIL),
             "Third story with words\nmore of the third story\nand a third line"
         );
     }
@@ -585,21 +627,21 @@ mod tests {
         let a = "# Weekly Digest\nalpha alpha alpha\n# Weekly Digest\nbeta beta beta\nSign off line\nUnsub link here";
         let s = set_of(&[a, a]);
         let x = "# Weekly Digest\nreal content one\nreal content two\nreal content three\nreal content four\n# Weekly Digest\nmore real one\nmore real two\nmore real three\nSign off line\nUnsub link here";
-        let out = strip_tiered(x, &s, &Labels::default());
+        let out = strip_tiered(x, &s, &Labels::default(), MAIL);
         assert!(out.starts_with("real content one"));
         assert!(out.contains("real content four\n# Weekly Digest\nmore real one"));
         assert!(!out.contains("Sign off line") && !out.contains("Unsub link"));
         let g = "# Weekly Digest\ngap line one\nSign off line\nbody one body\nbody two body\nbody three body\nbody four body\nbody five body";
-        assert!(!strip_tiered(g, &s, &Labels::default()).contains("gap line one"));
+        assert!(!strip_tiered(g, &s, &Labels::default(), MAIL).contains("gap line one"));
     }
 
     #[test]
     fn near_total_match_is_refused_and_single_sender_unchanged() {
         let a = "Header line one\nHeader line two\nFooter line one";
         let s = set_of(&[a, a]);
-        assert_eq!(strip_tiered(a, &s, &Labels::default()), a);
+        assert_eq!(strip_tiered(a, &s, &Labels::default(), MAIL), a);
         let one = set_of(&[a]);
-        assert_eq!(strip_tiered(a, &one, &Labels::default()), a);
+        assert_eq!(strip_tiered(a, &one, &Labels::default(), MAIL), a);
     }
 
     #[test]
@@ -607,9 +649,9 @@ mod tests {
         let a = format!("Body of story one\n\n{FOOT}");
         let b = format!("Body of story two\n```\n{FOOT}\n```\nmore text here\n\n{FOOT}");
         let s = set_of(&[&a, &a, &b]);
-        let once = strip_tiered(&b, &s, &Labels::default());
+        let once = strip_tiered(&b, &s, &Labels::default(), MAIL);
         assert!(once.contains("```\nYou are receiving"));
-        assert_eq!(strip_tiered(&once, &s, &Labels::default()), once);
+        assert_eq!(strip_tiered(&once, &s, &Labels::default(), MAIL), once);
     }
 
     #[test]
@@ -653,8 +695,8 @@ mod tests {
         let a = "The Daily Brief for Monday, Nov 3 2025\nStory alpha one here\nStory alpha two here\nStory alpha three";
         let b = "The Daily Brief for Friday, Dec 12 2025\nStory beta one here\nStory beta two here\nStory beta three";
         let s = set_of(&[a, b]);
-        assert!(strip_tiered(a, &s, &Labels::default()).starts_with("Story alpha one"));
-        assert!(strip_tiered(b, &s, &Labels::default()).starts_with("Story beta one"));
+        assert!(strip_tiered(a, &s, &Labels::default(), MAIL).starts_with("Story alpha one"));
+        assert!(strip_tiered(b, &s, &Labels::default(), MAIL).starts_with("Story beta one"));
     }
 
     #[test]
@@ -663,23 +705,23 @@ mod tests {
         let other = "Edition of 12 Dec 2025\nBody a line here\nBody b line here\nBody c line here\nBody d line here";
         // A Delete recorded on another date's header strips this one; a Keep on the exact line vetoes.
         let l = labels(&[], &["Edition of 12 Dec 2025"]);
-        assert!(strip_tiered(body, &LineSet::new(), &l).starts_with("Body a line here"));
+        assert!(strip_tiered(body, &LineSet::new(), &l, MAIL).starts_with("Body a line here"));
         assert!(l.is_deleted(body.lines().next().unwrap()) && !l.is_kept(other));
         let l = labels(&["Edition of 3 Nov 2025"], &["Edition of 3 Nov 2025"]);
-        assert!(strip_tiered(body, &LineSet::new(), &l).starts_with("Edition of 3 Nov"));
+        assert!(strip_tiered(body, &LineSet::new(), &l, MAIL).starts_with("Edition of 3 Nov"));
         let l = labels(&["Edition of 3 Nov 2025"], &["Edition of 12 Dec 2025"]);
         assert!(l.is_kept("Edition  of 1 Jan 2020") && !l.is_deleted("Edition of 1 Jan 2020"));
-        assert!(strip_tiered(body, &LineSet::new(), &l).starts_with("Edition of 3 Nov"));
+        assert!(strip_tiered(body, &LineSet::new(), &l, MAIL).starts_with("Edition of 3 Nov"));
         // A Keep beats learned recurrence on the masked key too.
         let s = set_of(&[body, other]);
-        assert!(strip_tiered(body, &s, &l).starts_with("Edition of 3 Nov"));
+        assert!(strip_tiered(body, &s, &l, MAIL).starts_with("Edition of 3 Nov"));
     }
 
     #[test]
     fn masked_delete_is_ignored_outside_an_anchored_run() {
         let body = "Body a line here\nBody b line here\nBody c line here\nRecap for 4 Mar 2024\nBody d line here\nBody e line here\nBody f line here";
         let l = labels(&[], &["Recap for 9 Apr 2023"]);
-        assert_eq!(strip_tiered(body, &LineSet::new(), &l), body);
+        assert_eq!(strip_tiered(body, &LineSet::new(), &l, MAIL), body);
     }
 
     const BODY: &str = "Header chrome line\nStory line one here\nStory line two here\nStory line three here\nStory line four here\nSigned off by staff\nFooter one recurring\nFooter two recurring";
@@ -690,24 +732,24 @@ mod tests {
         let mut s = set_of(&[other]);
         learn(&mut s, BODY);
         // Recurrence only: the footer goes.
-        assert!(!strip_tiered(BODY, &s, &Labels::default()).contains("Footer one"));
+        assert!(!strip_tiered(BODY, &s, &Labels::default(), MAIL).contains("Footer one"));
         // Keep vetoes recurrence for one line; the other recurring line still goes.
         let l = labels(&["Footer one recurring"], &[]);
-        let out = strip_tiered(BODY, &s, &l);
+        let out = strip_tiered(BODY, &s, &l, MAIL);
         assert!(out.contains("Footer one recurring") && !out.contains("Footer two"));
         assert_eq!(
-            plan(&BODY.lines().collect::<Vec<_>>(), &[], &s, &l, Recur::Mail).vetoed,
+            plan(&BODY.lines().collect::<Vec<_>>(), &[], &s, &l, MAIL).vetoed,
             1
         );
         // Delete label: stripped at the head (never seen elsewhere), left alone mid-body.
         let long = "Header chrome line\nBody a line here\nBody b line here\nBody c line here\nBody d line here\nMid label line\nBody e line here\nBody f line here\nBody g line here\nBody h line here";
         let l = labels(&[], &["Header chrome line", "Mid label line"]);
-        let out = strip_tiered(long, &LineSet::new(), &l);
+        let out = strip_tiered(long, &LineSet::new(), &l, MAIL);
         assert!(out.starts_with("Body a line here"));
         assert!(out.contains("Mid label line"));
         // Keep beats Delete for the same line.
         let l = labels(&["Header chrome line"], &["Header chrome line"]);
-        assert!(strip_tiered(BODY, &s, &l).starts_with("Header chrome line"));
+        assert!(strip_tiered(BODY, &s, &l, MAIL).starts_with("Header chrome line"));
     }
 
     #[test]
@@ -766,20 +808,104 @@ mod tests {
                 let body = format!("{lead}{f}{trail}");
                 for l in &label_sets {
                     let want = (!f.is_empty())
-                        .then(|| format!("{lead}{}{trail}", strip_tiered(f, &s, l)))
+                        .then(|| format!("{lead}{}{trail}", strip_tiered(f, &s, l, MAIL)))
                         .filter(|o| *o != body);
                     let lines: Vec<&str> = body.lines().collect();
-                    let (got, p) = apply(&body, &s, l, Recur::Mail).expect("mail never folds");
+                    let (got, p) = apply(&body, &s, l, MAIL).expect("mail never folds");
                     assert_eq!(got, want, "{body:?}");
-                    assert_eq!(p, plan(&lines, &[], &s, l, Recur::Mail));
+                    assert_eq!(p, plan(&lines, &[], &s, l, MAIL));
                 }
             }
         }
         // Pinned: the stripped body keeps its trailing newline.
-        let (got, _) = apply(&format!("{c}\n"), &s, &Labels::default(), Recur::Mail).unwrap();
+        let (got, _) = apply(&format!("{c}\n"), &s, &Labels::default(), MAIL).unwrap();
         assert_eq!(
             got.as_deref(),
             Some("Third story with words\nmore of the third story\nand a third line\n")
         );
+    }
+    // ---- one post by feed and by mail, long lines (plan mail-strip-double-count WP-1) ----
+
+    const STORY: &str = "Story line one here\nStory line two here\nStory line three here\nStory line four here\nStory line five here\nStory line six here";
+    /// 12 words, and the same line one word shorter.
+    const WORDS_12: &str = "one two three four five six seven eight nine ten eleven twelve";
+    const WORDS_11: &str = "one two three four five six seven eight nine ten eleven";
+
+    #[test]
+    fn mail_line_recurs_at_two_without_feed_posts_and_at_three_with_them() {
+        let body = format!("{STORY}\nFooter one recurring");
+        let foot = "Footer one recurring";
+        let (two, three) = (set_of(&[foot, foot]), set_of(&[foot, foot, foot]));
+        let none = Labels::default();
+        assert_eq!(strip_tiered(&body, &two, &none, MAIL), STORY);
+        assert_eq!(strip_tiered(&body, &two, &none, MAIL_AND_FEED), body);
+        assert_eq!(strip_tiered(&body, &three, &none, MAIL_AND_FEED), STORY);
+        // The whole-note path takes the caller's kind too, with and without a generated block.
+        let top = "%% cv-enrich %%\n> [!summary]\n> Words.\n\n%% /cv-enrich %%\n\n";
+        for lead in ["", top] {
+            let note = format!("{lead}{body}\n");
+            let run = |s: &LineSet, r| apply(&note, s, &none, r).unwrap().0;
+            assert_eq!(run(&two, MAIL_AND_FEED), None);
+            for got in [run(&two, MAIL), run(&three, MAIL_AND_FEED)] {
+                let got = got.expect("the footer goes");
+                assert_eq!(got.trim_end(), format!("{lead}{STORY}"));
+            }
+        }
+    }
+
+    #[test]
+    fn long_line_ends_a_run_at_both_ends_and_a_shorter_one_does_not() {
+        let s = set_of(&["Edge outer line\nEdge inner line"; 2]);
+        let strip = |b: &str| strip_tiered(b, &s, &Labels::default(), MAIL);
+        let head = |gap: &str| format!("Edge outer line\n{gap}\nEdge inner line\n{STORY}");
+        let tail = |gap: &str| format!("{STORY}\nEdge inner line\n{gap}\nEdge outer line");
+        assert_eq!(strip(&head(WORDS_11)), STORY);
+        assert_eq!(strip(&tail(WORDS_11)), STORY);
+        // The long line and its middle side stay (a boilerplate line included), the outer goes.
+        let kept = format!("{WORDS_12}\nEdge inner line\n{STORY}");
+        assert_eq!(strip(&head(WORDS_12)), kept);
+        assert_eq!(strip(&kept), kept);
+        let kept = format!("{STORY}\nEdge inner line\n{WORDS_12}");
+        assert_eq!(strip(&tail(WORDS_12)), kept);
+        assert_eq!(strip(&kept), kept);
+        // Words are counted on the line as written: extra spaces add none.
+        assert_eq!(strip(&tail(&WORDS_11.replace(' ', "   "))), STORY);
+    }
+
+    #[test]
+    fn long_boilerplate_goes_and_a_long_keep_line_does_not_end_the_run() {
+        let s = set_of(&["Edge outer line\nEdge inner line"; 2]);
+        let body = format!("{STORY}\nEdge inner line\n{WORDS_12}\nEdge outer line");
+        let keep = strip_tiered(&body, &s, &labels(&[WORDS_12], &[]), MAIL);
+        assert_eq!(keep, format!("{STORY}\n{WORDS_12}"));
+        let delete = strip_tiered(&body, &s, &labels(&[], &[WORDS_12]), MAIL);
+        assert_eq!(delete, STORY);
+        let mut recurring = s.clone();
+        (0..2).for_each(|_| learn(&mut recurring, WORDS_12));
+        assert_eq!(
+            strip_tiered(&body, &recurring, &Labels::default(), MAIL),
+            STORY
+        );
+    }
+
+    #[test]
+    fn delete_label_strips_a_head_line_at_count_one_with_feed_posts() {
+        let body = format!("Header chrome line\n{STORY}");
+        let l = labels(&[], &["Header chrome line"]);
+        assert_eq!(
+            strip_tiered(&body, &set_of(&[&body]), &l, MAIL_AND_FEED),
+            STORY
+        );
+    }
+
+    #[test]
+    fn rss_run_with_a_long_gap_line_folds_as_before() {
+        let foot = "Edge inner line\nEdge outer line";
+        let s = set_of(&[foot; 3]);
+        let body = format!("{STORY}\nEdge inner line\n{WORDS_12}\nEdge outer line");
+        let lines: Vec<&str> = body.lines().collect();
+        let p = plan(&lines, &[], &s, &Labels::default(), Recur::Rss { posts: 3 });
+        assert_eq!(&p.actions[6..], [Action::FoldTail; 3]);
+        assert_eq!(p.recurred, 3);
     }
 }

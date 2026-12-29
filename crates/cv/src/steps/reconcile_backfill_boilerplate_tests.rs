@@ -387,3 +387,197 @@ fn stale_publication_note_gets_the_masked_delete_on_the_second_reconcile() {
     assert_eq!((n(&o, "bp_stripped"), n(&o, "bp_learned")), (0, 0));
     assert_eq!(w.env.read("Letters/a.md").unwrap(), settled);
 }
+
+// ---- one post by feed and by mail (plan mail-strip-double-count WP-1) -------------------------
+
+/// One publication with a feed and a mail sender: both kinds share its learned set.
+const BOTH: &str = "[[publication]]\nname = \"Both Pub\"\nfeeds = [\"https://feed.example/feed\"]\nfrom = [\"hello@plain.example\"]\n";
+const BOTH_FOOT: &str = "You get this mail as a reader of Both Pub.";
+/// The post's own lines at the two ends of the mail (the feed has them too), and its middle.
+const POST_HEAD: [&str; 2] = [
+    "The harbour opens at dawn.",
+    "Boats leave before the bells.",
+];
+const POST_TAIL: &str = "Nobody waits for the last ferry.";
+
+fn post_lines(middle: &str) -> Vec<String> {
+    let mut v: Vec<String> = POST_HEAD.map(str::to_owned).to_vec();
+    v.extend(["one", "two", "three", "four", "five"].map(|n| format!("{middle} passage {n}.")));
+    v.push(POST_TAIL.to_owned());
+    v
+}
+
+/// The feed's copy of the post. Its middle is worded unlike the mail's, so that a count of 2
+/// makes only the mail's ends look recurring and the half-body guard cannot hide a wrong strip.
+fn both_feed_note() -> String {
+    format!(
+        "---\ntitle: \"P\"\npublication: \"Both Pub\"\npost-id: \"p0\"\n---\n\n{}\n",
+        post_lines("Feed").join("\n\n")
+    )
+}
+
+fn both_eml(mid: &str, day: u32, lines: &[String]) -> Vec<u8> {
+    let html: String = lines.iter().map(|l| format!("<p>{l}</p>")).collect();
+    format!(
+        "From: Sender <hello@plain.example>\nSubject: Issue {mid}\nDate: Tue, {day} Oct 2026 10:00:00 +0000\nMessage-ID: <{mid}>\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n{html}\n"
+    )
+    .replace('\n', "\r\n")
+    .into_bytes()
+}
+
+fn both_mail_note(lines: &[String]) -> String {
+    format!(
+        "---\ntitle: \"T\"\nvia: email\n---\n\n{}\n",
+        lines.join("\n\n")
+    )
+}
+
+/// An issue that came by mail only: invented lines that differ by a word, then the footer.
+fn issue(word: &str) -> Vec<String> {
+    let mut v: Vec<String> = ["one", "two", "three", "four"]
+        .map(|n| format!("{word} item {n}."))
+        .to_vec();
+    v.push(BOTH_FOOT.to_owned());
+    v
+}
+
+/// Captures the feed's copy as the RSS step does: learned, tiers applied, row linked.
+fn capture_feed(w: &World) {
+    let note = both_feed_note();
+    let got = crate::steps::reconcile_boilerplate::learn_and_fold_rss(
+        &w.env.ctx(),
+        "Both Pub",
+        "Both Pub",
+        "p0",
+        &note,
+    )
+    .unwrap();
+    assert_eq!(got, note);
+    add_row(
+        w,
+        "blog",
+        FEED,
+        "p0",
+        TrackerOutcome::Line,
+        Some("Blogs/p0.md"),
+    );
+}
+
+fn both_world(notes: &[(&str, String)]) -> World {
+    let mut files = vec![("Blogs/p0.md", both_feed_note())];
+    files.extend(notes.iter().cloned());
+    let mut w = world(&files);
+    w.sources(BOTH);
+    w
+}
+
+#[test]
+fn a_post_that_comes_by_feed_and_by_mail_stays_whole_in_either_order() {
+    let id = "m1@plain.example";
+    let post = post_lines("Mail");
+    for feed_first in [true, false] {
+        let w = both_world(&[]);
+        if feed_first {
+            capture_feed(&w);
+        }
+        w.put("new/m1", &both_eml(id, 14, &post));
+        w.track();
+        if !feed_first {
+            capture_feed(&w);
+        }
+        let whole = post.join("\n\n");
+        let captured = note_of(&w, "Both Pub", id);
+        assert!(captured.contains(&whole), "{feed_first}: {captured}");
+        for run in 0..2 {
+            let o = w.reconcile(false);
+            assert_eq!(
+                ["bp_learned", "bp_rss_learned", "bp_stripped", "bp_guarded"].map(|k| n(&o, k)),
+                [0; 4],
+                "{feed_first} {run}"
+            );
+            let t = note_of(&w, "Both Pub", id);
+            assert!(t.contains(&whole), "{feed_first} {run}: {t}");
+        }
+    }
+}
+
+#[test]
+fn a_dry_run_on_an_unseeded_state_counts_the_feed_post_as_the_real_run_does() {
+    let mut post = post_lines("Mail");
+    post.push(BOTH_FOOT.to_owned());
+    let mails = [
+        ("a", post.clone()),
+        ("b", issue("Bravo")),
+        ("c", issue("Charlie")),
+    ];
+    let paths = mails.each_ref().map(|(k, _)| format!("Letters/{k}.md"));
+    let notes: Vec<(&str, String)> = paths
+        .iter()
+        .zip(&mails)
+        .map(|(p, (_, l))| (p.as_str(), both_mail_note(l)))
+        .collect();
+    let w = both_world(&notes);
+    // The post's message is still saved; the other two are learned from their notes.
+    w.put("processed/a", &both_eml("a@plain.example", 14, &post));
+    for (p, (k, _)) in paths.iter().zip(&mails) {
+        let id = format!("{k}@plain.example");
+        add_row(&w, KIND, "Both Pub", &id, TrackerOutcome::Note, Some(p));
+    }
+    add_row(
+        &w,
+        "blog",
+        FEED,
+        "p0",
+        TrackerOutcome::Line,
+        Some("Blogs/p0.md"),
+    );
+    let bp = |o: &StepOutcome| {
+        [
+            "bp_learned",
+            "bp_rss_learned",
+            "bp_stripped",
+            "bp_lines_stripped",
+            "bp_guarded",
+            "bp_rss_folded",
+        ]
+        .map(|k| n(o, k))
+    };
+    // Only the footer (three mails) goes; the post's own lines are at 2 (feed and mail).
+    let dry = w.reconcile(true);
+    assert_eq!(bp(&dry), [3, 1, 3, 3, 0, 0]);
+    for (p, text) in &notes {
+        assert_eq!(&w.env.read(p).unwrap(), text);
+    }
+    let real = w.reconcile(false);
+    assert_eq!(bp(&real), bp(&dry));
+    let read = || paths.each_ref().map(|p| w.env.read(p).unwrap());
+    let after = read();
+    assert!(
+        after[0].contains(&post_lines("Mail").join("\n\n")),
+        "{}",
+        after[0]
+    );
+    assert!(after.iter().all(|t| !t.contains(BOTH_FOOT)), "{after:?}");
+    assert_eq!(bp(&w.reconcile(false)), [0; 6]);
+    assert_eq!(read(), after);
+}
+
+#[test]
+fn a_footer_goes_once_three_learned_items_of_a_publication_with_a_feed_had_it() {
+    let w = both_world(&[]);
+    capture_feed(&w);
+    let ids = ["m1", "m2", "m3"].map(|m| format!("{m}@plain.example"));
+    for (i, word) in ["Alpha", "Bravo", "Charlie"].into_iter().enumerate() {
+        let day = 14 + u32::try_from(i).unwrap();
+        w.put(&format!("new/m{i}"), &both_eml(&ids[i], day, &issue(word)));
+        w.track();
+        let has_foot = note_of(&w, "Both Pub", &ids[i]).contains(BOTH_FOOT);
+        assert_eq!(has_foot, i < 2, "issue {i}");
+    }
+    let o = w.reconcile(false);
+    assert_eq!((n(&o, "bp_learned"), n(&o, "bp_stripped")), (0, 2));
+    for id in &ids {
+        let t = note_of(&w, "Both Pub", id);
+        assert!(!t.contains(BOTH_FOOT) && t.contains("item four."), "{t}");
+    }
+}

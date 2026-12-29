@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- The clean-up of newsletter mail no longer takes article text for boilerplate. A post that came both by feed and by mail was counted twice, so its own first and last lines looked like recurring ones. A line of a publication that also has feed posts now has to be in three learned items before it goes, instead of two; a new footer of such a publication therefore goes only after two or three issues.
+- A line of 12 words or more next to a recurring header or footer is no longer removed along with it. It stays, with everything between it and the middle of the mail. Lines you marked Keep or Delete are treated as before.
+
 ## 1.13.0 — 2026-12-23
 
 ### Added

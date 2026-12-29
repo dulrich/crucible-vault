@@ -32,7 +32,9 @@
 //!
 //! **Tiers** ([`cv_ingest::boilerplate::plan`]), per normalized line, for mail and RSS alike:
 //! a Keep label vetoes everything (never stripped, never folded) > a Delete label (stripped when
-//! in an anchored head/tail run) > recurrence (mail: stripped at count >= 2; RSS: folded as a
+//! in an anchored head/tail run) > recurrence (mail: stripped at count >= 2, or >= 3 when the record
+//! also has learned feed posts, because one post that comes by feed and by mail is learned twice;
+//! a long line that is not boilerplate ends a mail run and stays; RSS: folded as a
 //! `chrome` head / `footer` tail group at >= 3 posts and >= 30 % of the record's learned items).
 //! Counts `bp_lines_stripped` (mail recurrence), `bp_lines_deleted` / `bp_notes_deleted`,
 //! `bp_lines_vetoed` / `bp_notes_vetoed`, `bp_publications` (records whose notes changed),
@@ -47,6 +49,7 @@ use std::path::Path;
 use cv_ingest::boilerplate::{self, Labels, LineSet, Plan, Recur};
 use cv_ingest::mail;
 use cv_note::FrontmatterDoc;
+use cv_state::StateDb;
 use cv_text::blocks;
 use serde::Serialize;
 
@@ -83,7 +86,7 @@ impl Counts {
     /// Adds one changed note and its tier counts.
     fn note(&mut self, p: &Plan, recur: Recur) {
         match recur {
-            Recur::Mail => {
+            Recur::Mail { .. } => {
                 self.bp_stripped += 1;
                 self.bp_lines_stripped += n32(p.recurred);
             }
@@ -99,9 +102,9 @@ impl Counts {
     }
 }
 
-/// The `_seen` id of an RSS post (a Message-ID never starts with `rss:`).
+/// The `_seen` id of an RSS post (a Message-ID never starts with the prefix).
 pub(super) fn rss_seen_id(post_id: &str) -> String {
-    format!("rss:{post_id}")
+    format!("{}{post_id}", StateDb::RSS_SEEN_PREFIX)
 }
 
 /// The body's lines outside generated blocks, joined (what RSS learning reads).
@@ -156,7 +159,8 @@ pub(super) fn load_labels(ctx: &StepCtx<'_>, publication: &str) -> Result<Labels
 }
 
 /// Capture: learns `body` (the cleaned, pre-strip body) for `source_key` (the record name) once by
-/// `message_id`, then strips it with the updated set and `publication`'s labels.
+/// `message_id`, then strips it with the updated set, the record's mail threshold and
+/// `publication`'s labels.
 pub(super) fn learn_and_strip(
     ctx: &StepCtx<'_>,
     source_key: &str,
@@ -168,7 +172,10 @@ pub(super) fn learn_and_strip(
     let mut db = ctx.state();
     db.learn_mail_boilerplate(source_key, message_id, &line_keys(body))?;
     let set = LineSet::from_entries(db.mail_boilerplate_lines(source_key)?);
-    Ok(boilerplate::strip_tiered(body, &set, &labels))
+    let recur = Recur::Mail {
+        feed_posts: db.mail_boilerplate_has_feed_posts(source_key)?,
+    };
+    Ok(boilerplate::strip_tiered(body, &set, &labels, recur))
 }
 
 /// RSS capture: learns the captured note `text`'s body (before enrich) for the record once by
@@ -201,6 +208,9 @@ struct Sets {
     sets: HashMap<String, LineSet>,
     /// Learned items per key (the RSS share denominator).
     posts: HashMap<String, u32>,
+    /// Whether a key has a learned feed post, one learned in this run included (so a dry run
+    /// decides as the real run does).
+    feed_posts: HashMap<String, bool>,
     seen: HashSet<(String, String)>,
     labels: HashMap<String, Labels>,
 }
@@ -210,6 +220,8 @@ impl Sets {
         if !self.sets.contains_key(key) {
             let entries = ctx.state().mail_boilerplate_lines(key)?;
             let posts = ctx.state().mail_boilerplate_seen_count(key)?;
+            let feed = ctx.state().mail_boilerplate_has_feed_posts(key)?;
+            self.feed_posts.insert(key.to_owned(), feed);
             self.sets
                 .insert(key.to_owned(), LineSet::from_entries(entries));
             self.posts.insert(key.to_owned(), posts);
@@ -232,6 +244,9 @@ impl Sets {
         // Load the set before persisting, so the in-memory copy counts this message once.
         boilerplate::learn(self.set(ctx, key)?, body);
         *self.posts.entry(key.to_owned()).or_insert(0) += 1;
+        if mid.starts_with(StateDb::RSS_SEEN_PREFIX) {
+            self.feed_posts.insert(key.to_owned(), true);
+        }
         if !self.dry {
             ctx.state()
                 .learn_mail_boilerplate(key, mid, &line_keys(body))?;
@@ -254,15 +269,15 @@ impl Sets {
 }
 
 /// Whether the first or last countable line of `body` is boilerplate (so an unchanged strip was
-/// the half-body guard, not an absence of boilerplate).
-fn anchored_boiler(body: &str, set: &LineSet) -> bool {
+/// the half-body guard, not an absence of boilerplate), by the recurrence rule of `recur`.
+fn anchored_boiler(body: &str, set: &LineSet, recur: Recur) -> bool {
     let mut lines = body.lines().filter_map(boilerplate::normalize_line);
     let first = lines.next();
     let last = lines.next_back();
     [first, last]
         .into_iter()
         .flatten()
-        .any(|n| set.count(&n) >= 2)
+        .any(|n| recur.recurs(set.count(&n)))
 }
 
 fn is_email(doc: &FrontmatterDoc) -> bool {
@@ -290,6 +305,7 @@ pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<
         dry: sh.dry,
         sets: HashMap::new(),
         posts: HashMap::new(),
+        feed_posts: HashMap::new(),
         seen: HashSet::new(),
         labels: HashMap::new(),
     };
@@ -376,7 +392,9 @@ pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<
         let labels = sets.labels(ctx, &publication)?.clone();
         sets.set(ctx, &key)?;
         let recur = match source {
-            Source::Mail => Recur::Mail,
+            Source::Mail => Recur::Mail {
+                feed_posts: sets.feed_posts.get(&key).copied().unwrap_or(false),
+            },
             Source::Rss => Recur::Rss {
                 posts: sets.posts.get(&key).copied().unwrap_or(0),
             },
@@ -384,14 +402,16 @@ pub(super) fn run(ctx: &mut StepCtx<'_>, sh: &Shared, c: &mut Counts) -> Result<
         let set = sets.set(ctx, &key)?;
         let (changed, plan) = apply(&text, set, &labels, recur);
         let new = match (changed, recur) {
-            (None, Recur::Mail) => {
-                if plan.guarded || anchored_boiler(FrontmatterDoc::new(text.as_str()).body(), set) {
+            (None, Recur::Mail { .. }) => {
+                if plan.guarded
+                    || anchored_boiler(FrontmatterDoc::new(text.as_str()).body(), set, recur)
+                {
                     c.bp_guarded += 1;
                 }
                 continue;
             }
             (None, Recur::Rss { .. }) => continue,
-            (Some(b), Recur::Mail) => redescribed(&b, true).unwrap_or(b),
+            (Some(b), Recur::Mail { .. }) => redescribed(&b, true).unwrap_or(b),
             (Some(b), Recur::Rss { .. }) => b,
         };
         if !sh.dry {

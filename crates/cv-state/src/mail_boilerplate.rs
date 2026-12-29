@@ -20,6 +20,11 @@ pub(crate) fn from_db(k: i64) -> u64 {
 }
 
 impl StateDb {
+    /// How the learned id of a feed post starts (`rss:<post-id>`); a mail is learned under its
+    /// bare Message-ID. The one spelling: writers build the id from it, and
+    /// [`Self::mail_boilerplate_has_feed_posts`] reads by it.
+    pub const RSS_SEEN_PREFIX: &'static str = "rss:";
+
     /// Every `(line_key, count)` learned for `source_key`.
     pub fn mail_boilerplate_lines(&self, source_key: &str) -> Result<Vec<(u64, u32)>> {
         let mut stmt = self
@@ -52,6 +57,17 @@ impl StateDb {
             |r| r.get(0),
         )?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// Whether a feed post was learned for `source_key`: a learned id that starts with
+    /// [`Self::RSS_SEEN_PREFIX`], compared exactly (`LIKE` ignores ASCII case).
+    pub fn mail_boilerplate_has_feed_posts(&self, source_key: &str) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM mail_boilerplate_seen
+             WHERE source_key = ?1 AND substr(message_id, 1, length(?2)) = ?2)",
+            params![source_key, Self::RSS_SEEN_PREFIX],
+            |r| r.get(0),
+        )?)
     }
 
     /// Learns one message in one transaction: each distinct key of `line_keys` gains one count.
@@ -130,6 +146,24 @@ mod tests {
         assert_eq!(got, [(1, 2), (big, 1)]);
         assert!(s.mail_boilerplate_seen("nl", "<b>").unwrap());
         assert!(!s.mail_boilerplate_seen("nl", "<c>").unwrap());
+    }
+
+    #[test]
+    fn has_feed_posts_reads_the_exact_prefix_per_source_and_follows_a_rekey() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = StateDb::open(&dir.path().join("s.db"), 1, QueueConfig::default()).unwrap();
+        assert!(!s.mail_boilerplate_has_feed_posts("nl").unwrap());
+        // Message-IDs that contain the prefix, or spell it in another case, are mails.
+        for id in ["a@nl.example", "x-rss:1@nl.example", "RSS:2@nl.example"] {
+            assert!(s.learn_mail_boilerplate("nl", id, &[1]).unwrap());
+        }
+        // Another record's feed post does not count.
+        assert!(s.learn_mail_boilerplate("other", "rss:p1", &[1]).unwrap());
+        assert!(!s.mail_boilerplate_has_feed_posts("nl").unwrap());
+        assert!(s.mail_boilerplate_has_feed_posts("other").unwrap());
+        assert!(s.rekey_mail_boilerplate("other", "nl").unwrap());
+        assert!(s.mail_boilerplate_has_feed_posts("nl").unwrap());
+        assert!(!s.mail_boilerplate_has_feed_posts("other").unwrap());
     }
 
     #[test]
