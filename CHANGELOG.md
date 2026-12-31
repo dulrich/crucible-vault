@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.14.2 — 2026-12-31
+
+### Security
+
+- `zbus` 5.19.1 → 5.19.2, `zvariant` 5.15.0 → 5.15.2 and `zvariant_utils` 4.2.0 → 4.2.1 for RUSTSEC-2026-0740 and RUSTSEC-2026-0741: a D-Bus message could use up the editor's memory, cut it off from D-Bus or make it panic; no other behaviour change.
+
 ## 1.14.1 — 2026-12-29
 
 ### Security
