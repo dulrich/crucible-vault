@@ -638,3 +638,22 @@ fn an_unknown_only_value_is_a_step_error_naming_the_accepted_one() {
         assert!(e.to_string().contains("\"sources\""), "{bad}: {e}");
     }
 }
+
+#[test]
+fn an_unknown_sender_row_is_rematched_by_its_list_post_header() {
+    let mut w = world(&[]);
+    let eml = String::from_utf8(eml("m1@own.example", "own@substack.com", "<p>alpha</p>"))
+        .unwrap()
+        .replacen(
+            "Subject:",
+            "List-Post: <https://own.example/p/slug-one>\r\nSubject:",
+            1,
+        );
+    w.put("new/m1", eml.as_bytes());
+    w.track();
+    assert!(w.row(KIND, UNKNOWN, "m1@own.example").is_some());
+    w.sources("[[publication]]\nname = \"Own\"\nfeeds = [\"https://own.example/feed\"]\n");
+    let o = w.reconcile(false);
+    assert_eq!((n(&o, "mail_rematched"), n(&o, "mail_unmatched")), (1, 0));
+    assert!(w.row(KIND, "Own", "m1@own.example").is_some());
+}

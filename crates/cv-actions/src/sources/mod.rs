@@ -214,10 +214,17 @@ impl Publication {
     /// tracker key a mail or clip of this publication is contained under.
     #[must_use]
     pub fn feed_for_host(&self, host: Option<&str>) -> Option<&str> {
-        let want = host.and_then(bare_host);
-        want.as_ref()
-            .and_then(|w| self.feeds.iter().find(|f| feed_host(f).as_ref() == Some(w)))
-            .or_else(|| self.feeds.first())
+        host.and_then(|h| self.feed_on_host(h))
+            .or_else(|| self.feeds.first().map(|f| f.trim()))
+    }
+
+    /// The record's feed whose host is `host` (`www.` ignored), with no fallback.
+    #[must_use]
+    pub fn feed_on_host(&self, host: &str) -> Option<&str> {
+        let want = bare_host(host)?;
+        self.feeds
+            .iter()
+            .find(|f| feed_host(f).is_some_and(|h| h == want))
             .map(|f| f.trim())
     }
 
@@ -309,9 +316,16 @@ impl SourcesConfig {
 
     /// The publication a mail belongs to: the first record whose `from` (exact address or
     /// `@domain` suffix, case-insensitive) or `list_id` (normalized) matches, else the first
-    /// record with a feed on the message's `<pub>.substack.com` host.
+    /// record with a feed on the message's `<pub>.substack.com` host, else, for such a Substack
+    /// message only, the one record with a feed on the host of `list_post` (the post link of
+    /// `List-Post`); two or more records on that host match nothing.
     #[must_use]
-    pub fn by_mail(&self, from_addr: &str, list_id: Option<&str>) -> Option<&Publication> {
+    pub fn by_mail(
+        &self,
+        from_addr: &str,
+        list_id: Option<&str>,
+        list_post: Option<&str>,
+    ) -> Option<&Publication> {
         let list = list_id.map(normalize_list_id).filter(|l| !l.is_empty());
         if let Some(p) = self
             .folded
@@ -322,11 +336,16 @@ impl SourcesConfig {
         }
         let host = substack_host(from_addr, list_id)?;
         let host = bare_host(&host)?;
-        self.folded.iter().find(|p| {
-            p.feeds
-                .iter()
-                .any(|f| feed_host(f).is_some_and(|h| h == host))
-        })
+        if let Some(p) = self.folded.iter().find(|p| p.feed_on_host(&host).is_some()) {
+            return Some(p);
+        }
+        let posted = feed_host(list_post?)?;
+        let mut on_host = self
+            .folded
+            .iter()
+            .filter(|p| p.feed_on_host(&posted).is_some());
+        let first = on_host.next()?;
+        on_host.next().is_none().then_some(first)
     }
 
     /// The first record (in order) with a non-blank prefix that starts the trimmed `source`.
@@ -599,7 +618,7 @@ mod tests {
             "[[blog]]\nname = \"B\"\nlink = \"https://b.substack.com/feed\"\n[[newsletter]]\nname = \"N\"\nfrom = [\"@n.example\"]\nlist_id = \"\\\"N\\\" <l.n.example>\"\n[[youtube]]\nchannel = \"Y\"\nid = \"UCy\"\n",
         )
         .unwrap();
-        let mail = |f: &str, l: Option<&str>| c.by_mail(f, l).map(|p| p.name.as_str());
+        let mail = |f: &str, l: Option<&str>| c.by_mail(f, l, None).map(|p| p.name.as_str());
         assert_eq!(mail("A@N.example", None), Some("N"));
         assert_eq!(mail("x@o.example", Some("l.n.example")), Some("N"));
         assert_eq!(mail("b@substack.com", None), Some("B"));
@@ -612,6 +631,39 @@ mod tests {
         );
         assert_eq!(c.by_channel("UCy").map(|p| p.name.as_str()), Some("Y"));
         assert!(c.fold_notice().is_none());
+    }
+
+    /// The third step of `by_mail`: a Substack mail's `List-Post` host against the feed hosts.
+    #[test]
+    fn by_mail_matches_a_substack_mail_by_its_list_post_host() {
+        let c = parse(
+            "[[publication]]\nname = \"Own\"\nfeeds = [\"https://www.own.example/feed\", \"https://own.example/notes\"]\n\n[[publication]]\nname = \"Twin A\"\nfeeds = [\"https://twin.example/a\"]\n\n[[publication]]\nname = \"Twin B\"\nfeeds = [\"https://twin.example/b\"]\nhosts = [\"hosted.example\"]\n\n[[publication]]\nname = \"Listed\"\nlist_id = [\"listed.substack.com\"]\n\n[[publication]]\nname = \"Sub\"\nfeeds = [\"https://sub.substack.com/feed\"]\n",
+        )
+        .unwrap();
+        let mail = |list: &str, post: &str| {
+            c.by_mail("x@o.example", Some(list), Some(post))
+                .map(|p| p.name.as_str())
+        };
+        let own = "https://own.example/p/a";
+        // Two feeds of one record on the host are not ambiguous; `www.` is ignored.
+        assert_eq!(mail("new.substack.com", own), Some("Own"));
+        assert_eq!(
+            mail("new.substack.com", "https://www.own.example/p/a"),
+            Some("Own")
+        );
+        assert_eq!(mail("news.other.example", own), None, "not Substack");
+        assert_eq!(mail("listed.substack.com", own), Some("Listed"));
+        assert_eq!(mail("sub.substack.com", own), Some("Sub"));
+        assert_eq!(
+            mail("new.substack.com", "https://twin.example/p/a"),
+            None,
+            "two records on one host"
+        );
+        assert_eq!(
+            mail("new.substack.com", "https://hosted.example/p/a"),
+            None,
+            "`hosts` does not count"
+        );
     }
 
     /// A legacy file with no shared publication resolves through the new resolver exactly as
@@ -629,7 +681,7 @@ mod tests {
             c.blog[0].publication()
         );
         assert_eq!(
-            c.by_mail("x@n.example", None).unwrap().publication(),
+            c.by_mail("x@n.example", None, None).unwrap().publication(),
             c.newsletter[0].publication()
         );
         for (s, a, src) in [

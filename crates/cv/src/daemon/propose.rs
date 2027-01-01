@@ -110,8 +110,13 @@ pub(crate) fn propose(
         .then(|| sources.by_note(&authors, &source))
         .flatten();
     let found = by_note.or_else(|| {
-        post.as_ref()
-            .and_then(|m| sources.by_mail(&m.from_addr, m.list_id.as_deref()))
+        post.as_ref().and_then(|m| {
+            sources.by_mail(
+                &m.from_addr,
+                m.list_id.as_deref(),
+                m.list_post_url.as_deref(),
+            )
+        })
     });
     if let Some(p) = found {
         let missing = missing(p, sources, host.as_deref(), post.as_ref(), &mut notes);
@@ -242,7 +247,7 @@ fn missing(
     if let Some(m) = post {
         let addr = m.from_addr.trim().to_lowercase();
         if !addr.is_empty() && !sender_listed(p, &addr) {
-            if held_by_other(sources.by_mail(&addr, None)) {
+            if held_by_other(sources.by_mail(&addr, None, None)) {
                 notes.push(format!(
                     "The sender {addr} belongs to another record, so it is not offered."
                 ));
@@ -258,7 +263,7 @@ fn missing(
         {
             let want = l.to_lowercase();
             if !p.list_id.iter().any(|x| x.trim().to_lowercase() == want) {
-                if held_by_other(sources.by_mail("", Some(l))) {
+                if held_by_other(sources.by_mail("", Some(l), None)) {
                     notes.push(format!(
                         "The list id {l} belongs to another record, so it is not offered."
                     ));

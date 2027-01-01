@@ -625,3 +625,41 @@ fn guarded_dry_run_writes_nothing_and_counts_the_refused_pair_as_marked() {
     let real = run_example_action(&w, "intake-reconcile-guarded");
     assert_eq!(repair_vars(&dry), repair_vars(&real));
 }
+
+/// Plan mail-list-post-match WP-1: the merge takes the same identity as intake for a mail that
+/// only its `List-Post` link matches.
+#[test]
+fn merge_of_a_list_post_matched_mail_ignores_a_link_to_an_older_post() {
+    let own = "https://own.example/p/slug-one";
+    let older = "https://own.example/p/older";
+    let mail = String::from_utf8(eml(
+        "m1@zed.example",
+        "zed@substack.com",
+        &format!("<a href=\"{older}\">last week</a><a href=\"{own}\">this one</a>"),
+    ))
+    .unwrap()
+    .replacen("Subject:", &format!("List-Post: <{own}>\r\nSubject:"), 1);
+    let mut w = world(&[
+        ("Letters/older.md", rss_at(older)),
+        ("Letters/rss.md", rss_at(own)),
+        ("mailnotes/m.md", mail_note(true, LONG)),
+    ]);
+    w.put("processed/m1", mail.as_bytes());
+    add_row(
+        &w,
+        "mail",
+        "Own",
+        "m1@zed.example",
+        TrackerOutcome::Note,
+        Some("mailnotes/m.md"),
+    );
+    w.sources("[[publication]]\nname = \"Own\"\nfeeds = [\"https://own.example/feed\"]\n");
+    let older0 = w.env.read("Letters/older.md").unwrap();
+    let o = w.reconcile(false);
+    assert_eq!(n(&o, "dup_merged"), 1);
+    assert_eq!(
+        w.env.read("Letters/older.md").unwrap(),
+        older0.replace("\ncomplete:", "\npublication: Own\ncomplete:")
+    );
+    assert!(w.env.read("Letters/rss.md").unwrap().contains(LONG));
+}

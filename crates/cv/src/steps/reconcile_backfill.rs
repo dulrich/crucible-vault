@@ -13,7 +13,8 @@
 //!   its message by `Message-ID` in `<maildir>/<processed>/` and `<maildir>/processed/` (counted
 //!   `mail_missing` when absent or unparseable). When the resolver
 //!   ([`super::mail::resolve_newsletter`], explicit `[[newsletter]]` row, else the Substack host's
-//!   `[[blog]]` row) now matches, the row is re-keyed to the newsletter's name
+//!   `[[blog]]` row, else, for Substack mail, the one record with a feed on the `List-Post` host)
+//!   now matches, the row is re-keyed to the newsletter's name
 //!   ([`cv_state::StateDb::rekey_tracker_item`]: in place, or merged into a row already at the new
 //!   key — `mail_collisions`) and counted `mail_rematched`; otherwise `mail_unmatched`. For a
 //!   `note` row with a note, the newsletter's kind and extra tags are appended (`mail_retagged`;

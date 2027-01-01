@@ -13,6 +13,11 @@
 //! [`is_clean_identity`] guard (no `token=`/`r=`, JWT segment or tracker host). An unproven
 //! third-party link is never the identity; with none, the Message-ID is the identity.
 //!
+//! `MailPost.list_post_url` is the post link of a Substack message's `List-Post` header. It only
+//! helps match the message to a publication (`by_mail`'s last step); it is never stored. For a
+//! message matched by it alone, [`canonical_list_post_url_in`] takes only a body link with the
+//! same slug.
+//!
 //! [`clean_body`] (plan `intake-followups-mail-youtube` WP-1) strips newsletter chrome from the
 //! converted markdown.
 //!
@@ -53,6 +58,9 @@ pub struct MailPost {
     pub text: Option<String>,
     /// Candidate post URLs, document order, deduplicated.
     pub urls: Vec<String>,
+    /// The post link of `List-Post` (`https://<host>/p/<slug>`); `None` unless the message is
+    /// Substack mail. Only compared, never fetched or stored.
+    pub list_post_url: Option<String>,
 }
 
 /// A stable 64-bit FNV-1a hex digest of `bytes` (the synthetic message id of a message without a
@@ -104,6 +112,9 @@ pub fn parse_eml(bytes: &[u8]) -> Option<MailPost> {
         .as_deref()
         .map(|h| extract_post_urls_for(h, &subject))
         .unwrap_or_default();
+    let list_post_url = substack_host(&from_addr, list_id.as_deref())
+        .and_then(|_| msg.header_raw("List-Post"))
+        .and_then(list_post_link);
     Some(MailPost {
         message_id,
         from_addr,
@@ -114,6 +125,27 @@ pub fn parse_eml(bytes: &[u8]) -> Option<MailPost> {
         html,
         text,
         urls,
+        list_post_url,
+    })
+}
+
+/// The post link of a raw `List-Post` value (RFC 2369): the first `<…>` entry, whitespace inside
+/// ignored, that is `https` with a path of exactly `/p/<slug>` (query, fragment and a trailing
+/// slash allowed), in [`normalize_post_url`] form. Checked before normalizing, which would turn
+/// `http` into `https` and map `open.substack.com/pub/…`.
+fn list_post_link(raw: &str) -> Option<String> {
+    raw.split('<').skip(1).find_map(|rest| {
+        let (inner, _) = rest.split_once('>')?;
+        let url: String = inner.split_whitespace().collect();
+        if !url.get(..8)?.eq_ignore_ascii_case("https://") {
+            return None;
+        }
+        let slug = http_parts(&url)?.path.strip_prefix("/p/")?;
+        let slug = slug.strip_suffix('/').unwrap_or(slug);
+        if slug.is_empty() || slug.contains('/') {
+            return None;
+        }
+        normalize_post_url(&url)
     })
 }
 
@@ -287,6 +319,28 @@ pub fn canonical_post_url_in(
     blog_link: Option<&str>,
     pub_hosts: &[String],
 ) -> Option<String> {
+    canonical_of(post, blog_link, pub_hosts, None)
+}
+
+/// [`canonical_post_url_in`] for a message matched by its `List-Post` link alone: only a
+/// candidate with that link's slug can be the identity, so that a link to another (older) post
+/// never is. `None` without such a candidate or without a `List-Post` link.
+#[must_use]
+pub fn canonical_list_post_url_in(
+    post: &MailPost,
+    blog_link: Option<&str>,
+    pub_hosts: &[String],
+) -> Option<String> {
+    let (_, slug) = post_parts(post.list_post_url.as_deref()?)?;
+    canonical_of(post, blog_link, pub_hosts, Some(&slug))
+}
+
+fn canonical_of(
+    post: &MailPost,
+    blog_link: Option<&str>,
+    pub_hosts: &[String],
+    only_slug: Option<&str>,
+) -> Option<String> {
     let pub_bare: Vec<String> = pub_hosts.iter().filter_map(|h| bare_host_name(h)).collect();
     let sub =
         substack_host(&post.from_addr, post.list_id.as_deref()).and_then(|h| bare_host_name(&h));
@@ -294,7 +348,7 @@ pub fn canonical_post_url_in(
     let blog_bare = blog_host.as_deref().and_then(bare_host_name);
     post.urls.iter().find_map(|c| {
         let (host, slug) = post_parts(c)?;
-        if slug.starts_with('@') {
+        if slug.starts_with('@') || only_slug.is_some_and(|s| s != slug) {
             return None;
         }
         let h = bare_host_name(&host);

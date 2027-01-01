@@ -4,8 +4,8 @@
 //!
 //! - **E. Merge** ([`merge_mail_twins`]): each `via: email` note with a `message-id` finds its
 //!   `.eml` (processed Maildir, matched by Message-ID) and derives the one post identity with
-//!   [`cv_ingest::mail::canonical_post_url_in`] (blog row link from the resolver, as `track_mail`
-//!   does); a note whose message is gone, unparseable or yields no canonical URL is skipped. The
+//!   [`super::mail::mail_identity`] (the rule `track_mail` uses, blog row link from the
+//!   resolver); a note whose message is gone, unparseable or yields no canonical URL is skipped. The
 //!   canonical identity is matched in the supersede index (kept current with the derived identities). **Only a
 //!   mail↔RSS pair is merged**: when every match is RSS-origin (`via: rss`, or `via: email` with
 //!   no `message-id`, i.e. an RSS note the supersede engine already rewrote, or a
@@ -55,7 +55,7 @@ use cv_vault::VaultError;
 use serde::Serialize;
 
 use super::auto_file::{ChildAt, clip_of, publication_for, spawn_file_as_kind};
-use super::mail::{mail_blog_link, resolve_newsletter};
+use super::mail::{mail_identity, resolve_newsletter};
 use super::reconcile_backfill::{Shared, message_map, read_text};
 use super::transcript_link::{link_pair, publication_of, target_is_link_only};
 use super::{StepCtx, StepError};
@@ -160,9 +160,7 @@ pub(super) fn merge_mail_twins(
             continue;
         };
         let nl = resolve_newsletter(&post, &sources);
-        let blog_link = nl.and_then(|n| mail_blog_link(&post, n));
-        let pub_hosts = nl.map(supersede::publication_host_list).unwrap_or_default();
-        let Some(canon) = mail::canonical_post_url_in(&post, blog_link, &pub_hosts) else {
+        let Some(canon) = mail_identity(&post, &sources, nl) else {
             continue;
         };
         if let Some(idx) = sidx.as_mut() {

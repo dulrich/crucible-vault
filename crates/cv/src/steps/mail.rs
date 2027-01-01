@@ -339,21 +339,58 @@ enum Handled {
 
 /// The publication record a message belongs to (plan sources-publication-model WP-2, through
 /// `SourcesConfig::by_mail`): a record whose `from`/`list_id` matches always wins; otherwise a
-/// Substack message (`cv_text::mail_match::substack_host`) belongs to the first record with a feed on that host.
+/// Substack message (`cv_text::mail_match::substack_host`) belongs to the first record with a feed on that host,
+/// else to the one record with a feed on the host of its `List-Post` link.
 /// The reconcile's re-match of already-recorded rows reuses this.
 pub(crate) fn resolve_newsletter<'a>(
     post: &MailPost,
     sources: &'a SourcesConfig,
 ) -> Option<&'a Publication> {
-    sources.by_mail(&post.from_addr, post.list_id.as_deref())
+    sources.by_mail(
+        &post.from_addr,
+        post.list_id.as_deref(),
+        post.list_post_url.as_deref(),
+    )
 }
 
 /// The blog feed a matched message is contained under (the record's feed on the message's
-/// Substack host, else its first feed; `None` for a record without feeds).
+/// Substack host, else its feed on the `List-Post` host, else its first feed; `None` for a
+/// record without feeds).
 pub(crate) fn mail_blog_link<'a>(post: &MailPost, p: &'a Publication) -> Option<&'a str> {
-    p.feed_for_host(
-        cv_text::mail_match::substack_host(&post.from_addr, post.list_id.as_deref()).as_deref(),
-    )
+    let sub = cv_text::mail_match::substack_host(&post.from_addr, post.list_id.as_deref());
+    sub.as_deref().and_then(|h| p.feed_on_host(h)).or_else(|| {
+        p.feed_for_host(
+            post.list_post_url
+                .as_deref()
+                .and_then(cv_text::url_canon::http_host)
+                .as_deref(),
+        )
+    })
+}
+
+/// Whether only the `List-Post` link matched the message (the last step of `by_mail`).
+fn matched_by_list_post(post: &MailPost, sources: &SourcesConfig) -> bool {
+    resolve_newsletter(post, sources).is_some()
+        && sources
+            .by_mail(&post.from_addr, post.list_id.as_deref(), None)
+            .is_none()
+}
+
+/// The canonical post URL of a message resolved to `nl` ([`resolve_newsletter`]): the one
+/// identity rule of intake and of the reconcile's merge. A message matched by its `List-Post`
+/// link alone takes only a body link with that link's slug.
+pub(crate) fn mail_identity(
+    post: &MailPost,
+    sources: &SourcesConfig,
+    nl: Option<&Publication>,
+) -> Option<String> {
+    let blog_link = nl.and_then(|n| mail_blog_link(post, n));
+    let pub_hosts = nl.map(supersede::publication_host_list).unwrap_or_default();
+    if matched_by_list_post(post, sources) {
+        mail::canonical_list_post_url_in(post, blog_link, &pub_hosts)
+    } else {
+        mail::canonical_post_url_in(post, blog_link, &pub_hosts)
+    }
 }
 
 /// The message body as markdown before any cleanup (the HTML part converted, else the trimmed
@@ -432,8 +469,7 @@ fn handle(
     let blog_link = nl.and_then(|n| mail_blog_link(post, n));
     // The one post identity (plan intake-round-2-clean-dedupe-reading WP-2): publication-proven,
     // token-free, rebased onto the blog row's host. `None` leaves the Message-ID as the identity.
-    let pub_hosts = nl.map(supersede::publication_host_list).unwrap_or_default();
-    let canon = mail::canonical_post_url_in(post, blog_link, &pub_hosts);
+    let canon = mail_identity(post, run.sources, nl);
     let markers: Vec<String> = nl.map(|n| n.paywall_markers.clone()).unwrap_or_default();
     let body_md = raw_markdown(post);
     // The paywall-marker verdict is taken on the pre-cleanup body: removing an "Upgrade to paid"

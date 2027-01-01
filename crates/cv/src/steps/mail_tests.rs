@@ -994,3 +994,113 @@ fn a_mail_matched_to_an_above_tier_blog_row_closes_and_an_unmatched_one_stays_op
     let (other, ostatus) = w.row("Paid Blog", "o1@paid.example").unwrap();
     assert_eq!((other.access, ostatus), (None, None));
 }
+
+// --- plan mail-list-post-match WP-1: `List-Post` match ---
+
+const OWN_SOURCES: &str =
+    "[[publication]]\nname = \"Own Pub\"\nfeeds = [\"https://custom.example/feed\"]\n";
+/// The post on the Substack host, as a mail body links it.
+const OWN_BODY_LINK: &str = "https://custompub.substack.com/p/deep-dive";
+
+/// [`substack_eml`] of `custompub` with a `List-Post` link to [`CUSTOM_POST`].
+fn own_eml(mid: &str, body: &str) -> Vec<u8> {
+    let eml = String::from_utf8(substack_eml(mid, "custompub", body)).unwrap();
+    eml.replacen(
+        "Subject:",
+        &format!("List-Post: <{CUSTOM_POST}>\r\nSubject:"),
+        1,
+    )
+    .into_bytes()
+}
+
+fn own_note(url: &str, slug: &str, complete: bool, n_words: usize) -> String {
+    format!(
+        "---\ntitle: \"{slug}\"\nsource: {url}\npost-id: \"{slug}\"\npublished: 2026-10-14\nword-count: {n_words}\ncomplete: {complete}\ntags:\n  - blog\nread: false\n---\n\n{}\n",
+        words("w", 0, n_words)
+    )
+}
+
+#[test]
+fn list_post_mail_meets_the_feed_copy_as_one_post() {
+    let w = world_with(
+        OWN_SOURCES,
+        &[(
+            "Letters/Deep dive.md",
+            own_note(CUSTOM_POST, "deep-dive", true, 120),
+        )],
+    );
+    let body = format!(
+        "<p>{}</p><a href=\"{OWN_BODY_LINK}\">Read online</a>",
+        words("w", 0, 120)
+    );
+    w.put("new/m", &own_eml("o1@substack.com", &body));
+    let o = w.run();
+    assert_eq!(n(&o, "new"), json!(0), "{o:?}");
+    assert_eq!(w.notes("Letters").len(), 1);
+    let (row, _) = w.row("Own Pub", "o1@substack.com").unwrap();
+    assert_eq!(row.note_path.as_deref(), Some("Letters/Deep dive.md"));
+}
+
+#[test]
+fn list_post_mail_first_writes_the_identity_the_feed_looks_for() {
+    let w = world_with(OWN_SOURCES, &[]);
+    let body = format!(
+        "<p>{}</p><a href=\"{OWN_BODY_LINK}\">Read online</a>",
+        words("w", 0, 120)
+    );
+    w.put("new/m", &own_eml("o2@substack.com", &body));
+    assert_eq!(n(&w.run(), "new"), json!(1));
+    let (row, _) = w.row("Own Pub", "o2@substack.com").unwrap();
+    assert_eq!(row.url, CUSTOM_POST);
+    // The feed's seen-check: the post is already a note, so no second one is made.
+    let sidx = crate::supersede::SupersedeIndex::build(&w.env.ctx()).unwrap();
+    assert!(sidx.has_identity(CUSTOM_POST));
+}
+
+#[test]
+fn list_post_mail_takes_its_own_link_and_leaves_an_older_post_alone() {
+    let old_url = "https://custom.example/p/older";
+    let old = own_note(old_url, "older", false, 30);
+    let w = world_with(OWN_SOURCES, &[("Letters/older.md", old.clone())]);
+    let body = format!(
+        "<a href=\"https://custompub.substack.com/p/older\">last week</a><p>{}</p><a href=\"{OWN_BODY_LINK}\">this one</a>",
+        words("w", 0, 120)
+    );
+    w.put("new/m", &own_eml("o3@substack.com", &body));
+    let o = w.run();
+    assert_eq!((n(&o, "new"), n(&o, "replaced")), (json!(1), json!(0)));
+    assert_eq!(w.env.read("Letters/older.md").unwrap(), old);
+    assert_eq!(
+        w.row("Own Pub", "o3@substack.com").unwrap().0.url,
+        CUSTOM_POST
+    );
+}
+
+#[test]
+fn list_post_mail_without_its_own_link_keeps_the_message_id() {
+    let old_url = "https://custom.example/p/older";
+    let old = own_note(old_url, "older", false, 30);
+    let w = world_with(OWN_SOURCES, &[("Letters/older.md", old.clone())]);
+    let body = format!(
+        "<a href=\"https://custompub.substack.com/p/older\">last week</a><p>{}</p>",
+        words("m", 0, 120)
+    );
+    w.put("new/m", &own_eml("o4@substack.com", &body));
+    assert_eq!(n(&w.run(), "new"), json!(1));
+    assert_eq!(w.env.read("Letters/older.md").unwrap(), old);
+    let (row, _) = w.row("Own Pub", "o4@substack.com").unwrap();
+    assert_eq!(row.url, "");
+    let text = w.env.read(&row.note_path.unwrap()).unwrap();
+    assert!(!text.contains("source:"), "{text}");
+}
+
+#[test]
+fn list_post_host_picks_the_feed_of_a_publication_with_several() {
+    let sources = "[[publication]]\nname = \"Own Pub\"\nfeeds = [\"https://first.example/feed\", \"https://custom.example/feed\"]\n";
+    let w = world_with(sources, &[]);
+    let body = format!("<p>words</p><a href=\"{OWN_BODY_LINK}\">Read online</a>");
+    w.put("new/m", &own_eml("o5@substack.com", &body));
+    w.run();
+    let (row, _) = w.row("Own Pub", "o5@substack.com").unwrap();
+    assert_eq!(row.url, CUSTOM_POST);
+}

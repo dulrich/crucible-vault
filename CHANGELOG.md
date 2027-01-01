@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.14.3 — 2026-12-31
+
+### Fixed
+
+- Mail of a Substack publication that has its feed on its own domain is now matched to that feed by the post link in its `List-Post` header, with no `list_id` line in `sources.toml`. Until now it was filed under `unknown-sender`, and the post came in a second time by feed. A `from` or `list_id` line and a feed on the `substack.com` host still win, and when two publications have a feed on the same host, the mail stays unmatched. `cv intake reconcile` applies this to mail that is already recorded: it can move old `unknown-sender` mail to its publication and merge a second copy or mark it as a duplicate.
+- Mail of a publication with several feeds is filed under the feed on the host of its `List-Post` link, when none of the feeds is on the `substack.com` host. Before, it was filed under the first feed.
+
 ## 1.14.2 — 2026-12-31
 
 ### Security

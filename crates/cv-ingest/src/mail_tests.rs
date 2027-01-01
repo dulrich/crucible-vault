@@ -213,6 +213,7 @@ fn sub_post(pubname: &str, subject: &str, html: &str) -> MailPost {
         html: Some(html.into()),
         text: None,
         urls: extract_post_urls_for(html, subject),
+        list_post_url: None,
     }
 }
 
@@ -379,4 +380,43 @@ fn a_link_on_a_listed_publication_host_is_proven() {
 #[test]
 fn digest_is_pinned() {
     assert_eq!(digest(b"Subject: x\r\n\r\nbody"), "27383fe54d33832b");
+}
+
+// --- plan mail-list-post-match WP-1: `List-Post` ---
+
+#[test]
+fn list_post_gives_only_a_substack_post_link() {
+    let parse = |list_id: &str, value: &str| {
+        let eml = format!(
+            "From: Pub <pub@sender.example>\nList-Id: <{list_id}>\nList-Post: {value}\nSubject: S\nMessage-ID: <lp@x.example>\n\nbody\n"
+        );
+        parse_eml(&crlf(&eml)).unwrap().list_post_url
+    };
+    let post = Some("https://own.example/p/slug-one");
+    for value in [
+        "<https://own.example/p/slug-one>",
+        "<HTTPS://Own.Example/p/slug-one/?r=1#top>",
+        // Folded, a `mailto:` entry first, whitespace inside the brackets.
+        "<mailto:post@own.example>,\n <https://own.example/p/\n slug-one>",
+    ] {
+        assert_eq!(parse("zed.substack.com", value).as_deref(), post, "{value}");
+    }
+    for value in [
+        "<http://own.example/p/slug-one>",
+        "<mailto:post@own.example>",
+        "<https://open.substack.com/pub/zed/p/slug-one>",
+        "<https://substack.com/@zed/p/slug-one>",
+        "<https://own.example/p(extra)/slug-one>",
+        "<https://own.example/p/slug-one/comments>",
+        "<https://own.example/archive>",
+        "<https://own.example/p/>",
+        "https://own.example/p/slug-one",
+        "NO",
+    ] {
+        assert_eq!(parse("zed.substack.com", value), None, "{value}");
+    }
+    assert_eq!(
+        parse("zed.own.example", "<https://own.example/p/slug-one>"),
+        None
+    );
 }

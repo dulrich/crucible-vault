@@ -260,3 +260,27 @@ fn two_work_prefixes_on_one_host_both_save() {
     ));
     assert!(!c.errors().is_empty());
 }
+
+#[test]
+fn existing_match_by_the_list_post_header_of_the_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("cur")).unwrap();
+    std::fs::write(
+        tmp.path().join("cur/1.eml"),
+        eml(
+            "m1@news.example",
+            "own@substack.com",
+            "<own.substack.com>\nList-Post: <https://own.example/p/slug-one>",
+        ),
+    )
+    .unwrap();
+    let c = config("[[publication]]\nname = 'Own'\nfeeds = ['https://own.example/feed']\n");
+    let lookup = maildir_lookup(tmp.path());
+    let r = propose(MAIL_NOTE.as_bytes(), &c, &lookup);
+    let ProposeSourceResult::Existing { name, missing, .. } = r else {
+        panic!("expected the existing record: {r:?}");
+    };
+    assert_eq!(name, "Own");
+    assert_eq!(missing.from, ["own@substack.com"]);
+    assert_eq!(missing.list_id, ["own.substack.com"]);
+}
