@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.14.4 — 2027-01-01
+
+### Changed
+
+- The Access column of the daily intake view tells a public teaser from a paywall. A post whose feed has only a part of the text, and of which nothing says it is paid, shows 🌐 (read it on the site) instead of 🔒. Paid and founding posts keep 🔒, and so does an incomplete post whose access could not be looked up. Migration 0051 makes this edit in `views/daily-intake.toml`, in `[formulas]`, once, on the hub. By hand: replace `access = 'if(access == "paid" || access == "founding" || complete == false, "🔒", "")'` with `access = 'if(access == "paid" || access == "founding" || (complete == false && access == "unknown"), "🔒", if(complete == false, "🌐", ""))'`.
+
 ## 1.14.3 — 2026-12-31
 
 ### Fixed

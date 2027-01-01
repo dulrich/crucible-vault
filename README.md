@@ -26,7 +26,7 @@ The expected layout is `../crucible-tui/crates/ofm` next to this directory. The 
 The editor bundles only its icon font and takes the rest from the system. Restart it after installing a font.
 
 - Inter (Debian `fonts-inter`): the interface and reading font, requested by name; without it the text falls back to another sans-serif.
-- Noto Color Emoji (Debian `fonts-noto-color-emoji`): emoji in notes and views, for example the 🔒 in the Access column of the intake and reading-list views.
+- Noto Color Emoji (Debian `fonts-noto-color-emoji`): emoji in notes and views, for example the 🔒 in the Access column of the intake and reading-list views, and the 🌐 there for a public post of which the feed has only a teaser.
 - Symbola (Debian `fonts-symbola`), optional: rarer symbols in notes that neither of the others has.
 
 ### Suggested vault structure

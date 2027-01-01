@@ -136,7 +136,8 @@ fn fixture_with(extra: &[(&str, &str)]) -> Fx {
 /// A synthetic `state.db` `tracker_items` (the columns of `cv-state` `migrate.rs` v5 + v6 + v7 + v8 + v12)
 /// for `daily-intake`: on 2026-10-01 a named YouTube line with an hour-plus duration (done), an
 /// unnamed blog note with a word count (kind-label fallback, reading minutes), a YouTube line
-/// under an hour, a named blog line without a body (blank length) that is paid (Access 🔒); a skipped row, another day.
+/// under an hour, a named blog line without a body (blank length) that is paid (Access 🔒), one of a feed
+/// that was not probed (a public teaser, Access 🌐) and one whose probe failed (Access 🔒); a skipped row, another day.
 fn tracker_fixture(p: &Path) {
     let c = rusqlite::Connection::open(p).unwrap();
     c.execute_batch(
@@ -153,7 +154,9 @@ fn tracker_fixture(p: &Path) {
             ('youtube', 'UC1', 'v2', 'Skipped', 'https://y.example/2', 3, '2026-10-01', 'skipped', NULL, NULL, NULL, 'Chan A', 30, NULL, NULL, NULL, NULL, NULL),
             ('youtube', 'UC1', 'v3', 'Other day', 'https://y.example/3', 4, '2026-10-02', 'line', NULL, NULL, NULL, 'Chan A', 60, NULL, NULL, NULL, NULL, NULL),
             ('youtube', 'UC1', 'v4', 'Short-ish', 'https://y.example/4', 5, '2026-10-01', 'line', NULL, NULL, NULL, 'Chan A', 65, NULL, NULL, NULL, NULL, NULL),
-            ('blog', 'https://c.example/feed', 'p2', 'Teaser', 'https://c.example/2', 6, '2026-10-01', 'line', NULL, 0, NULL, 'Feed C', NULL, NULL, NULL, 'paid', 0, NULL);",
+            ('blog', 'https://c.example/feed', 'p2', 'Teaser', 'https://c.example/2', 6, '2026-10-01', 'line', NULL, 0, NULL, 'Feed C', NULL, NULL, NULL, 'paid', 0, NULL),
+            ('blog', 'https://d.example/feed', 'p3', 'Public teaser', 'https://d.example/3', 7, '2026-10-01', 'line', NULL, 0, NULL, 'Feed D', NULL, NULL, NULL, NULL, 0, NULL),
+            ('blog', 'https://d.example/feed', 'p4', 'Probe failed', 'https://d.example/4', 8, '2026-10-01', 'line', NULL, 0, NULL, 'Feed D', NULL, NULL, NULL, 'unknown', 0, NULL);",
     )
     .unwrap();
 }
