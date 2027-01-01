@@ -9,13 +9,17 @@
 #   priority (high | normal | low | skip | ignore; skip / ignore are excluded from runs),
 #   works (listed in the Works view; unset = the kind default),
 #   feeds (RSS/Atom feed URLs) with method (rss; others are skipped),
-#   canon (auto | substack | strip-params | keep-params), body (auto | full | snippet),
+#   canon (auto | substack | strip-params | keep-params), body (auto | full | snippet | page),
 #   paywall_markers (body phrases marking a post or email incomplete),
 #   from (mail senders: exact address or @domain, case-insensitive), list_id (List-Id matchers),
 #   hosts (web-clip hosts, www. ignored), prefix (source-URL prefixes: when any is set a clip
 #   matches by prefix alone, otherwise by author), channel_id (YouTube UC… id).
 #   tier (free | paid | founding; default free): the entitlement you hold. An item whose known
 #   access is above it is closed as not purchased (kept, never enriched); unknown access never is.
+# body = "page" is for a feed that carries only a teaser of public posts. A new post without a content
+# element is then completed from the <main> (else <article>) part of its page, on the feed's own host, and
+# filed as a note like a complete feed post. Paid and founding posts are never fetched. A page that
+# cannot be used leaves a line, and no later run asks again.
 # A record needs at least one of feeds, from, list_id, hosts, prefix, channel_id or author, and
 # no sender, list id, feed, host, prefix or channel id may belong to two records. Mail from an
 # unmatched sender is still captured (source "unknown-sender").

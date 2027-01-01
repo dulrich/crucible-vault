@@ -323,7 +323,7 @@ impl Run<'_> {
         req.timeout = Some(self.p.timeout);
         self.counts.remote_attempts += 1;
         let body = match handle.block_on(client.fetch_limited(req, 1 << 20, |_| Some(()))) {
-            Ok(Limited::Body(b, ())) => b,
+            Ok(Limited::Body(b, (), _)) => b,
             Ok(Limited::Rejected) => return Ok(Thumb::None),
             Err(e) => {
                 self.counts.failed += 1;

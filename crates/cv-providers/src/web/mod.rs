@@ -342,7 +342,8 @@ impl WebClient {
     /// body is read; `decide` sees the `Content-Type` header (`""` when absent) and returns
     /// `None` to reject the response without reading its body ([`Limited::Rejected`]) or
     /// `Some(t)` to read it; a body over `max_bytes` fails. "Too large" is
-    /// [`FetchError::Malformed`] (permanent).
+    /// [`FetchError::Malformed`] (permanent). A read body comes with the address it was served from,
+    /// after redirects.
     pub async fn fetch_limited<T>(
         &self,
         req: FetchRequest<'_>,
@@ -391,6 +392,7 @@ impl WebClient {
         let Some(t) = decide(&ctype) else {
             return Ok(Limited::Rejected);
         };
+        let final_url = resp.url().to_string();
         let body = resp
             .bytes()
             .await
@@ -398,7 +400,7 @@ impl WebClient {
         if body.len() as u64 > max_bytes {
             return Err(too_large());
         }
-        Ok(Limited::Body(body.to_vec(), t))
+        Ok(Limited::Body(body.to_vec(), t, final_url))
     }
 
     /// GET → UTF-8 text.
@@ -446,8 +448,8 @@ impl WebClient {
 /// The result of [`WebClient::fetch_limited`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Limited<T> {
-    /// The body (within the size limit) and the caller's decision value.
-    Body(Vec<u8>, T),
+    /// The body (within the size limit), the caller's decision value and the final address.
+    Body(Vec<u8>, T, String),
     /// `decide` rejected the response from its headers; the body was not read.
     Rejected,
 }

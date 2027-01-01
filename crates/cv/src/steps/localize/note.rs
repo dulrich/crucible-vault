@@ -73,7 +73,7 @@ pub(super) fn download(
         eligible(&ext).then_some(ext)
     };
     match handle.block_on(client.fetch_limited(req, max_bytes, decide)) {
-        Ok(Limited::Body(bytes, ext)) => Ok((bytes, ext)),
+        Ok(Limited::Body(bytes, ext, _)) => Ok((bytes, ext)),
         Ok(Limited::Rejected) => {
             let ct = rejected_ctype.into_inner();
             let ct = ct.split(';').next().unwrap_or("").trim();

@@ -16,6 +16,7 @@ pub mod fold;
 pub mod html;
 pub mod identity;
 pub mod mail;
+pub mod page;
 pub mod rename_plan;
 pub mod restore;
 pub mod signals;

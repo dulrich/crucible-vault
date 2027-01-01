@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.15.0 — 2027-01-01
+
+### Added
+
+- `body = "page"` on a publication in `sources.toml`, for a feed that carries only a teaser of public posts. The blog tracker then fetches the page of each new post and saves the whole text as a note, which is ticked as done like a post whose feed had the text. It takes the one `<main>` part of the page (else the one `<article>`), without navigation, and only if that has at least 100 words. A request that fails for a passing reason is repeated once; after that the post is a line with 🌐, as before, and no later run tries again. Paid and founding posts, posts whose access could not be looked up, and posts on another host than the feed are never fetched. The tracker's output counts `pages` and `page_failed`. On its first run a newly added feed with this setting fetches every post it lists; `cv tracker seed` skips the old ones.
+
+### Changed
+
+- Migration 0052 sets the body mode of three publications in `sources.toml`, once, on the hub, found by their feed address. By hand: add `body = "page"` to the `[[publication]]` records with the feeds `https://www.austinvernon.site/rss.xml` and `https://vickiboykis.com/index.xml`, and `body = "full"` to the one with `https://dylancastillo.co/index.xml`, whose feed has the whole text in its description. Daemons and editors before 1.15.0 do not know `page` and report a config error, so with a replica, upgrade the replica first.
+
 ## 1.14.5 — 2027-01-01
 
 ### Fixed

@@ -432,7 +432,7 @@ impl BlogCanon {
     }
 }
 
-/// Blog body mode (`auto`, `full`, `snippet`).
+/// Blog body mode (`auto`, `full`, `snippet`, `page`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BodyMode {
@@ -440,6 +440,8 @@ pub enum BodyMode {
     Auto,
     Full,
     Snippet,
+    /// As `auto`, and a new post without a body is completed from its public page (D47).
+    Page,
 }
 
 /// `sources.toml`.

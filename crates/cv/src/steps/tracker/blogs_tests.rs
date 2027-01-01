@@ -17,8 +17,8 @@ use crate::steps::testkit::{ActionBuilder, StepEnv};
 use crate::steps::{StepError, StepOutcome};
 use crate::steps::{execute, validate};
 
-/// Path → (status, body); swappable between runs.
-type Routes = Arc<Mutex<Vec<(&'static str, u16, String)>>>;
+/// Path → replies, answered in turn, the last one repeating; swappable between runs.
+type Routes = Arc<Mutex<Vec<(&'static str, Vec<Reply>)>>>;
 
 struct World {
     env: StepEnv,
@@ -26,7 +26,7 @@ struct World {
     vault: PathBuf,
     base: String,
     routes: Routes,
-    _http: MockHttp,
+    http: MockHttp,
 }
 
 impl std::ops::Deref for World {
@@ -102,15 +102,12 @@ fn world_src(
     let routes: Routes = Arc::new(Mutex::new(Vec::new()));
     let table = Arc::clone(&routes);
     let http = MockHttp::start(move |req| {
-        table
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(p, _, _)| req.target == *p)
-            .map_or_else(
-                || Reply::new(404, Vec::new()),
-                |(_, s, b)| Reply::new(*s, b.clone()),
-            )
+        let mut routes = table.lock().unwrap();
+        match routes.iter_mut().find(|(p, _)| req.target == *p) {
+            Some((_, r)) if r.len() > 1 => r.remove(0),
+            Some((_, r)) => r[0].clone(),
+            None => Reply::new(404, Vec::new()),
+        }
     });
     let base = http.url();
     BASE.with(|b| b.borrow_mut().clone_from(&base));
@@ -130,14 +127,18 @@ fn world_src(
         rt,
         base,
         routes,
-        _http: http,
+        http,
     }
 }
 
 fn set(w: &World, path: &'static str, status: u16, body: String) {
+    set_replies(w, path, vec![Reply::new(status, body)]);
+}
+
+fn set_replies(w: &World, path: &'static str, replies: Vec<Reply>) {
     let mut r = w.routes.lock().unwrap();
-    r.retain(|(p, _, _)| *p != path);
-    r.push((path, status, body));
+    r.retain(|(p, _)| *p != path);
+    r.push((path, replies));
 }
 
 fn step(src: &str) -> Step {
@@ -915,4 +916,255 @@ fn a_post_above_the_tier_is_closed_at_capture_and_admits_nothing() {
                 && r.reason == cv_ingest::stage::NOT_PURCHASED),
         "{rows:?}"
     );
+}
+
+// ---- post pages (plan teaser-page-fetch) ----------------------------------------------------
+
+const PAGE: &str = "body = \"page\"";
+
+/// A feed of teaser items `(slug, post link)`: a description, no content element.
+fn teasers(items: &[(&str, String)]) -> String {
+    let body: String = items
+        .iter()
+        .map(|(s, link)| {
+            format!(
+                "<item><title>Post {s}</title><link>{link}</link><description>About {s}</description></item>"
+            )
+        })
+        .collect();
+    format!("<rss><channel><title>B</title>{body}</channel></rss>")
+}
+
+/// A world with one `body = "page"` feed at `/a` listing a teaser per `(slug, path)`.
+fn page_world(items: &[(&str, &str)]) -> World {
+    let w = world(&[], ON, &[("Teaser", "/a", PAGE)]);
+    let items: Vec<(&str, String)> = items
+        .iter()
+        .map(|(s, path)| (*s, format!("{}{path}", w.base)))
+        .collect();
+    set(&w, "/a", 200, teasers(&items));
+    w
+}
+
+/// A page whose `<main>` has `words` words and a relative image.
+fn page(words: usize) -> Reply {
+    let text = "word ".repeat(words);
+    Reply::new(
+        200,
+        format!(
+            "<html><body><header>Site</header><main><nav>Older</nav><p>{text}</p><img src=pic.png></main></body></html>"
+        ),
+    )
+    .header("Content-Type", "text/html; charset=utf-8")
+}
+
+fn unavailable() -> Reply {
+    Reply::new(503, Vec::new()).header("Retry-After", "0")
+}
+
+fn moved(to: &str) -> Reply {
+    Reply::new(301, Vec::new()).header("Location", to)
+}
+
+fn hits(w: &World, path: &str) -> usize {
+    w.http
+        .requests()
+        .iter()
+        .filter(|r| r.target == path)
+        .count()
+}
+
+/// The row and tick of the post at `path`.
+fn row_at(w: &World, path: &str) -> (cv_state::TrackerItem, Option<char>) {
+    let (key, id) = (format!("{}/a", w.base), format!("{}{path}", w.base));
+    let s = w.state.lock().unwrap();
+    let row = s.tracker_item(KIND, &key, &id).unwrap().expect("row");
+    let status = s.tracker_item_status(KIND, &key, &id).unwrap();
+    (row, status.expect("status"))
+}
+
+#[test]
+fn a_teaser_becomes_a_ticked_note_with_the_page_text() {
+    let w = page_world(&[("x", "/blog/x")]);
+    set_replies(&w, "/blog/x", vec![moved("/final/x/")]);
+    set_replies(&w, "/final/x/", vec![page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!(
+        (n(&o, "notes"), n(&o, "pages"), n(&o, "page_failed")),
+        (json!(1), json!(1), json!(0))
+    );
+    let t = note(&w, "x").expect("note");
+    assert!(t.contains("word word word"), "{t}");
+    assert!(t.contains(&format!("({}/final/x/pic.png)", w.base)), "{t}");
+    assert!(!t.contains("Older") && !t.contains("Site"), "{t}");
+    assert!(t.contains("complete: true"), "{t}");
+    let (row, status) = row_at(&w, "/blog/x");
+    assert_eq!(row.outcome, TrackerOutcome::Note);
+    assert!(row.word_count >= Some(120), "{:?}", row.word_count);
+    assert_eq!(status, Some('x'));
+}
+
+#[test]
+fn a_transient_page_failure_is_retried_once() {
+    let w = page_world(&[("x", "/blog/x")]);
+    set_replies(&w, "/blog/x", vec![unavailable(), page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "notes"), n(&o, "pages")), (json!(1), json!(1)));
+    assert_eq!(hits(&w, "/blog/x"), 2);
+}
+
+#[test]
+fn two_transient_failures_leave_a_line_and_no_later_request() {
+    let w = page_world(&[("x", "/blog/x")]);
+    set_replies(&w, "/blog/x", vec![unavailable(), unavailable(), page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!(
+        (n(&o, "lines"), n(&o, "page_failed"), n(&o, "failed")),
+        (json!(1), json!(1), json!(0))
+    );
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "new"), n(&o, "page_failed")), (json!(0), json!(0)));
+    assert_eq!(hits(&w, "/blog/x"), 2);
+    assert!(note(&w, "x").is_none());
+}
+
+#[test]
+fn unusable_pages_are_asked_once_and_stay_lines() {
+    let w = page_world(&[
+        ("gone", "/blog/gone"),
+        ("pdf", "/blog/pdf"),
+        ("bin", "/blog/bin"),
+    ]);
+    let pdf = Reply::new(200, "%PDF").header("Content-Type", "application/pdf");
+    set_replies(&w, "/blog/pdf", vec![pdf]);
+    let mut latin = page(120);
+    latin.body.push(0xe9);
+    set_replies(&w, "/blog/bin", vec![latin]);
+    let o = run(&w).unwrap();
+    assert_eq!(
+        (n(&o, "lines"), n(&o, "pages"), n(&o, "page_failed")),
+        (json!(3), json!(0), json!(3))
+    );
+    for path in ["/blog/gone", "/blog/pdf", "/blog/bin"] {
+        assert_eq!(hits(&w, path), 1, "{path}");
+    }
+}
+
+#[test]
+fn a_post_on_another_host_is_not_requested() {
+    let w = page_world(&[]);
+    let other = w.base.replace("127.0.0.1", "localhost");
+    set(&w, "/a", 200, teasers(&[("x", format!("{other}/blog/x"))]));
+    set_replies(&w, "/blog/x", vec![page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "lines"), n(&o, "page_failed")), (json!(1), json!(0)));
+    assert_eq!(hits(&w, "/blog/x"), 0);
+}
+
+#[test]
+fn a_redirect_to_another_host_is_refused() {
+    let w = page_world(&[("x", "/blog/x")]);
+    let other = w.base.replace("127.0.0.1", "localhost");
+    set_replies(&w, "/blog/x", vec![moved(&format!("{other}/blog/y"))]);
+    set_replies(&w, "/blog/y", vec![page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "lines"), n(&o, "page_failed")), (json!(1), json!(1)));
+    assert!(note(&w, "x").is_none());
+}
+
+#[test]
+fn of_substack_posts_only_public_ones_are_fetched() {
+    let paths = ["/p/paid", "/p/founding", "/p/broken", "/p/free"];
+    let w = page_world(&[
+        ("paid", paths[0]),
+        ("founding", paths[1]),
+        ("broken", paths[2]),
+        ("free", paths[3]),
+    ]);
+    set(&w, "/api/v1/posts/paid", 200, probe("only_paid", 500));
+    set(&w, "/api/v1/posts/founding", 200, probe("founding", 500));
+    set(&w, "/api/v1/posts/broken", 500, String::new());
+    set(&w, "/api/v1/posts/free", 200, probe("everyone", 120));
+    for path in paths {
+        set_replies(&w, path, vec![page(120)]);
+    }
+    let o = run(&w).unwrap();
+    assert_eq!(
+        (n(&o, "notes"), n(&o, "pages"), n(&o, "page_failed")),
+        (json!(1), json!(1), json!(0))
+    );
+    assert_eq!(paths.map(|p| hits(&w, p)), [0, 0, 0, 1]);
+}
+
+#[test]
+fn a_crash_after_the_page_note_replays_as_a_ticked_note() {
+    let w = page_world(&[("x", "/blog/x")]);
+    set_replies(&w, "/blog/x", vec![page(120)]);
+    hook::fail_after(Some(1));
+    assert!(run(&w).is_err());
+    hook::fail_after(None);
+    let before = note(&w, "x").expect("note written before the crash");
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "notes"), n(&o, "lines")), (json!(0), json!(0)));
+    let (row, status) = row_at(&w, "/blog/x");
+    assert_eq!(row.outcome, TrackerOutcome::Note);
+    assert_eq!(status, Some('x'));
+    assert_eq!(note(&w, "x").unwrap(), before);
+    assert_eq!(hits(&w, "/blog/x"), 1);
+    assert!(daily(&w).is_empty());
+}
+
+#[test]
+fn a_page_under_a_hundred_words_stays_a_line() {
+    let w = page_world(&[("x", "/blog/x")]);
+    set_replies(&w, "/blog/x", vec![page(99)]);
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "lines"), n(&o, "page_failed")), (json!(1), json!(1)));
+    assert!(note(&w, "x").is_none());
+}
+
+#[test]
+fn no_page_request_for_a_content_element_or_another_mode() {
+    let w = world(&[], ON, &[("Teaser", "/a", PAGE)]);
+    let feed = rss(&[("x", true)]).replace("/p/x<", "/blog/x<");
+    set(&w, "/a", 200, feed);
+    let o = run(&w).unwrap();
+    assert_eq!((n(&o, "notes"), n(&o, "pages")), (json!(1), json!(0)));
+    assert_eq!(hits(&w, "/blog/x"), 0);
+    for extra in ["body = \"auto\"", FULL, "body = \"snippet\""] {
+        let w = world(&[], ON, &[("Other", "/a", extra)]);
+        let link = format!("{}/blog/x", w.base);
+        set(&w, "/a", 200, teasers(&[("x", link)]));
+        let o = run(&w).unwrap();
+        assert_eq!(n(&o, "new"), json!(1), "{extra}");
+        assert_eq!(hits(&w, "/blog/x"), 0, "{extra}");
+    }
+}
+
+#[test]
+fn two_posts_with_one_address_make_one_request() {
+    let w = page_world(&[]);
+    let link = format!("{}/blog/x", w.base);
+    let feed = teasers(&[("one", link.clone()), ("two", link)])
+        .replace("<link>", "<guid>g-one</guid><link>")
+        .replacen("g-one", "g-two", 1);
+    set(&w, "/a", 200, feed);
+    set_replies(&w, "/blog/x", vec![page(120)]);
+    let o = run(&w).unwrap();
+    assert_eq!(n(&o, "pages"), json!(2));
+    assert_eq!(hits(&w, "/blog/x"), 1);
+}
+
+#[test]
+fn the_host_rule_ignores_www_and_case_only() {
+    let same = super::same_site;
+    assert!(same("https://www.a.example/x", "https://a.example/feed"));
+    assert!(same(
+        "https://A.example/x",
+        "http://WWW.a.example:8080/feed"
+    ));
+    assert!(!same("https://b.example/x", "https://a.example/feed"));
+    assert!(!same("https://blog.a.example/x", "https://a.example/feed"));
+    assert!(!same("/relative", "https://a.example/feed"));
+    assert!(!same("not an address", "not an address"));
 }

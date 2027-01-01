@@ -493,8 +493,8 @@ pub static SOURCE_BLOG: Record = Record {
         field(
             "body",
             "Body",
-            "auto / full (always capture) / snippet (never)",
-            Node::Enum(&["auto", "full", "snippet"]),
+            "auto / full (always capture) / snippet (never) / page (fetch a teaser's page)",
+            Node::Enum(&["auto", "full", "snippet", "page"]),
         )
         .dflt(D::Str("auto")),
         field(
@@ -670,8 +670,8 @@ pub static SOURCE_PUBLICATION: Record = Record {
         field(
             "body",
             "Body",
-            "auto / full (always capture) / snippet (never)",
-            Node::Enum(&["auto", "full", "snippet"]),
+            "auto / full (always capture) / snippet (never) / page (fetch a teaser's page)",
+            Node::Enum(&["auto", "full", "snippet", "page"]),
         )
         .dflt(D::Str("auto")),
         field(

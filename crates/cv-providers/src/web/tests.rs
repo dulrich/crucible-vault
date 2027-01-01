@@ -9,6 +9,7 @@ fn serve() -> MockHttp {
     MockHttp::start(|req| match req.path() {
         "/ok" => Reply::new(200, br#"{"a":1}"#.to_vec()),
         "/echo" => Reply::new(200, req.body.clone()),
+        "/moved" => Reply::new(302, Vec::new()).header("Location", "/ok"),
         "/retry" => Reply::new(429, Vec::new()).header("Retry-After", "7"),
         "/slow" => Reply::new(200, Vec::new()).delay(Duration::from_secs(2)),
         p => Reply::new(
@@ -44,6 +45,21 @@ async fn get_and_post_json_round_trip() {
         .await
         .unwrap();
     assert_eq!(echoed["k"], "v");
+}
+
+#[tokio::test]
+async fn a_limited_fetch_reports_the_address_after_redirects() {
+    let mock = serve();
+    let base = mock.url();
+    let url = format!("{base}/moved");
+    let got = client()
+        .fetch_limited(FetchRequest::get("svc", &url), 64, |_| Some(()))
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        Limited::Body(br#"{"a":1}"#.to_vec(), (), format!("{base}/ok"))
+    );
 }
 
 #[tokio::test]

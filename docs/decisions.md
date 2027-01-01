@@ -405,3 +405,12 @@ Settled with the maintainer in the feature-planning stream. Questions came from 
   - A footer line of 12 words or more that changes with every issue now stays, with the footer lines on its middle side, until it gets a Delete label.
   - The learned sets hold counts, not past decisions, so what the restore offers is a likely loss, not a proven one. Text deleted by hand at the start or end of a note leaves no record and can come back; the dry run shows how many notes would change.
 - **Unchanged:** no migration, config key, dependency or `state.db` schema change. `PROTOCOL_VERSION` stays 2: an older daemon answers the new request with `METHOD_NOT_FOUND`.
+
+## D47 — A teaser is completed from the public page (2027-01-01; plan teaser-page-fetch; adds to D21's automatable rule; measured, `docs/spikes/teaser-page/WP-0-FINDINGS.md`)
+
+- **Decision 1 (opt-in):** `body = "page"` on a publication. The feed counts a body as `auto` does; a new post without one is completed from the one `<main>` (else the one `<article>`) of its page, without `<nav>` and with absolute addresses, if that has at least 100 words and more than the summary. Such a publication is automatable like `full`: a post with a body becomes a note, one without a line. A post completed this way is ticked like a complete feed post.
+- **Decision 2 (one retry, no stored state):** a transient failure is retried once in the same run. Then the post is a line with 🌐, no later run tries again, and the user clips it by hand. A failed page never fails or defers the step.
+- **Decision 3 (what is never fetched):** paid and founding posts, posts whose access look-up failed, posts on another host than the feed (`www.` ignored), posts already recorded or in the vault, and any post from `cv tracker seed`. An answer redirected to another host is thrown away.
+- **No Substack part:** taking a free post's text from the probe's answer would have had nothing to work on, since 0 of 105 free posts on the hub were incomplete.
+- **Accepted:** the page's own title, date and tag lines stay in the note. A new `page` feed fetches every post it lists on its first run. The size limit of 4 MiB does not stop an answer without a stated length from being read. A redirect to another host is requested before it is refused. A site without a single `<main>` or `<article>` shows up as 🌐 lines and in `page_failed`.
+- **Unchanged:** no new dependency or `state.db` schema change. An older daemon or editor reports a config error for `body = "page"`, so every host is upgraded before it is relied on.

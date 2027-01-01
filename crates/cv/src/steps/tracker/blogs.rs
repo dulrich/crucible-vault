@@ -9,7 +9,8 @@
 //! - **automatable** (plan Decisions locked: `body = "full"`, or `auto` with each of the
 //!   source's last `[blogs] automatable_window` posts carrying a full body) → a captured blog
 //!   note in the `blog` kind's folder (default `{period.day}`), shaped like a filed blog entry,
-//!   then linted (the `lint` step in-process) and recorded `Note`;
+//!   then linted (the `lint` step in-process) and recorded `Note`. `body = "page"` is automatable
+//!   like `full`;
 //! - otherwise → one daily intake line ([`super::emit_line_with`]), recorded `Line`.
 //!
 //! Automatable evidence lives in `tracker_items.full_body` of the source's rows (`source_key` =
@@ -23,7 +24,8 @@
 //! Failures: an invalid row (unsupported method, non-http(s) link) is counted `invalid` and
 //! logged; a feed failing (HTTP or parse) is counted `failed`; every feed failing with a service
 //! error settles deferred (`StepError::from_fetch`). Outcome vars: `sources`, `new`, `lines`,
-//! `notes`, `failed`, `invalid`, `localize_failed`, `probe_failed` (+ `disabled` when `[blogs] enabled = false`).
+//! `notes`, `failed`, `invalid`, `localize_failed`, `probe_failed`, `pages`, `page_failed`
+//! (+ `disabled` when `[blogs] enabled = false`).
 //! No step params. A full-body captured note is localized inline (remote images → `_MD5`
 //! attachments); a localize failure is logged and counted, never fails the capture.
 //!
@@ -32,8 +34,16 @@
 //! note carry `access`/`complete` ([`cv_ingest::access::completeness`]), and a `note` outcome that
 //! is complete is recorded done (`status = x`). A probe failure is counted `probe_failed` and the
 //! post stays open (`access = unknown`); it never fails the step or holds back the line/note.
+//!
+//! Post pages (plan `teaser-page-fetch`, D47): under `body = "page"` the body is the feed's content
+//! element, as under `auto`. Each new post without one, on the feed's host and free or not probed,
+//! has its page fetched ([`PAGE_SERVICE`], one bounded batch per feed, after the probes, one retry
+//! of a transient failure). The page's main part ([`cv_ingest::page`]) becomes the post's body
+//! before anything else looks at it. A page that cannot be used is counted `page_failed`, leaves
+//! the post a line and is not asked again.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::time::Duration;
 
 use cv_actions::pipelines::{BlogCanon, BodyMode, Priority, SourcesConfig};
 use cv_actions::{ConfigSet, StepKind};
@@ -41,7 +51,7 @@ use cv_ingest::access::{self, Access};
 use cv_ingest::blogs::{self as policy, BlogPost};
 use cv_ingest::feed::FeedItem;
 use cv_protocol::TrackerOutcome;
-use cv_providers::web::FetchError;
+use cv_providers::web::{FetchError, FetchRequest, Limited, WebClient};
 use serde::Serialize;
 
 use super::super::cancel_source::{blog_keys, orphans_pass};
@@ -65,6 +75,15 @@ pub const PROP: &str = "post-id";
 pub const SERVICE: &str = "blog-feed";
 /// Breaker / usage service of Substack post probes (plan auto-intake-sprint WP-2).
 pub const PROBE_SERVICE: &str = "substack-api";
+/// Breaker / usage service of post page GETs (plan teaser-page-fetch).
+pub const PAGE_SERVICE: &str = "blog-page";
+/// The largest page read.
+const PAGE_MAX_BYTES: u64 = 4 << 20;
+/// The fewest words a page's main part may have to be a body.
+const PAGE_MIN_WORDS: usize = 100;
+/// The pause before the one retry when the server names none, and the longest pause.
+const PAGE_PAUSE: Duration = Duration::from_secs(1);
+const PAGE_PAUSE_MAX: Duration = Duration::from_secs(5);
 /// The `kinds.toml` kind a captured post is filed as.
 pub const NOTE_KIND: &str = "blog";
 
@@ -108,6 +127,8 @@ struct Vars {
     invalid: usize,
     localize_failed: usize,
     probe_failed: usize,
+    pages: usize,
+    page_failed: usize,
 }
 
 fn unquote(v: &str) -> String {
@@ -120,7 +141,7 @@ fn unquote(v: &str) -> String {
 
 fn body_mode(m: BodyMode) -> policy::BodyMode {
     match m {
-        BodyMode::Auto => policy::BodyMode::Auto,
+        BodyMode::Auto | BodyMode::Page => policy::BodyMode::Auto,
         BodyMode::Full => policy::BodyMode::Full,
         BodyMode::Snippet => policy::BodyMode::Snippet,
     }
@@ -250,11 +271,11 @@ fn row_is_valid(r: &BlogSource) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the source is automatable for its next post: `full` always; `auto` when the last
+/// Whether the source is automatable for its next post: `full` and `page` always; `auto` when the last
 /// `window` evidence entries (oldest → newest) are all full bodies.
 fn automatable(mode: BodyMode, evidence: &VecDeque<bool>, window: usize) -> bool {
     match mode {
-        BodyMode::Full => true,
+        BodyMode::Full | BodyMode::Page => true,
         BodyMode::Snippet => false,
         BodyMode::Auto => {
             evidence.len() >= window && evidence.iter().rev().take(window).all(|b| *b)
@@ -385,6 +406,21 @@ fn write_note(
 /// unparseable body).
 type Probe = Option<(Access, Option<u32>)>;
 
+/// Whether `post` is neither recorded nor `seen`: the posts a run probes and fetches pages for.
+fn is_new(
+    ctx: &StepCtx<'_>,
+    key: &str,
+    post: &BlogPost,
+    seen: impl Fn(&BlogPost) -> bool,
+) -> Result<bool, StepError> {
+    let recorded = ctx
+        .state()
+        .tracker_item(KIND, key, &post.post_id)
+        .map_err(|e| StepError::failed(format!("state: {e}")))?
+        .is_some();
+    Ok(!recorded && !seen(post))
+}
+
 /// Probes, in one bounded batch (`fetch_bounded`, as for feeds), every `/p/<slug>` post of a
 /// feed that is neither recorded nor `seen` (plan auto-intake-sprint WP-2). Keyed by post id;
 /// posts without a probe URL are absent. A failure is a `None` value, never an error.
@@ -399,12 +435,7 @@ fn probe_new_posts(
         let Some(u) = substack::probe_url(&p.url) else {
             continue;
         };
-        let recorded = ctx
-            .state()
-            .tracker_item(KIND, key, &p.post_id)
-            .map_err(|e| StepError::failed(format!("state: {e}")))?
-            .is_some();
-        if !recorded && !seen(p) {
+        if is_new(ctx, key, p, &seen)? {
             targets.push((p.post_id.clone(), u));
         }
     }
@@ -431,6 +462,136 @@ fn probe_new_posts(
             (id, probe)
         })
         .collect())
+}
+
+/// Whether two addresses are on one host, a leading `www.` and ASCII case ignored. Ports are not
+/// compared. An address without a host is on none.
+fn same_site(a: &str, b: &str) -> bool {
+    let host = |u: &str| {
+        let u = url::Url::parse(u.trim()).ok()?;
+        let h = u.host_str()?.to_ascii_lowercase();
+        Some(h.strip_prefix("www.").map(str::to_owned).unwrap_or(h))
+    };
+    host(a).is_some_and(|h| host(b) == Some(h))
+}
+
+/// `Some` for a `Content-Type` that is an HTML page.
+fn html_type(ctype: &str) -> Option<()> {
+    let t = ctype.split(';').next().unwrap_or("").trim();
+    (t.eq_ignore_ascii_case("text/html") || t.eq_ignore_ascii_case("application/xhtml+xml"))
+        .then_some(())
+}
+
+/// GETs a post's page; a transient failure is retried once after a short pause.
+async fn get_page(c: &WebClient, url: &str) -> Result<Limited<()>, FetchError> {
+    let once = || {
+        c.fetch_limited(
+            FetchRequest::get(PAGE_SERVICE, url),
+            PAGE_MAX_BYTES,
+            html_type,
+        )
+    };
+    match once().await {
+        Err(FetchError::Transient { retry_after, .. }) => {
+            tokio::time::sleep(retry_after.unwrap_or(PAGE_PAUSE).min(PAGE_PAUSE_MAX)).await;
+            once().await
+        }
+        answer => answer,
+    }
+}
+
+/// The main part of the page `answer` for `url`, its addresses made absolute against the address
+/// it was served from; else why the page cannot be used.
+fn page_part(url: &str, answer: Result<Limited<()>, FetchError>) -> Result<String, String> {
+    let (bytes, final_url) = match answer {
+        Ok(Limited::Body(bytes, (), final_url)) => (bytes, final_url),
+        Ok(Limited::Rejected) => return Err("not an HTML page".into()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !same_site(&final_url, url) {
+        return Err("redirected to another host".into());
+    }
+    let html = String::from_utf8(bytes).map_err(|_| "page is not UTF-8")?;
+    let base = url::Url::parse(&final_url).map_err(|e| format!("final address: {e}"))?;
+    cv_ingest::page::main_part(&html, |v| {
+        if v.is_empty() {
+            return None;
+        }
+        base.join(v).ok().map(String::from)
+    })
+    .ok_or_else(|| "no single main part".into())
+}
+
+/// Under `body = "page"`, fills the body of each new post of a feed that has none from its page:
+/// posts on the feed's host that are free or not probed, in one bounded batch with one request per
+/// address. Returns how many posts got a body and how many still have none. A failure is logged,
+/// never an error.
+fn fetch_new_pages(
+    ctx: &StepCtx<'_>,
+    row: &BlogSource,
+    posts: &mut [BlogPost],
+    probes: &HashMap<String, Probe>,
+    seen: impl Fn(&BlogPost) -> bool,
+) -> Result<(usize, usize), StepError> {
+    if row.body != BodyMode::Page {
+        return Ok((0, 0));
+    }
+    let mut chosen = Vec::new();
+    for p in posts.iter_mut() {
+        let public = matches!(probes.get(&p.post_id), None | Some(Some((Access::Free, _))));
+        if p.body_html.is_none()
+            && public
+            && same_site(&p.url, row.key())
+            && is_new(ctx, row.key(), p, &seen)?
+        {
+            chosen.push(p);
+        }
+    }
+    if chosen.is_empty() {
+        return Ok((0, 0));
+    }
+    let urls: Vec<String> = chosen
+        .iter()
+        .map(|p| p.url.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let c = client()?;
+    let answers = fetch_bounded(urls.clone(), |u| async move { get_page(c, &u).await })?;
+    let parts: HashMap<String, Result<String, String>> = urls
+        .into_iter()
+        .zip(answers)
+        .map(|(u, a)| {
+            let part = page_part(&u, a);
+            (u, part)
+        })
+        .collect();
+    let (mut filled, mut failed) = (0, 0);
+    for p in chosen {
+        let part = match parts.get(&p.url) {
+            Some(Ok(part)) => {
+                let words = cv_ingest::word_count(part);
+                if words >= PAGE_MIN_WORDS && words > cv_ingest::word_count(&p.summary_html) {
+                    Ok(part)
+                } else {
+                    Err("main part too short")
+                }
+            }
+            Some(Err(e)) => Err(e.as_str()),
+            None => Err("not fetched"),
+        };
+        match part {
+            Ok(part) => {
+                p.body_html = Some(part.clone());
+                filled += 1;
+            }
+            Err(cause) => {
+                failed += 1;
+                tracing::warn!(url = %p.url, error = %cause, "track_blogs: post page failed");
+            }
+        }
+    }
+    Ok((filled, failed))
 }
 
 /// A new post's access/completeness evidence.
@@ -575,6 +736,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
 
     let (mut new, mut lines, mut notes, mut failed, mut localize_failed) = (0, 0, 0, 0, 0);
     let mut probe_failed = 0;
+    let (mut pages, mut page_failed) = (0, 0);
     let mut deferred = None;
     for (row, body) in rows.iter().zip(bodies) {
         let xml = match body {
@@ -598,7 +760,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
             }
         };
         let key = row.key().to_owned();
-        let posts = row.posts(&items);
+        let mut posts = row.posts(&items);
         // Stored evidence, oldest → newest.
         let mut evidence: VecDeque<bool> = ctx
             .state()
@@ -609,6 +771,10 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
             .filter_map(|r| r.full_body)
             .collect();
         let probes = probe_new_posts(ctx, &posts, &key, |p| is_seen(&seen, &sidx, p))?;
+        let (got, missed) =
+            fetch_new_pages(ctx, row, &mut posts, &probes, |p| is_seen(&seen, &sidx, p))?;
+        pages += got;
+        page_failed += missed;
         // Feeds list newest first; surface oldest first.
         for post in posts.into_iter().rev() {
             let mut cand = Candidate {
@@ -690,7 +856,9 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                         }
                     }
                 }
-                if path.is_none() && auto {
+                // A `page` post's note was written from its page, which a seen post does not
+                // fetch again.
+                if path.is_none() && (auto || row.body == BodyMode::Page) {
                     let (folder, _) = note_target(ctx, row)?;
                     let (p, exists) = note_path(ctx, &folder, &post)?;
                     if exists {
@@ -805,6 +973,8 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
         invalid,
         localize_failed,
         probe_failed,
+        pages,
+        page_failed,
     });
     Ok(out)
 }
