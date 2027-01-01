@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.16.1 — 2027-01-01
+
+### Fixed
+
+- In the edit view, parts of lines no longer pile up and flash above and below the text while scrolling. It happened on hosts where the editor draws without the GPU: a first or last line that was only partly in view was drawn past the text area, over the padding and the border, and was not cleared afterwards. Such a line is now cut at the text area. The multi-line field of the command palette had the same fault.
+
 ## 1.16.0 — 2027-01-01
 
 ### Added

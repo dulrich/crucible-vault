@@ -59,6 +59,7 @@ mod copy;
 mod daemon_client;
 mod daemon_move;
 mod doc_state;
+mod edit_edges;
 mod file_kinds;
 mod find_keys;
 mod gone_restore;

@@ -15,6 +15,15 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
+/// How much shorter than its content the wrapper lays out, in logical pixels (far below one pixel).
+///
+/// iced's CPU renderer (`iced_tiny_skia` 0.14) cuts a text editor at its text area only when the
+/// editor's own size does not fit in there. The two are equal, so a first or last line that is
+/// partly scrolled into view was painted past the text area, outside every repaint region, and
+/// stayed on screen. With this difference the text is always cut. Drop it with iced 0.15, which
+/// always cuts (iced-rs/iced `23170119`).
+const CLIP_SLACK: f32 = 0.01;
+
 /// See the module docs.
 pub struct MiddleClick<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
@@ -81,9 +90,15 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
+        let node = self
+            .content
             .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, limits);
+        let size = node.size();
+        layout::Node::with_children(
+            Size::new(size.width, (size.height - CLIP_SLACK).max(0.0)),
+            node.children().to_vec(),
+        )
     }
 
     fn operate(
