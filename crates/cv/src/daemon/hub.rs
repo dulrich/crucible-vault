@@ -78,6 +78,7 @@ pub(super) fn route(req: &Request, tracker_view: impl Fn(&str) -> bool) -> Route
             Route::Refused("action \"intake-reconcile\"")
         }
         Request::TrackerSeed(_) => Route::Refused("action \"tracker-seed\""),
+        Request::TrackerBackfill(_) => Route::Refused("action \"track-blogs\""),
         Request::IntakeRetry(_) => Route::Refused("intake retry"),
         Request::NoteStagesByPath(_) => Route::Refused("request \"note_stages_by_path\""),
         Request::ImageNarrative(_) => Route::Refused("request \"image_narrative\""),

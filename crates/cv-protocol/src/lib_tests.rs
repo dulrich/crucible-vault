@@ -810,6 +810,13 @@ fn method_markers_match_the_wire() {
         },
         s,
     );
+    check::<m::TrackerBackfill>(
+        TrackerBackfillParams {
+            source: "https://example.com/feed".into(),
+            apply: true,
+        },
+        s,
+    );
     check::<m::IntakeRetry>(IntakeRetryParams { id: NoteId(7) }, s);
     check::<m::NoteStages>(NoteStagesParams { id: NoteId(7) }, s);
     check::<m::BindNote>(

@@ -53,5 +53,7 @@ pub use telemetry::{
     AttemptTime, BucketSplit, JobTelemetry, Pcts, PoolView, StepTime, TypeStats, WaitCause,
     WaitEvent, job_stats, nearest_rank, split_buckets, wait_durations,
 };
-pub use tracker::{IntakeQuery, Rekey, TrackerEvidence, TrackerItem};
+pub use tracker::{
+    BACKFILL_MARK, IntakeQuery, Rekey, TrackerEvidence, TrackerItem, TrackerPromotion,
+};
 pub use trash::{NewTrashEntry, TrashEntry};

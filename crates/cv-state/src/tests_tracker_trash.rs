@@ -449,3 +449,42 @@ fn prune_missing_trash_tracks_the_disk() {
         vec!["trash_entries", "trash_entries"]
     );
 }
+
+/// `cv tracker backfill`'s two guarded updates: each hits only a `skipped` row in the expected
+/// state, and the promotion keeps what it does not set.
+#[test]
+fn backfill_mark_and_promotion_are_guarded() {
+    let (_d, mut s) = db();
+    let mut it = mail_row("feed", "a");
+    it.source_kind = "blog".into();
+    it.outcome = TrackerOutcome::Skipped;
+    it.full_word_count = Some(7);
+    s.insert_tracker_item(&it).unwrap();
+    let key = ("blog", "feed", "a");
+    let p = TrackerPromotion {
+        note_path: "n/a.md",
+        day: None,
+        word_count: Some(3),
+        access: Some("free"),
+        complete: Some(true),
+        full_word_count: None,
+        full_body: Some(true),
+    };
+    assert!(!s.promote_backfilled(key, p).unwrap(), "unmarked");
+    assert!(!s.mark_backfill(key, Some('-')).unwrap(), "status differs");
+    assert!(s.mark_backfill(key, None).unwrap());
+    assert!(!s.mark_backfill(key, None).unwrap());
+    assert!(s.mark_backfill(key, Some(BACKFILL_MARK)).unwrap());
+    assert!(s.promote_backfilled(key, p).unwrap());
+    let got = s.tracker_item("blog", "feed", "a").unwrap().unwrap();
+    assert_eq!(
+        (got.outcome, got.day.as_str(), got.full_word_count),
+        (TrackerOutcome::Note, "2026-10-21", Some(7))
+    );
+    assert_eq!(
+        s.tracker_item_status("blog", "feed", "a").unwrap(),
+        Some(Some('x'))
+    );
+    assert!(!s.promote_backfilled(key, p).unwrap(), "no longer skipped");
+    assert!(!s.mark_backfill(key, Some('x')).unwrap(), "not skipped");
+}

@@ -320,7 +320,8 @@ fn load(ctx: &StepCtx<'_>, path: &str) -> Result<Option<Existing>, StepError> {
     }))
 }
 
-fn words(body: &str) -> u64 {
+/// The engine's word count of a note body.
+pub(crate) fn words(body: &str) -> u64 {
     u64::try_from(calculate_word_count(body)).unwrap_or(u64::MAX)
 }
 
@@ -595,6 +596,56 @@ fn replace(
         Ok(Some(new))
     })?;
     Ok(!save_failed)
+}
+
+/// What [`replace_chosen`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// The body was replaced and the old text saved.
+    Replaced,
+    /// `accept` refused the text as it is now: nothing saved or written.
+    Declined,
+    /// The old text could not be saved: nothing written.
+    NotSaved,
+}
+
+/// [`replace`] for a note the caller chose, without [`cv_ingest::supersede::decide`] (`cv tracker
+/// backfill` fills a stub the engine may keep). `accept` judges the text inside the write's own
+/// read-and-compare step, before the old text is saved. An existing `has-body` becomes `true`.
+pub(crate) fn replace_chosen(
+    ctx: &mut StepCtx<'_>,
+    path: &str,
+    inc: &Incoming<'_>,
+    accept: impl Fn(&str) -> bool,
+) -> Result<Chosen, StepError> {
+    let state = std::sync::Arc::clone(ctx.state);
+    let n_words = words(inc.body_md);
+    let mut done = Chosen::Declined;
+    ctx.modify(path, |old| {
+        done = Chosen::Declined;
+        if !accept(old) {
+            return Ok(None);
+        }
+        let mut doc = FrontmatterDoc::new(replaced_text(old, inc, n_words)?);
+        if doc.get("has-body")?.is_some() {
+            doc.set("has-body", &JsValue::Bool(true))?;
+        }
+        match save_old_with(&StateProbe(&state), path, old) {
+            Ok(true) => {}
+            Ok(false) => {
+                done = Chosen::NotSaved;
+                return Ok(None);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "supersede: saving the old body failed; replace aborted");
+                done = Chosen::NotSaved;
+                return Ok(None);
+            }
+        }
+        done = Chosen::Replaced;
+        Ok(Some(doc.into_text()))
+    })?;
+    Ok(done)
 }
 
 /// The state handle `save_old_with` reads the db path from (a `modify` closure cannot borrow

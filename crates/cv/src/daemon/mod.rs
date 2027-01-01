@@ -590,6 +590,9 @@ impl Shared {
                 reply::<m::RestoreStripped>(self.restore_stripped(p).await)
             }
             Request::TrackerSeed(p) => reply::<m::TrackerSeed>(self.tracker_seed(p).await),
+            Request::TrackerBackfill(p) => {
+                reply::<m::TrackerBackfill>(self.tracker_backfill(p).await)
+            }
             Request::IntakeRetry(p) => reply::<m::IntakeRetry>(self.intake_retry(p).await),
             Request::NoteStages(p) => reply::<m::NoteStages>(self.note_stages(&p)),
             Request::Uri(p) => reply::<m::Uri>(self.intake(&p.url).await),

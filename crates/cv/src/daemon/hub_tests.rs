@@ -43,6 +43,7 @@ fn all_requests() -> Vec<Request> {
                     json!({"rss_kb": 1, "pss_kb": 1, "uss_kb": 1, "pid": 1, "client": "c"})
                 }
                 "tracker_seed" => json!({"before": "2026-01-01"}),
+                "tracker_backfill" => json!({"source": "a"}),
                 "intake_retry" => json!({"id": 1, "path": "a"}),
                 "vault_apply" => json!({"commit": "a"}),
                 "image_narrative" => json!({"md5s": []}),
@@ -74,6 +75,7 @@ fn every_request_has_its_pinned_route() {
         ("reconcile_intake", "action \"intake-reconcile\""),
         ("restore_stripped", "action \"intake-reconcile\""),
         ("tracker_seed", "action \"tracker-seed\""),
+        ("tracker_backfill", "action \"track-blogs\""),
         ("intake_retry", "intake retry"),
         ("note_stages_by_path", "request \"note_stages_by_path\""),
         ("image_narrative", "request \"image_narrative\""),

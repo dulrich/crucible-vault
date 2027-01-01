@@ -361,7 +361,8 @@ impl FactPaths {
     }
 }
 
-/// Longest `reconcile_intake` and `tracker_seed` wait for their job (plan auto-intake-sprint WP-6).
+/// Longest `reconcile_intake`, `tracker_seed` and `tracker_backfill` wait for their job (plan
+/// auto-intake-sprint WP-6).
 pub(super) const RECONCILE_WAIT: Duration = Duration::from_secs(600);
 
 /// The action `intake_retry` enqueues on the note: one `intake_admit` step (`fast`, `needs =
@@ -448,6 +449,30 @@ impl Shared {
                 .map(|v| serde_json::from_value(Value::Object(v)))
                 .transpose()
                 .map_err(internal)?,
+        })
+    }
+
+    /// `tracker_backfill` (plan tracker-backfill): checks the request, then runs the
+    /// `track-blogs` action with the backfill params and returns its counts. A refused request
+    /// queues nothing; an action that does not exist is left to the run's `NOT_FOUND`.
+    pub(super) async fn tracker_backfill(
+        &self,
+        p: cv_protocol::TrackerBackfillParams,
+    ) -> Result<cv_protocol::TrackerBackfillResult, RpcError> {
+        use crate::steps::tracker::backfill;
+        let config = self.runner_or_err()?.config();
+        if config.is_known(backfill::ACTION) {
+            backfill::check_request(&config, &p.source)
+                .map_err(|m| rpc_err(error_codes::INVALID_PARAMS, m))?;
+        }
+        let mut params = serde_json::Map::new();
+        backfill::insert_params(&mut params, &p.source, p.apply);
+        let (status, vars) = self.run_and_settle(backfill::ACTION, params).await?;
+        Ok(cv_protocol::TrackerBackfillResult {
+            job_id: status.job_id,
+            status: status.status,
+            message: status.message,
+            counts: vars.unwrap_or_default(),
         })
     }
 

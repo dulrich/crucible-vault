@@ -267,3 +267,81 @@ fn intake_list_golden() {
          2026-11-28  line  blog  p3  T p3  https://b.example/p3\n"
     );
 }
+
+#[test]
+fn tracker_backfill_parses() {
+    let feed = "https://b.example/feed";
+    for (args, apply) in [
+        (&["tracker", "backfill", "--source", feed][..], false),
+        (&["tracker", "backfill", "--source", feed, "--apply"], true),
+        (&["tracker", "backfill", "--apply", "--source", feed], true),
+    ] {
+        assert_eq!(
+            parse(&a(args)),
+            Some(Command::TrackerBackfill {
+                source: feed.into(),
+                apply
+            })
+        );
+    }
+    for bad in [
+        &["tracker", "backfill"][..],
+        &["tracker", "backfill", "--apply"],
+        &["tracker", "backfill", "--source"],
+        &["tracker", "backfill", "--source", "--apply"],
+        &["tracker", "backfill", "--source", feed, "--source", feed],
+        &[
+            "tracker", "backfill", "--source", feed, "--apply", "--apply",
+        ],
+        &["tracker", "backfill", "--source", feed, "--dry-run"],
+        &["tracker", "backfill", feed],
+    ] {
+        assert_eq!(parse(&a(bad)), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn tracker_backfill_renders_unfinished_failed_and_done_jobs() {
+    let result = |status, message: Option<&str>, counts: serde_json::Value| {
+        super::backfill::render(cv_protocol::TrackerBackfillResult {
+            job_id: "j".into(),
+            status,
+            message: message.map(str::to_owned),
+            counts: serde_json::from_value(counts).unwrap(),
+        })
+    };
+    let none = || serde_json::json!({});
+    for (status, name) in [
+        (JobState::Pending, "pending"),
+        (JobState::Running, "running"),
+        (JobState::Deferred, "deferred"),
+    ] {
+        assert_eq!(
+            result(status, None, none()).unwrap_err().to_string(),
+            format!(
+                "tracker backfill job j {name}; wait until `cv jobs show j` reports it done, then do a dry run, not a second --apply"
+            )
+        );
+    }
+    assert_eq!(
+        result(JobState::Failed, Some("backfill: no"), none())
+            .unwrap_err()
+            .to_string(),
+        "tracker backfill job j failed: backfill: no"
+    );
+    assert_eq!(
+        result(JobState::Cancelled, None, none())
+            .unwrap_err()
+            .to_string(),
+        "tracker backfill job j cancelled"
+    );
+    assert_eq!(
+        result(
+            JobState::Done,
+            None,
+            serde_json::json!({"apply": true, "failed": 2, "written": 1})
+        )
+        .unwrap(),
+        "apply=true\nfailed=2\nwritten=1\n"
+    );
+}

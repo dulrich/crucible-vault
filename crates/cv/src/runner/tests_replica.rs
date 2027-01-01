@@ -132,6 +132,13 @@ async fn a_replica_refuses_hub_work_and_keeps_local_work() {
             "action \"tracker-seed\"",
         ),
         (
+            Request::TrackerBackfill(cv_protocol::TrackerBackfillParams {
+                source: "https://b.example/feed".into(),
+                apply: true,
+            }),
+            "action \"track-blogs\"",
+        ),
+        (
             Request::IntakeRetry(cv_protocol::IntakeRetryParams { id }),
             "intake retry",
         ),

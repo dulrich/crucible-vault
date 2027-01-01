@@ -34,6 +34,11 @@ pub enum Command {
         before: String,
         apply: bool,
     },
+    /// `cv tracker backfill --source <feed address> [--apply]`.
+    TrackerBackfill {
+        source: String,
+        apply: bool,
+    },
     /// `cv sources rescan [--dry-run]`: the sources-only reconcile.
     SourcesRescan {
         dry_run: bool,
@@ -198,6 +203,23 @@ pub fn parse(args: &[String]) -> Option<Command> {
             }
             Some(Command::TrackerSeed {
                 before: (*before?).to_owned(),
+                apply,
+            })
+        }
+        ["tracker", "backfill", rest @ ..] => {
+            let (mut source, mut apply) = (None, false);
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match *a {
+                    "--apply" if !apply => apply = true,
+                    "--source" if source.is_none() => {
+                        source = Some(it.next().filter(|v| !v.starts_with("--"))?);
+                    }
+                    _ => return None,
+                }
+            }
+            Some(Command::TrackerBackfill {
+                source: (*source?).to_owned(),
                 apply,
             })
         }

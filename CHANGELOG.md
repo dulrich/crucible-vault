@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.16.0 — 2027-01-01
+
+### Added
+
+- `cv tracker backfill --source <feed address> [--apply]` gives the older posts of one feed their text. It takes the posts the feed still lists that were recorded without a note, or whose note is only a stub of under 100 words, for a publication with `body = "page"` or `body = "full"`. A post without a note gets one in the day folder of its publish date. A stub is filled in place: its path, name, tags and `read` stay, and the old version is saved first. Both arrive ticked, with local images, and get the same model steps as new posts. Notes that already have the text are not changed. Ignored, paid and founding posts, posts whose access could not be looked up, and posts on another host than the feed are left out and counted.
+- Without `--apply` the command is a dry run: it fetches the pages and prints the same counts as `key=value`, and writes no note and no tracker row. It runs on the hub only, and only if the `track-blogs` action is exactly its one step. An interrupted run is finished by the next one. The command waits 10 minutes; a longer job goes on, and the message says how to check it. No schedule runs it, and no config edit or migration is needed.
+
 ## 1.15.0 — 2027-01-01
 
 ### Added

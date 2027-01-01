@@ -180,6 +180,15 @@ pub(crate) fn check_placeholders(s: &str) -> Result<(), String> {
 /// Expands `{param.NAME}`, `{vars.NAME}`, `{path}`, `{period.P}` in a step string param. A
 /// missing value expands to `""`; an unknown placeholder fails.
 pub(crate) fn expand(ctx: &StepCtx<'_>, s: &str) -> Result<String, StepError> {
+    expand_dated(ctx, s, None)
+}
+
+/// [`expand`] with `{period.P}` taken at `date` (`None`: today).
+pub(crate) fn expand_dated(
+    ctx: &StepCtx<'_>,
+    s: &str,
+    date: Option<chrono::NaiveDate>,
+) -> Result<String, StepError> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('{') {
@@ -197,8 +206,8 @@ pub(crate) fn expand(ctx: &StepCtx<'_>, s: &str) -> Result<String, StepError> {
             ctx.vars.get(p).map(value_text).unwrap_or_default()
         } else if let Some(p) = name.strip_prefix("period.") {
             let per = super::materialize::period(ctx.config, p, None).map_err(StepError::failed)?;
-            let today = super::materialize::now().date();
-            per.base_name(today)
+            let day = date.unwrap_or_else(|| super::materialize::now().date());
+            per.base_name(day)
                 .map(|n| super::materialize::join(&per.folder, &n))?
         } else {
             return Err(StepError::failed(format!(
@@ -210,4 +219,36 @@ pub(crate) fn expand(ctx: &StepCtx<'_>, s: &str) -> Result<String, StepError> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::{expand, expand_dated};
+    use crate::steps::testkit::{ActionBuilder, StepEnv, config_of};
+
+    #[test]
+    fn a_dated_expansion_changes_only_the_period() {
+        let config = config_of(&[(
+            "captures.toml",
+            "[periods.day]\nfolder = \"daily\"\nformat = \"YYYY-MM-DD\"\n",
+        )]);
+        let action = ActionBuilder::new("a", vec![], cv_actions::ResourceSpec::default()).build();
+        let env = StepEnv::new(
+            cv_vault::test_support::LiveFixture::new([("a.md", "a")]),
+            config,
+            action,
+        );
+        let ctx = env.ctx();
+        let today = crate::steps::testkit::today();
+        let date = NaiveDate::from_ymd_opt(2021, 3, 5);
+        let s = "{period.day}/{param.x}";
+        assert_eq!(expand(&ctx, s).unwrap(), format!("daily/{today}/"));
+        assert_eq!(
+            expand_dated(&ctx, s, None).unwrap(),
+            expand(&ctx, s).unwrap()
+        );
+        assert_eq!(expand_dated(&ctx, s, date).unwrap(), "daily/2021-03-05/");
+    }
 }

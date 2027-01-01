@@ -88,6 +88,7 @@ methods! {
     ReconcileIntake = "reconcile_intake" (ReconcileIntakeParams) -> ReconcileIntakeResult;
     RestoreStripped = "restore_stripped" (RestoreStrippedParams) -> ReconcileIntakeResult;
     TrackerSeed = "tracker_seed" (TrackerSeedParams) -> TrackerSeedResult;
+    TrackerBackfill = "tracker_backfill" (TrackerBackfillParams) -> TrackerBackfillResult;
     IntakeRetry = "intake_retry" (IntakeRetryParams) -> IntakeRetryResult;
     NoteStages = "note_stages" (NoteStagesParams) -> NoteStagesResult;
     BindNote = "bind_note" (BindNoteParams) -> BindNoteResult;

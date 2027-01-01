@@ -17,6 +17,7 @@ use cv_protocol::{
 use crate::client::{Client, ClientError};
 use crate::config::Config;
 
+mod backfill;
 pub mod cli;
 mod render;
 mod seed;
@@ -36,7 +37,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 500;
 
 /// Usage lines (also appended to the top-level `cv --help`).
-pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, move blog rows off the note of another post, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake restore-stripped [--dry-run]   put back article text the old mail clean-up took from the start and end of mail notes (lines you deleted stay deleted); prints counts as key=value; look at the dry run first\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv tracker seed --before <RFC 3339 time> [--apply]   sort what the YouTube and blog trackers would surface by publish time against the cutoff; prints counts as key=value and a report path\n                   without --apply nothing is recorded; with it, the older items are recorded as seen\n                   exits 1 when a source could not be read (it is listed, and nothing is recorded for it)\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
+pub const USAGE: &str = "  cv jobs list [--status S] [--type T] [--limit N] [--offset N]\n                   S = queued|running|done|failed|cancelled|deferred\n  cv jobs retry <job-id> | cv jobs cancel <job-id>\n  cv jobs stats [--type T] [--since <N>m|<N>h|<N>d|YYYY-MM-DD]   per-type wait/run bucket p50/p95/max (a date is UTC midnight; default: all retained rows)\n  cv jobs show <job-id>   one job's timeline: waits, attempts, steps, bucket split\n  cv intake list [--source-kind K] [--source KEY] [--day YYYY-MM-DD] [--outcome line|note|ignored|skipped] [--limit N] [--offset N]\n  cv intake reconcile [--dry-run]   link NULL-path rows, move blog rows off the note of another post, probe + auto-tick the complete ones, finalize youtube rows, re-match + re-clean mail; prints counts as key=value\n  cv intake restore-stripped [--dry-run]   put back article text the old mail clean-up took from the start and end of mail notes (lines you deleted stay deleted); prints counts as key=value; look at the dry run first\n  cv intake retry <vault-path>   clear the intake note's recorded stage outcomes (an exhausted stage included), then admit its admissible stages\n  cv tracker seed --before <RFC 3339 time> [--apply]   sort what the YouTube and blog trackers would surface by publish time against the cutoff; prints counts as key=value and a report path\n                   without --apply nothing is recorded; with it, the older items are recorded as seen\n                   exits 1 when a source could not be read (it is listed, and nothing is recorded for it)\n  cv tracker backfill --source <feed address> [--apply]   give the posts of one feed (body \"page\" or \"full\") that were recorded without their text a note, or fill their stub; prints counts as key=value\n                   without --apply nothing is written; it runs on the hub only\n  cv run <action-id> [--note <vault-path>]   run an action through the daemon\n";
 
 fn page_limit(l: Option<u32>) -> u32 {
     l.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
@@ -146,6 +147,17 @@ pub fn call(config: &Config, cmd: &Command) -> Result<String> {
                 .call_within::<methods::TrackerSeed>(
                     cv_protocol::TrackerSeedParams {
                         before: before.clone(),
+                        apply: *apply,
+                    },
+                    RECONCILE_CALL_WAIT,
+                )
+                .map_err(e)?,
+        )?,
+        Command::TrackerBackfill { source, apply } => backfill::render(
+            client
+                .call_within::<methods::TrackerBackfill>(
+                    cv_protocol::TrackerBackfillParams {
+                        source: source.clone(),
                         apply: *apply,
                     },
                     RECONCILE_CALL_WAIT,

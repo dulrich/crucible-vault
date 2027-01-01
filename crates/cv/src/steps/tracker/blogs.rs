@@ -41,6 +41,9 @@
 //! of a transient failure). The page's main part ([`cv_ingest::page`]) becomes the post's body
 //! before anything else looks at it. A page that cannot be used is counted `page_failed`, leaves
 //! the post a line and is not asked again.
+//!
+//! Backfill (plan `tracker-backfill`, D48): job params switch the step to
+//! [`super::backfill`], which fills the older posts of one feed and does nothing else of a run.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
@@ -57,12 +60,12 @@ use serde::Serialize;
 use super::super::cancel_source::{blog_keys, orphans_pass};
 use super::super::file::kind_def;
 use super::super::materialize::{join, now};
-use super::super::params::{expand, get_str, get_str_list};
+use super::super::params::{expand_dated, get_str, get_str_list};
 use super::super::util::fetch_bounded;
 use super::super::web::{client, create_or_found};
 use super::super::{StepCtx, StepError, StepModule, StepOutcome, lint, localize};
 use super::substack;
-use super::{Candidate, SeenSet, emit_line_with, record_with};
+use super::{Candidate, SeenSet, backfill, emit_line_with, record_with};
 use crate::supersede::{
     self, Action as SupersedeAction, Incoming, Origin, Resolved, SupersedeIndex,
 };
@@ -87,7 +90,8 @@ const PAGE_PAUSE_MAX: Duration = Duration::from_secs(5);
 /// The `kinds.toml` kind a captured post is filed as.
 pub const NOTE_KIND: &str = "blog";
 
-/// The `track_blogs` step (no params; unknown keys disarm, I5).
+/// The `track_blogs` step (no TOML params; unknown keys disarm, I5). The job params of
+/// [`backfill::Job`] run the backfill mode instead of a tracker run.
 pub(crate) struct TrackBlogs;
 
 impl StepModule for TrackBlogs {
@@ -150,20 +154,20 @@ fn body_mode(m: BodyMode) -> policy::BodyMode {
 /// One tracked feed: a publication record's feed with the record's feed settings (plan
 /// sources-publication-model WP-2; the tracker `source_key` stays the feed link).
 #[derive(Debug, Clone)]
-pub(super) struct BlogSource {
+pub(crate) struct BlogSource {
     pub(super) name: String,
     link: String,
     method: String,
     tags: Vec<String>,
     priority: Priority,
     canon: BlogCanon,
-    body: BodyMode,
+    pub(super) body: BodyMode,
     paywall_markers: Vec<String>,
     publication: String,
 }
 
 impl BlogSource {
-    fn publication(&self) -> &str {
+    pub(super) fn publication(&self) -> &str {
         &self.publication
     }
 
@@ -198,12 +202,17 @@ pub(super) struct Sources {
 
 /// Which configured feeds a run fetches (shared with the tracker seed).
 pub(super) fn tracked_sources(ctx: &StepCtx<'_>) -> Sources {
+    sources_of(ctx.config)
+}
+
+/// [`tracked_sources`] of a config.
+pub(super) fn sources_of(config: &ConfigSet) -> Sources {
     let mut s = Sources {
         rows: Vec::new(),
         excluded: 0,
         invalid: 0,
     };
-    for r in blog_rows(ctx.config.sources()) {
+    for r in blog_rows(config.sources()) {
         if r.priority.is_excluded() {
             s.excluded += 1;
         } else if let Err(e) = row_is_valid(&r) {
@@ -284,7 +293,12 @@ fn automatable(mode: BodyMode, evidence: &VecDeque<bool>, window: usize) -> bool
 }
 
 /// The captured note's folder (the `blog` kind's `folder`, default `{period.day}`) and tags.
-fn note_target(ctx: &StepCtx<'_>, row: &BlogSource) -> Result<(String, Vec<String>), StepError> {
+/// `{period.P}` in the folder is taken at `date` (`None`: today).
+pub(super) fn note_target(
+    ctx: &StepCtx<'_>,
+    row: &BlogSource,
+    date: Option<chrono::NaiveDate>,
+) -> Result<(String, Vec<String>), StepError> {
     let (folder, mut tags) = match kind_def(ctx.config, NOTE_KIND) {
         Ok(def) => (
             get_str(def, "folder")
@@ -302,7 +316,7 @@ fn note_target(ctx: &StepCtx<'_>, row: &BlogSource) -> Result<(String, Vec<Strin
             tags.push(t);
         }
     }
-    Ok((expand(ctx, &folder)?, tags))
+    Ok((expand_dated(ctx, &folder, date)?, tags))
 }
 
 /// Whether the note at `path` is this post's captured note.
@@ -353,15 +367,42 @@ fn write_note(
     out_paths: &mut Vec<String>,
     localize_failed: &mut usize,
 ) -> Result<(bool, String), StepError> {
-    let (folder, tags) = note_target(ctx, row)?;
+    let (folder, tags) = note_target(ctx, row, None)?;
     let (path, exists) = note_path(ctx, &folder, post)?;
     if exists {
         return Ok((false, path));
     }
+    if !create_note(ctx, row, post, ev, &tags, &path)? {
+        return Ok((false, path));
+    }
+    out_paths.push(path.clone());
+    if let Err(e) = localize_note(ctx, &path) {
+        *localize_failed += 1;
+        tracing::warn!(path = %path, error = %e, "track_blogs: inline localize failed");
+    }
+    lint_note(ctx, &path)?;
+    // The note is in its final form; its stages are admitted by the caller once its row is
+    // recorded (plan intake-stage-jobs WP-4).
+    #[cfg(test)]
+    if super::hook::fail_now() {
+        return Err(StepError::failed("injected failure after note write"));
+    }
+    Ok((true, path))
+}
+
+/// Creates `post`'s captured note at `path`; `false` when a file is there already.
+pub(super) fn create_note(
+    ctx: &mut StepCtx<'_>,
+    row: &BlogSource,
+    post: &BlogPost,
+    ev: &Evidence,
+    tags: &[String],
+    path: &str,
+) -> Result<bool, StepError> {
     let created = now().format("%Y-%m-%d").to_string();
     let text = policy::captured_note(
         post,
-        &tags,
+        tags,
         &created,
         ev.access,
         ev.complete,
@@ -376,35 +417,30 @@ fn write_note(
         &post.post_id,
         &text,
     )?;
-    if !create_or_found(ctx, &path, text.into_bytes())? {
-        return Ok((false, path));
-    }
-    out_paths.push(path.clone());
-    // Inline localize (plan usability-sprint-captures-links WP-1): remote images become local
-    // `_MD5` attachments now; a failure leaves the remote refs and never fails the capture.
-    if let Err(e) = localize::run(
-        &localize::Params::note(path.clone(), &ctx.config.vault().remote_media),
+    create_or_found(ctx, path, text.into_bytes())
+}
+
+/// Inline localize (plan usability-sprint-captures-links WP-1): remote images become local `_MD5`
+/// attachments now; a failure leaves the remote refs and never fails the capture.
+pub(super) fn localize_note(ctx: &mut StepCtx<'_>, path: &str) -> Result<StepOutcome, StepError> {
+    localize::run(
+        &localize::Params::note(path.to_owned(), &ctx.config.vault().remote_media),
         ctx,
-    ) {
-        *localize_failed += 1;
-        tracing::warn!(path = %path, error = %e, "track_blogs: inline localize failed");
-    }
+    )
+}
+
+/// The `lint` step on a captured note.
+pub(super) fn lint_note(ctx: &mut StepCtx<'_>, path: &str) -> Result<(), StepError> {
     let kind = kind_def(ctx.config, NOTE_KIND)
         .is_ok()
         .then(|| NOTE_KIND.to_owned());
-    lint::run(&lint::Params::note(path.clone(), kind), ctx)?;
-    // The note is in its final form; its stages are admitted by the caller once its row is
-    // recorded (plan intake-stage-jobs WP-4).
-    #[cfg(test)]
-    if super::hook::fail_now() {
-        return Err(StepError::failed("injected failure after note write"));
-    }
-    Ok((true, path))
+    lint::run(&lint::Params::note(path.to_owned(), kind), ctx)?;
+    Ok(())
 }
 
 /// A probe's result: `Some((access, full words))`, or `None` when it failed (error, non-200,
 /// unparseable body).
-type Probe = Option<(Access, Option<u32>)>;
+pub(super) type Probe = Option<(Access, Option<u32>)>;
 
 /// Whether `post` is neither recorded nor `seen`: the posts a run probes and fetches pages for.
 fn is_new(
@@ -430,15 +466,24 @@ fn probe_new_posts(
     key: &str,
     seen: impl Fn(&BlogPost) -> bool,
 ) -> Result<HashMap<String, Probe>, StepError> {
-    let mut targets = Vec::new();
+    let mut chosen = Vec::new();
     for p in posts {
-        let Some(u) = substack::probe_url(&p.url) else {
-            continue;
-        };
-        if is_new(ctx, key, p, &seen)? {
-            targets.push((p.post_id.clone(), u));
+        if substack::probe_url(&p.url).is_some() && is_new(ctx, key, p, &seen)? {
+            chosen.push(p);
         }
     }
+    probe_posts(chosen)
+}
+
+/// Probes, in one bounded batch, every `/p/<slug>` post of `posts`. Keyed by post id; posts
+/// without a probe URL are absent. A failure is a `None` value, never an error.
+pub(super) fn probe_posts<'p>(
+    posts: impl IntoIterator<Item = &'p BlogPost>,
+) -> Result<HashMap<String, Probe>, StepError> {
+    let targets: Vec<(String, String)> = posts
+        .into_iter()
+        .filter_map(|p| Some((p.post_id.clone(), substack::probe_url(&p.url)?)))
+        .collect();
     if targets.is_empty() {
         return Ok(HashMap::new());
     }
@@ -466,7 +511,7 @@ fn probe_new_posts(
 
 /// Whether two addresses are on one host, a leading `www.` and ASCII case ignored. Ports are not
 /// compared. An address without a host is on none.
-fn same_site(a: &str, b: &str) -> bool {
+pub(super) fn same_site(a: &str, b: &str) -> bool {
     let host = |u: &str| {
         let u = url::Url::parse(u.trim()).ok()?;
         let h = u.host_str()?.to_ascii_lowercase();
@@ -523,9 +568,7 @@ fn page_part(url: &str, answer: Result<Limited<()>, FetchError>) -> Result<Strin
 }
 
 /// Under `body = "page"`, fills the body of each new post of a feed that has none from its page:
-/// posts on the feed's host that are free or not probed, in one bounded batch with one request per
-/// address. Returns how many posts got a body and how many still have none. A failure is logged,
-/// never an error.
+/// posts on the feed's host that are free or not probed ([`fill_pages`]).
 fn fetch_new_pages(
     ctx: &StepCtx<'_>,
     row: &BlogSource,
@@ -547,6 +590,13 @@ fn fetch_new_pages(
             chosen.push(p);
         }
     }
+    fill_pages(chosen)
+}
+
+/// Fills the body of each post of `chosen` from its page, in one bounded batch with one request
+/// per address. Returns how many posts got a body and how many still have none. A failure is
+/// logged, never an error.
+pub(super) fn fill_pages(chosen: Vec<&mut BlogPost>) -> Result<(usize, usize), StepError> {
     if chosen.is_empty() {
         return Ok((0, 0));
     }
@@ -595,15 +645,15 @@ fn fetch_new_pages(
 }
 
 /// A new post's access/completeness evidence.
-struct Evidence {
-    access: Option<Access>,
-    complete: Option<bool>,
-    full_words: Option<u32>,
+pub(super) struct Evidence {
+    pub(super) access: Option<Access>,
+    pub(super) complete: Option<bool>,
+    pub(super) full_words: Option<u32>,
     probe_failed: bool,
 }
 
 /// The evidence of `post` from its probe (`None` = not probed) and the row's paywall markers.
-fn evidence_for(
+pub(super) fn evidence_for(
     post: &BlogPost,
     probe: Option<&Probe>,
     row: &BlogSource,
@@ -684,33 +734,54 @@ fn resolve_post(
     access: Option<Access>,
     complete: Option<bool>,
 ) -> Result<Resolved, StepError> {
-    let body_md = post
-        .body_html
+    let body_md = body_markdown(post);
+    let inc = incoming(row, key, post, &body_md, access, complete);
+    supersede::resolve(ctx, sidx, cfg, &inc)
+}
+
+/// The post's body as markdown (empty without one).
+pub(super) fn body_markdown(post: &BlogPost) -> String {
+    post.body_html
         .as_deref()
         .map(cv_ingest::html_to_markdown)
-        .unwrap_or_default();
-    let inc = Incoming {
+        .unwrap_or_default()
+}
+
+/// The publish date: the `YYYY-MM-DD` prefix of `published`, if it is one.
+pub(super) fn publish_date(post: &BlogPost) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(post.published.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// The supersede engine's view of a feed post.
+pub(super) fn incoming<'a>(
+    row: &'a BlogSource,
+    key: &'a str,
+    post: &BlogPost,
+    body_md: &'a str,
+    access: Option<Access>,
+    complete: Option<bool>,
+) -> Incoming<'a> {
+    Incoming {
         own_path: None,
         urls: vec![post.url.clone()],
         source: Some((KIND, key)),
         authors: post.authors.clone(),
         host: None,
-        published: chrono::NaiveDate::parse_from_str(
-            post.published.get(..10).unwrap_or(""),
-            "%Y-%m-%d",
-        )
-        .ok(),
-        body_md: &body_md,
+        published: publish_date(post),
+        body_md,
         access,
         complete,
         publication: Some(row.publication()),
         origin: Origin::Tracker,
-    };
-    supersede::resolve(ctx, sidx, cfg, &inc)
+    }
 }
 
 /// Executes the step.
 pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
+    // Before anything of a tracker run: a backfill does none of its upkeep.
+    if let Some(job) = backfill::Job::from_params(ctx.params).map_err(StepError::failed)? {
+        return backfill::run(ctx, &job);
+    }
     let mut out = StepOutcome::default();
     // First, so every path below (disabled, all-failed deferral) runs it: DB-only.
     orphans_pass(ctx, KIND, &blog_keys(ctx.config));
@@ -859,7 +930,7 @@ pub(crate) fn run(ctx: &mut StepCtx<'_>) -> Result<StepOutcome, StepError> {
                 // A `page` post's note was written from its page, which a seen post does not
                 // fetch again.
                 if path.is_none() && (auto || row.body == BodyMode::Page) {
-                    let (folder, _) = note_target(ctx, row)?;
+                    let (folder, _) = note_target(ctx, row, None)?;
                     let (p, exists) = note_path(ctx, &folder, &post)?;
                     if exists {
                         outcome = TrackerOutcome::Note;

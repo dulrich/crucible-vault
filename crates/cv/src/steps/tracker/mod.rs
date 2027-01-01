@@ -18,6 +18,7 @@
 //! Decisions locked "Tracker intake → daily lines") and the metadata-cache vault scan (the index
 //! prop query replaces it).
 
+pub(crate) mod backfill;
 pub mod blogs;
 pub(crate) mod seed;
 pub mod substack;
@@ -474,13 +475,50 @@ pub(crate) fn score_item(ctx: &StepCtx<'_>, c: &Candidate) -> Option<f64> {
     }
 }
 
-/// Test hook: fail the run right after the n-th line write (before its record).
+/// Fails a backfill item at [`hook::Point`] `$p` when a test asked for it.
+macro_rules! hook_point {
+    ($p:ident) => {
+        #[cfg(test)]
+        if $crate::steps::tracker::hook::stop_now($crate::steps::tracker::hook::Point::$p) {
+            return Err(StepError::failed("injected stop"));
+        }
+    };
+}
+pub(crate) use hook_point;
+
+/// Test hook: fail the run right after the n-th line write (before its record), or one backfill
+/// item at a named point.
 #[cfg(test)]
 pub(crate) mod hook {
     use std::cell::Cell;
 
     thread_local! {
         static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static STOP: Cell<Option<Point>> = const { Cell::new(None) };
+    }
+
+    /// Where a backfill item can be stopped.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        Mark,
+        Note,
+        Admit,
+    }
+
+    /// Fail the next backfill item at `p`.
+    pub(crate) fn stop_at(p: Point) {
+        STOP.with(|s| s.set(Some(p)));
+    }
+
+    /// Whether to fail here (once).
+    pub(super) fn stop_now(p: Point) -> bool {
+        STOP.with(|s| {
+            let hit = s.get() == Some(p);
+            if hit {
+                s.set(None);
+            }
+            hit
+        })
     }
 
     /// Fail after `n` more line writes (`None` = never).

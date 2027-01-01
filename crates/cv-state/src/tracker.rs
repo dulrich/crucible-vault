@@ -19,6 +19,29 @@ pub struct TrackerEvidence<'a> {
     pub full_word_count: Option<i64>,
 }
 
+/// What [`StateDb::promote_backfilled`] writes on a marked row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackerPromotion<'a> {
+    /// The note's vault-relative path.
+    pub note_path: &'a str,
+    /// The publish date `YYYY-MM-DD`; `None` keeps the row's day.
+    pub day: Option<&'a str>,
+    /// Body word count.
+    pub word_count: Option<i64>,
+    /// `access`.
+    pub access: Option<&'a str>,
+    /// `complete`.
+    pub complete: Option<bool>,
+    /// `full_word_count`; `None` keeps the row's value.
+    pub full_word_count: Option<i64>,
+    /// Whether the delivered item carried a full body.
+    pub full_body: Option<bool>,
+}
+
+/// The status of a row a backfill is working on (`cv tracker backfill`). Rows with the outcome
+/// `skipped` are in no view, so it is not seen.
+pub const BACKFILL_MARK: char = '/';
+
 /// One `tracker_items` row. Key: (`source_kind`, `source_key`, `item_id`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackerItem {
@@ -598,6 +621,66 @@ impl StateDb {
             self.changed("tracker_items");
         }
         Ok(n)
+    }
+
+    /// Marks a `skipped` row as being backfilled ([`BACKFILL_MARK`]), only while its status is
+    /// still `expected` (`None`: open). Returns whether the row matched.
+    pub fn mark_backfill(
+        &mut self,
+        (source_kind, source_key, item_id): (&str, &str, &str),
+        expected: Option<char>,
+    ) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE tracker_items SET status = ?4
+             WHERE source_kind = ?1 AND source_key = ?2 AND item_id = ?3
+               AND outcome = 'skipped' AND status IS ?5",
+            params![
+                source_kind,
+                source_key,
+                item_id,
+                BACKFILL_MARK.to_string(),
+                expected.map(String::from)
+            ],
+        )?;
+        if n > 0 {
+            self.changed("tracker_items");
+        }
+        Ok(n > 0)
+    }
+
+    /// Turns a marked `skipped` row into a done `note` row. `first_seen_ms`, `title`, `url`,
+    /// `source_name` and `score` stay. Returns whether the row matched.
+    pub fn promote_backfilled(
+        &mut self,
+        (source_kind, source_key, item_id): (&str, &str, &str),
+        p: TrackerPromotion<'_>,
+    ) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE tracker_items
+             SET outcome = ?4, note_path = ?5, day = COALESCE(?6, day), word_count = ?7,
+                 access = ?8, complete = ?9, full_word_count = COALESCE(?10, full_word_count),
+                 full_body = ?11, status = 'x'
+             WHERE source_kind = ?1 AND source_key = ?2 AND item_id = ?3
+               AND outcome = 'skipped' AND status = ?12",
+            params![
+                source_kind,
+                source_key,
+                item_id,
+                TrackerOutcome::Note.as_str(),
+                p.note_path,
+                p.day,
+                p.word_count,
+                p.access,
+                p.complete,
+                p.full_word_count,
+                p.full_body,
+                BACKFILL_MARK.to_string()
+            ],
+        )?;
+        if n > 0 {
+            self.changed("tracker_items");
+        }
+        Ok(n > 0)
     }
 
     /// Legacy alias of [`Self::set_tracker_item_status`]: `true` → `'x'`, `false` → open.

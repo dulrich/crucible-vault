@@ -1323,3 +1323,181 @@ async fn tracker_seed_reports_a_failed_source_and_exits_non_zero() {
     drop(c);
     d.shutdown().await.unwrap();
 }
+
+/// An [`Env`] whose config has the blog tracker on with `sources`, and automation off.
+fn blog_env(actions: &str, sources: String) -> Env {
+    let mut env = Env::new(actions);
+    env.vars.insert("CV_AUTOMATION".into(), "off".into());
+    for (name, text) in [
+        (
+            "captures.toml",
+            include_str!("../../../../config/examples/captures.toml").to_owned(),
+        ),
+        (
+            "kinds.toml",
+            include_str!("../../../../config/examples/kinds.toml").to_owned(),
+        ),
+        ("pipelines.toml", "[blogs]\nenabled = true\n".to_owned()),
+        ("sources.toml", sources),
+    ] {
+        std::fs::write(env.root.join("config").join(name), text).unwrap();
+    }
+    env
+}
+
+fn backfill_request(source: &str) -> Request {
+    Request::TrackerBackfill(cv_protocol::TrackerBackfillParams {
+        source: source.into(),
+        apply: false,
+    })
+}
+
+/// Plan tracker-backfill: a dry run over the socket, and the requests that queue nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tracker_backfill_dry_run_over_the_socket_and_refusals() {
+    let body = "word ".repeat(120);
+    let feed = format!(
+        "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel><item><title>Secret title</title><link>https://b.example/secret-post</link><pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate><content:encoded><![CDATA[<p>{body}</p>]]></content:encoded></item></channel></rss>"
+    );
+    let http = MockHttp::start(move |req| match req.target.as_str() {
+        "/full" => Reply::new(200, feed.clone()),
+        "/auto" => Reply::new(200, "<rss><channel></channel></rss>".to_owned()),
+        _ => Reply::new(404, Vec::new()),
+    });
+    let full = format!("{}/full", http.url());
+    let env = blog_env(
+        include_str!("../../../../config/examples/actions.toml"),
+        format!(
+            "[[blog]]\nname = \"Full\"\nlink = \"{full}\"\nbody = \"full\"\n[[blog]]\nname = \"Auto\"\nlink = \"{0}/auto\"\n",
+            http.url()
+        ),
+    );
+    let d = start(&env, Arc::new(super::ProductionExecutor)).await;
+    let c = env.client();
+    // The cutoff seed records the post as `skipped`.
+    let seeded = c
+        .call::<cv_protocol::methods::TrackerSeed>(cv_protocol::TrackerSeedParams {
+            before: "2026-12-10T12:00:00-06:00".into(),
+            apply: true,
+        })
+        .unwrap();
+    assert_eq!(seeded.status, JobState::Done);
+    let r = c
+        .call::<cv_protocol::methods::TrackerBackfill>(cv_protocol::TrackerBackfillParams {
+            source: full.clone(),
+            apply: false,
+        })
+        .unwrap();
+    assert_eq!(r.status, JobState::Done, "{:?}", r.message);
+    assert_eq!(
+        (&r.counts["apply"], &r.counts["listed"]),
+        (&json!(false), &json!(1))
+    );
+    assert_eq!(
+        (&r.counts["missing"], &r.counts["failed"]),
+        (&json!(1), &json!(0))
+    );
+    let wire = serde_json::to_string(&r).unwrap();
+    for secret in ["Secret title", "secret-post", http.url().as_str()] {
+        assert!(!wire.contains(secret), "{secret}");
+    }
+    let queued = queued_actions(&d);
+    for source in [
+        "https://unknown.example/feed".to_owned(),
+        format!("{}/auto", http.url()),
+    ] {
+        assert_eq!(
+            rpc_code(c.request(backfill_request(&source))),
+            error_codes::INVALID_PARAMS
+        );
+    }
+    assert_eq!(queued_actions(&d), queued);
+    drop(c);
+    d.shutdown().await.unwrap();
+}
+
+/// A `track-blogs` action that does more than the one step is refused, and no action at all is
+/// unknown; neither queues a job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tracker_backfill_refuses_a_changed_or_absent_action() {
+    let two_steps = "[[action]]\nid = \"track-blogs\"\nlabel = \"Track blogs\"\nresources = { note = false, keys = [\"tracker::blogs\"] }\n[[action.steps]]\ntype = \"track_blogs\"\n[[action.steps]]\ntype = \"track_blogs\"\n";
+    let feed = "https://b.example/feed";
+    for (actions, code) in [
+        (two_steps, error_codes::INVALID_PARAMS),
+        ("", error_codes::NOT_FOUND),
+    ] {
+        let env = blog_env(
+            actions,
+            format!("[[blog]]\nname = \"Full\"\nlink = \"{feed}\"\nbody = \"full\"\n"),
+        );
+        let d = start(&env, noop_exec()).await;
+        let c = env.client();
+        assert_eq!(rpc_code(c.request(backfill_request(feed))), code);
+        assert!(queued_actions(&d).is_empty());
+        drop(c);
+        d.shutdown().await.unwrap();
+    }
+}
+
+/// A scheduled `track-blogs` job and a backfill job are two jobs, whichever is queued first, and
+/// the shared resource keys let only one run at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tracker_backfill_and_a_scheduled_run_both_run_one_after_the_other() {
+    for scheduled_first in [true, false] {
+        let env = blog_env(
+            include_str!("../../../../config/examples/actions.toml"),
+            String::new(),
+        );
+        let running = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicUsize::new(0));
+        let exec: Arc<dyn StepExecutor> = {
+            let (running, most, release) = (
+                Arc::clone(&running),
+                Arc::clone(&most),
+                Arc::clone(&release),
+            );
+            Arc::new(FnExec(Box::new(move |_, _| {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                while release.load(Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                Ok(StepOutcome::default())
+            })))
+        };
+        let d = start(&env, exec).await;
+        let runner = d.shared().runner().unwrap();
+        let config = runner.config();
+        let action = config.armed("track-blogs").unwrap();
+        let enqueue = |scheduled: bool| {
+            if scheduled {
+                let req = super::RunRequest::schedule(action, 0);
+                runner.inner.enqueue_scheduled(action, req).unwrap()
+            } else {
+                let mut params = Map::new();
+                crate::steps::tracker::backfill::insert_params(&mut params, "a", true);
+                let req = super::RunRequest::command(params, ActionContext::default());
+                runner.enqueue(action, req).unwrap()
+            }
+        };
+        let status = |id: &str| {
+            let state = d.shared().state().lock().unwrap();
+            state.job(id).unwrap().unwrap().status
+        };
+        let first = enqueue(scheduled_first);
+        poll(|| running.load(Ordering::SeqCst) == 1);
+        let second = enqueue(!scheduled_first);
+        assert_ne!(first, second);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(status(&second), cv_state::JobStatus::Queued);
+        release.store(1, Ordering::SeqCst);
+        poll(|| {
+            [&first, &second]
+                .iter()
+                .all(|id| status(id) == cv_state::JobStatus::Done)
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+        d.shutdown().await.unwrap();
+    }
+}

@@ -212,6 +212,11 @@ pub enum Request {
     /// [`TrackerSeedResult`]. An unknown action is `NOT_FOUND`; a `before` that is not an RFC 3339
     /// time with an offset is `INVALID_PARAMS`.
     TrackerSeed(TrackerSeedParams),
+    /// Runs the `track-blogs` action as a backfill of one feed's older posts and waits (bounded)
+    /// for it (plan tracker-backfill) → [`TrackerBackfillResult`]. An unknown action is
+    /// `NOT_FOUND`; a source that cannot be backfilled, or a `track-blogs` action with other
+    /// steps, is `INVALID_PARAMS`.
+    TrackerBackfill(TrackerBackfillParams),
     /// Clears every recorded stage outcome of the intake note `id`, then admits its
     /// admissible stages through the `clip-auto-file` action and waits (bounded) for that job
     /// (plan intake-stage-jobs WP-5) → [`IntakeRetryResult`]. The only way an exhausted stage is
@@ -385,6 +390,30 @@ pub struct ReconcileIntakeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// The step's outcome vars (`null_paths`, `linked`, …); empty unless the job completed.
+    #[serde(default)]
+    pub counts: serde_json::Map<String, Value>,
+}
+
+/// `tracker_backfill` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerBackfillParams {
+    /// The feed address of a configured publication.
+    pub source: String,
+    /// Write; false is a dry run.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+/// `tracker_backfill` result: the job's terminal (or, after the bounded wait, last) state and its
+/// aggregate outcome counts (never note text, paths, titles or addresses).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerBackfillResult {
+    pub job_id: String,
+    pub status: JobState,
+    /// The failure text of a failed job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The step's outcome vars; empty unless the job completed.
     #[serde(default)]
     pub counts: serde_json::Map<String, Value>,
 }
