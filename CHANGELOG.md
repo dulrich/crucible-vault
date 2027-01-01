@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.16.2 — 2027-01-01
+
+### Security
+
+- `zbus` and `zbus_macros` 5.19.2 → 5.19.3 for RUSTSEC-2026-0752: a deadlock could stop a program that offers a D-Bus service from answering. The editor only calls other services, so it was not affected; no behaviour change.
+
 ## 1.16.1 — 2027-01-01
 
 ### Fixed
