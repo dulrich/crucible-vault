@@ -8,6 +8,8 @@
 //!
 //! 1. **Link** NULL-path rows by row URL against the supersede index — exactly one note links,
 //!    none is unresolved, several stay NULL (`null_paths`, `linked`, `unresolved`, `ambiguous`).
+//!    **Relink** ([`relink`]): a blog row whose note has the link of another post moves to the one
+//!    note that has the row's own link (`relinked`); the row keeps its tick.
 //! 2. **Probe** open never-probed Substack blog rows, one bounded batch (`probed`,
 //!    `probe_failed`, `probe_skipped`; a failed or skipped row stays open, untouched).
 //! 3. **Tick** open blog rows with a resolved note by the completeness predicate on the resolved
@@ -203,6 +205,7 @@ struct Vars {
     linked: u32,
     unresolved: u32,
     ambiguous: u32,
+    relinked: u32,
     probed: u32,
     probe_failed: u32,
     probe_skipped: u32,
@@ -401,6 +404,17 @@ fn run(dry: bool, guarded: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, S
         }
     }
 
+    for (r, p) in relink(ctx, &mut sidx, dry)? {
+        v.relinked += 1;
+        let same = |i: &TrackerItem| {
+            (&i.source_kind, &i.source_key, &i.item_id)
+                == (&r.source_kind, &r.source_key, &r.item_id)
+        };
+        if let Some(w) = work.iter_mut().find(|w| same(&w.item)) {
+            w.path = Some(p);
+        }
+    }
+
     // 2. Probe open, never-probed blog rows.
     probe(ctx, &mut work, dry, &mut v)?;
 
@@ -496,6 +510,54 @@ fn run(dry: bool, guarded: bool, ctx: &mut StepCtx<'_>) -> Result<StepOutcome, S
     let mut out = StepOutcome::default();
     out.set_vars(&v);
     Ok(out)
+}
+
+/// Moves each blog row that points at the note of another post to its own note, and returns the
+/// moved rows, each with its new path. A row moves only when its present note
+/// has a `source` link that is not the row's, and exactly one other note has the row's link and is
+/// neither a marked duplicate nor a transcript. A row held by containment (its post has no note of
+/// its own) stays. The new note's `access` and `complete` go to the row; the tick is not touched.
+fn relink(
+    ctx: &StepCtx<'_>,
+    sidx: &mut Option<SupersedeIndex>,
+    dry: bool,
+) -> Result<Vec<(TrackerItem, String)>, StepError> {
+    let rows = ctx.state().tracker_items_with_note()?;
+    let mut moved = Vec::new();
+    for r in rows.into_iter().filter(|r| r.source_kind == "blog") {
+        let Some(old) = r.note_path.as_deref() else {
+            continue;
+        };
+        let idx = backfill::index(sidx, ctx)?;
+        let matches = idx.identity_matches(std::slice::from_ref(&r.url), None);
+        let [own] = matches.as_slice() else { continue };
+        if own == old || !idx.has_source_link(old) {
+            continue;
+        }
+        let Some(text) = backfill::read_text(ctx, own)? else {
+            continue;
+        };
+        let doc = FrontmatterDoc::new(text.as_str());
+        if ["duplicate-of", "transcript-of"]
+            .iter()
+            .any(|k| doc.get(k).ok().flatten().is_some())
+        {
+            continue;
+        }
+        if !dry {
+            let access = doc.get_str("access").or_else(|| r.access.clone());
+            let ev = cv_state::TrackerEvidence {
+                access: access.as_deref(),
+                complete: doc.get_bool("complete"),
+                full_word_count: r.full_word_count,
+            };
+            let mut db = ctx.state();
+            db.set_tracker_note_path(&r.source_kind, &r.source_key, &r.item_id, own)?;
+            db.finalize_tracker_item(&r.source_kind, &r.source_key, &r.item_id, Some(ev), false)?;
+        }
+        moved.push((r, own.clone()));
+    }
+    Ok(moved)
 }
 
 /// Phase 2: probes the open blog rows with no `access` and a probe URL; on success records the

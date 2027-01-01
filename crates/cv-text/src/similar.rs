@@ -189,9 +189,15 @@ impl Shingles {
         self.token_count == 0
     }
 
+    /// True when the text has fewer than [`SHINGLE_WORDS`] word tokens, so that it has no shingles
+    /// and any comparison with it is one of word sets: no evidence that two texts are the same.
+    pub fn is_short(&self) -> bool {
+        self.token_count < SHINGLE_WORDS
+    }
+
     /// The set used when comparing this text alone (shingles, or tokens when too short).
     fn comparable(&self) -> &HashSet<u64> {
-        if self.token_count < SHINGLE_WORDS {
+        if self.is_short() {
             &self.tokens
         } else {
             &self.shingles
@@ -200,7 +206,7 @@ impl Shingles {
 
     /// The pair of sets to compare with `other`: shingles if both have them, otherwise token sets.
     fn pair<'a>(&'a self, other: &'a Self) -> (&'a HashSet<u64>, &'a HashSet<u64>) {
-        if self.token_count < SHINGLE_WORDS || other.token_count < SHINGLE_WORDS {
+        if self.is_short() || other.is_short() {
             (&self.tokens, &other.tokens)
         } else {
             (&self.shingles, &other.shingles)

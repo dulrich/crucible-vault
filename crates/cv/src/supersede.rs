@@ -9,6 +9,7 @@
 //!    overlapping `author` when both have one, plus `tracker_items` rows of the caller's source
 //!    with a `note_path`) dated within ±`[supersede] window_days` of the item (a missing date is in
 //!    window; date equality is never required); the best containment either way ≥ the threshold.
+//!    A body too short to shingle (under 4 words), on either side, never matches this way.
 //!
 //! The pair is then decided ([`cv_ingest::supersede::decide`]): `Kept` (the existing note stays),
 //! `Replaced` (the incoming body replaces the note's body in place; frontmatter is kept except
@@ -276,6 +277,12 @@ impl SupersedeIndex {
         self.key_matches(&keys, exclude)
     }
 
+    /// Whether the note at `path` has a `source` link of its own.
+    #[must_use]
+    pub fn has_source_link(&self, path: &str) -> bool {
+        self.notes.get(path).is_some_and(|m| m.host.is_some())
+    }
+
     /// Whether any note matches `url` by identity.
     #[must_use]
     pub fn has_identity(&self, url: &str) -> bool {
@@ -401,10 +408,15 @@ fn choose(
             break;
         }
     }
-    if chosen.is_none() {
+    // A body of under `SHINGLE_WORDS` words ("Read more") is contained in any note that has those
+    // words, so on either side it is matched by identity only.
+    if chosen.is_none() && !incoming.shingles.is_short() {
         let mut best: Option<(f64, String, Existing)> = None;
         for p in content_candidates(ctx, idx, cfg, inc)? {
             let Some(e) = load(ctx, &p)? else { continue };
+            if e.side.shingles.is_short() {
+                continue;
+            }
             let c = overlap(&e.side.shingles, &incoming.shingles);
             if c * 100.0 >= f64::from(cfg.threshold_percent.min(100))
                 && best.as_ref().is_none_or(|(b, _, _)| c > *b)

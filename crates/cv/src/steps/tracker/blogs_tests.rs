@@ -863,6 +863,28 @@ fn a_new_post_contained_in_an_existing_note_records_against_it_and_writes_nothin
     assert_eq!(status(&w, "y"), Some('x'));
 }
 
+#[test]
+fn a_new_post_with_a_two_word_body_gets_its_own_open_note() {
+    let existing = "---\nsource: BASE/p/m1\nvia: email\nauthor:\n  - \"[[Ann]]\"\naccess: free\ncomplete: true\n---\n\nSeven quiet wizards read the old letters once more by the river\n";
+    let w = world(&[("notes/m.md", existing)], ON, &[("Full", "/a", FULL)]);
+    let feed = rss(&[("y", true)]).replace("Body of y here", "Read more");
+    set(&w, "/a", 200, feed);
+    set(&w, "/api/v1/posts/y", 200, probe("everyone", 112));
+    let o = run(&w).unwrap();
+    assert_eq!(n(&o, "notes"), json!(1));
+    assert!(note(&w, "y").is_some(), "the post has its own note");
+    let r = item(&w, "y");
+    assert_eq!(
+        (r.outcome, r.note_path, r.complete),
+        (
+            TrackerOutcome::Note,
+            Some(format!("daily/{}/Post y.md", today())),
+            Some(false)
+        )
+    );
+    assert_ne!(status(&w, "y"), Some('x'), "an incomplete post stays open");
+}
+
 /// Plan intake-stage-jobs WP-6: with the default tier (`free`) a paid post is closed at capture:
 /// the note is kept, the row ticked, its stages skipped "not purchased" and nothing admitted.
 #[test]

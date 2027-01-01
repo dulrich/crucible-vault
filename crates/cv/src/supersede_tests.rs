@@ -193,6 +193,34 @@ fn unrelated_same_source_post_is_new() {
 }
 
 #[test]
+fn a_body_too_short_to_shingle_matches_by_identity_only() {
+    let long = format!("Read more {}", words("z", 0, 80));
+    let e = env(&[
+        ("notes/a.md", note("https://ex.com/p/a", "", &long)),
+        ("notes/s.md", note("https://ex.com/p/s", "", "Read more")),
+    ]);
+    // A short incoming body against a note with both words, and a long one against a short note.
+    for body in ["Read more", long.as_str()] {
+        let mut inc = incoming(&["https://ex.com/p/b"], body);
+        if body == long {
+            inc.own_path = Some("notes/a.md");
+        }
+        let r = run(&e, &inc);
+        assert_eq!((r.path, r.action), (None, Verdict::New), "{body}");
+    }
+    let r = run(&e, &incoming(&["https://ex.com/p/a"], "Read more"));
+    assert_eq!(
+        (r.path.as_deref(), r.action),
+        (Some("notes/a.md"), Verdict::Kept)
+    );
+    let full = words("w", 0, 80);
+    let mut inc = incoming(&["https://ex.com/p/s"], &full);
+    inc.complete = Some(true);
+    let r = run(&e, &inc);
+    assert_eq!(r.path.as_deref(), Some("notes/s.md"));
+}
+
+#[test]
 fn sole_clip_resolves_new_never_itself() {
     let body = words("w", 0, 80);
     let e = env(&[("Clippings/c.md", note("https://ex.com/p/c", "", &body))]);

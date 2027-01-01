@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.14.5 — 2027-01-01
+
+### Fixed
+
+- A post, mail or clip with a text of under 4 words (a feed that delivers only "Read more") is no longer taken for a copy of another post that happens to have the same words. Until now no note was written for it, and its tracker row was linked to the note of the other post and could be ticked as done. It now gets a note of its own, which stays open when the post is known to be longer. Two copies of one post are still matched by their link, however short the text is.
+- `cv intake reconcile` moves a blog row that is linked to the note of another post to its own note, and prints the number as `relinked`. It moves a row only when exactly one note has the link of the post and that note is neither a marked duplicate nor a transcript. The row keeps its tick. The scheduled reconcile does this too.
+
 ## 1.14.4 — 2027-01-01
 
 ### Changed

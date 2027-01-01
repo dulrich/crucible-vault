@@ -520,3 +520,65 @@ fn reconcile_transcript_repair_drops_stale_enrich_structure() {
         "{c}"
     );
 }
+
+// ---- relink: a blog row on the note of another post -------------------------------------------
+
+#[test]
+fn a_blog_row_on_another_posts_note_moves_to_its_own_note() {
+    let dup = |slug: &str| {
+        format!(
+            "---\ntitle: T\nsource: BASE/p/{slug}\nduplicate-of: \"[[notes/other]]\"\n---\n\n{}\n",
+            words(20)
+        )
+    };
+    let files = [
+        ("notes/other.md", note("BASE/p/other", &words(30))),
+        ("notes/nolink.md", "No link here\n".to_owned()),
+        (
+            "notes/wrong.md",
+            format!(
+                "---\ntitle: T\nsource: BASE/p/wrong\naccess: paid\ncomplete: false\n---\n\n{}\n",
+                words(20)
+            ),
+        ),
+        ("notes/dup.md", dup("dup")),
+        ("notes/titled.md", note("BASE/p/titled", &words(20))),
+        ("notes/two-a.md", note("BASE/p/two", &words(20))),
+        ("notes/two-b.md", note("BASE/p/two", &words(20))),
+    ];
+    let w = world(&files);
+    let rows = [
+        ("other", "notes/other.md"),
+        ("wrong", "notes/other.md"),
+        ("contained", "notes/other.md"),
+        ("dup", "notes/other.md"),
+        ("two", "notes/other.md"),
+        ("titled", "notes/nolink.md"),
+    ];
+    for (slug, path) in rows {
+        add_row(&w, slug, Some(path));
+        w.state
+            .lock()
+            .unwrap()
+            .finalize_tracker_item("blog", "feed", slug, None, true)
+            .unwrap();
+    }
+    let o = run(&w, "dry_run = true").unwrap();
+    assert_eq!(o.vars["relinked"], json!(1));
+    assert_eq!(
+        row(&w, "wrong").0.note_path.as_deref(),
+        Some("notes/other.md"),
+        "a dry run writes nothing"
+    );
+    let o = run(&w, "").unwrap();
+    assert_eq!(o.vars["relinked"], json!(1));
+    let (r, s) = row(&w, "wrong");
+    assert_eq!(
+        (r.note_path.as_deref(), r.access.as_deref(), r.complete, s),
+        (Some("notes/wrong.md"), Some("paid"), Some(false), Some('x'))
+    );
+    for (slug, path) in rows.iter().filter(|(s, _)| *s != "wrong") {
+        assert_eq!(row(&w, slug).0.note_path.as_deref(), Some(*path), "{slug}");
+    }
+    assert_eq!(run(&w, "").unwrap().vars["relinked"], json!(0));
+}
